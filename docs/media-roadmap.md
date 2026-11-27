@@ -2,9 +2,10 @@
 
 > **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
 > `media_test`, RGBA sink), **E5a (per-session worker + Media Foundation
-> H.264, RGB32→RGBA8)** and **E5a1 (measured playback performance: texture ring,
-> BGRA path, pooled decode, 6-frame queue, seek metrics)** are implemented. This
-> document is the execution plan for the remaining media work.
+> H.264, RGB32→RGBA8)**, **E5a1 (measured playback performance: texture ring,
+> BGRA path, pooled decode, 6-frame queue, seek metrics)** and **E5a.2
+> (one-shot snapshot/thumbnail extraction without a session)** are implemented.
+> This document is the execution plan for the remaining media work.
 > `docs/media-v1.md` remains the contract; this file only sequences it.
 >
 > **Rule:** a wave is done only with build, tests, real evidence (frame PNG or
@@ -53,6 +54,7 @@ they are not promises.
 |---|---|---|---:|---|
 | **E5a** | Worker thread, queues, Media Foundation video provider, RGB32 frames | E4 | 1.5–3 d | **DONE** — H.264 MP4 plays, seeks and loops in the offscreen harness; MKV is best-effort |
 | **E5a1** | Texture ring, BGRA path, pooled decode, 6-frame queue, seek/queue/decode metrics, real 1080p/720p bench | E5a | 0.5–1 d | **DONE** — 1080p goes from 20.8 to ~28 fps and 720p reaches 30 fps; upload/UI/seek numbers published, remaining limits in §3.1 |
+| **E5a.2** | One-shot `wn_media_snapshot_file` (BGRA8, lease, box scale) + real-file pixel/latency suite | E5a1 | 1–2 d | **DONE** — 320×180 thumbnails at 2 s/5 s, typed failures, no leaks, measured latency in `docs/media-thumbnails.md`; app cache still pending |
 | **A11** | `<video>` in the gallery document, controls, coordinator binding, states | E4; can run with E5a | 1–2 d | App shows a real player; without a provider it reports unavailable |
 | **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | Video + audio stay within 20 ms over 60 s |
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | 1080p NV12 frame upload < 2 ms CPU; 10-bit path verified |

@@ -185,6 +185,7 @@ core, nunca en el `.wnui`.
 | `wn_node_media_set_volume/set_muted/set_loop/set_source` | estado de runtime; no toca el blob |
 | `wn_node_media_get_state(app, node, &info)` | lectura copiada, nunca bloquea |
 | `wn_node_media_select_subtitle/set_subtitle_delay` | contrato reservado; hoy `WN_ERR_UNSUPPORTED` |
+| `wn_media_snapshot_file(path, us, w, h, &frame)` | **E5a.2** extrae un frame BGRA8 de un fichero local sin sesión ni worker; devuelve `wn_status` y el detalle tipado en `wn_last_error()` |
 
 Cadena de proveedores:
 
@@ -224,15 +225,25 @@ devuelve `WN_ERR_STATE` y `set_source` vuelve a `IDLE`. Un nodo con `src = 0`
 (host-bound player) devuelve `WN_ERR_STATE` en `open` hasta que el host llame
 `set_source`.
 
-**Fase actual (E4):** el elemento, el blob, el registro, `media_null`, el driver
-de sesión inline (`OPENING → PAUSED/PLAYING → BUFFERING → SEEKING →
-ENDED/ERROR`), los eventos, el proveedor sintético de test y el sink RGBA D3D11
-del primer frame están implementados. **No hay decodificador/demuxer real,
-sink de audio, reloj A/V con audio, subtítulos, NV12/P010, MF/FFmpeg ni UI de
-reproducción**; las funciones de subtítulos siguen devolviendo
-`WN_ERR_UNSUPPORTED`. No cambia ningún símbolo público en E4: la ABI sigue en
-v8 y `WN_MEDIA_ABI_VERSION 1`. El detalle de fases está en
-`docs/media-v1.md`.
+**Snapshot E5a.2:** `wn_media_snapshot_file()` es aditivo en v8 y no cambia
+ningún struct ni la vtable de proveedor (`WN_MEDIA_ABI_VERSION 1`). Es local
+(sin `://`), no crea nodo, sesión, worker ni reloj, y puede llamarse desde un
+hilo de fondo. Escala dentro de `max_width × max_height` conservando aspecto y
+sin ampliar (`0` = sin límite en ese eje); devuelve un `wn_video_frame` BGRA8
+con un lease que se libera exactamente una vez. Como el retorno es `wn_status`,
+el error tipado del proveedor queda en `wn_last_error()` (por ejemplo
+`WN_MEDIA_UNSUPPORTED_CONTAINER`, `WN_MEDIA_CORRUPT`). Sin Media Foundation el
+símbolo existe y devuelve `WN_ERR_UNSUPPORTED`. Detalle y medidas en
+`docs/media-thumbnails.md`.
+
+**Fase actual (E5a.1 + E5a.2):** el elemento, el blob, el registro,
+`media_null`, el driver de sesión inline y worker, los eventos, el proveedor
+sintético de test, el sink D3D11 (RGBA/BGRA con anillo de texturas), el
+proveedor real Media Foundation H.264 y el snapshot one-shot están
+implementados. **No hay sink de audio, reloj A/V con audio, subtítulos,
+NV12/P010, FFmpeg ni UI de reproducción**; las funciones de subtítulos siguen
+devolviendo `WN_ERR_UNSUPPORTED`. La ABI sigue en v8 y
+`WN_MEDIA_ABI_VERSION 1`. El detalle de fases está en `docs/media-v1.md`.
 
 ### Text input (v4)
 

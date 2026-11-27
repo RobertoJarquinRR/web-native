@@ -244,6 +244,12 @@ typedef struct wn_video_frame {
 #define WN_FRAME_CORRUPT  0x04u
 #define WN_FRAME_OVERLAY  0x08u  /* bitmap subtitle (PGS/VobSub) */
 
+/* E5a.2 one-shot extraction: `wn_media_snapshot_file()` is declared in
+ * include/webnative.h because it returns wn_status and reports through
+ * wn_last_error(). It produces the same wn_video_frame shape described here
+ * (one BGRA8 plane + lease) without creating a session; this provider ABI
+ * (WN_MEDIA_ABI_VERSION) is unchanged. */
+
 typedef struct wn_audio_frame {
     uint32_t struct_size;
     uint32_t sample_format;         /* wn_sample_format */

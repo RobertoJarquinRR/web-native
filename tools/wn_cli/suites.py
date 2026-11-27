@@ -1887,6 +1887,43 @@ def run_media() -> int:
         else:
             log_info(f"media bench: SKIP (fixtures missing under {fixtures})")
 
+        # E5a2 one-shot snapshot: no session, no node, no worker. Runs whenever
+        # the generated bench clips exist; skips itself if MF is unavailable.
+        if bench_1080.is_file() and bench_720.is_file():
+            log_step("media: E5a2 one-shot snapshot (native, boxes, latency)")
+            snap_exe = out / "media_snapshot_test.exe"
+            _compile(
+                snap_exe,
+                [suite / "media_snapshot_test.c",
+                 *runtime_sources(skip_main=True),
+                 runtime / "media" / "media_mf.c"],
+                includes,
+                [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
+                defines=["WN_MEDIA_MF=1"],
+            )
+            copy_wgpu_dll(out)
+            snap_text = _run(
+                snap_exe,
+                [str(bench_1080), str(bench_720), str(mp4), str(mkv), str(out)],
+                out,
+                {"WN_RENDERER": "d3d11"},
+            )
+            for line in snap_text.splitlines():
+                if "[metric]" in line or "[info]" in line:
+                    log_info(line.strip())
+            if "media_snapshot_test: PASS" in snap_text:
+                _expect_reported_checks(
+                    _python(suite / "verify_media_snapshot.py",
+                            ["--dir", str(out)], cwd=suite),
+                    "media snapshot thumbnail", 8,
+                )
+            elif "media_snapshot_test: SKIP" in snap_text:
+                log_info("media snapshot: SKIP (Media Foundation unavailable)")
+            else:
+                raise CliError("media_snapshot_test did not report PASS or SKIP")
+        else:
+            log_info(f"media snapshot: SKIP (fixtures missing under {fixtures})")
+
     log_step("media: E5a1 texture ring, BGRA path, queue and seek metrics")
     perf_exe = out / "media_perf_test.exe"
     _compile(

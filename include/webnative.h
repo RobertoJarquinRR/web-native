@@ -684,6 +684,49 @@ WN_API wn_status wn_node_media_set_subtitle_delay(wn_app *app, wn_node_id node,
 WN_API wn_status wn_node_media_get_state(wn_app *app, wn_node_id node,
                                          wn_media_state_info *out);
 
+/*
+ * E5a.2 one-shot snapshot (additive in ABI v8; no struct or vtable changed).
+ *
+ * Extracts a single BGRA8 frame from a local video file without opening a
+ * playback session, a media node, a worker thread or a clock. It initialises
+ * COM/MF on the calling thread for the duration of the call, so it is safe to
+ * call from a background thumbnail worker. No provider is required for the
+ * symbol to exist: builds without Media Foundation return WN_ERR_UNSUPPORTED.
+ *
+ * Path: local files only, same rules as `<video>`: a NULL/empty path is
+ * WN_ERR_INVALID_ARGUMENT and a string containing "://" is WN_ERR_UNSUPPORTED.
+ * position_us <= 0 means the first decoded frame (normally the keyframe at 0).
+ * For a positive target the file seeks to the nearest keyframe at or before it
+ * and decodes until pts_us >= position_us. When the target is past the last
+ * frame the last decodable frame is returned (with WN_FRAME_EOS in flags).
+ *
+ * Scaling: the output fits inside max_width x max_height preserving the
+ * aspect ratio; 0 means "no limit on that axis" and both 0 means native size.
+ * A snapshot never upscales: when the box is at least as large as the source,
+ * the native size is returned. Media Foundation's video processor is asked to
+ * do the scale; if it refuses, the provider decodes native and runs a box
+ * (area-average) downscale in C. coded_* and display_* carry the output size.
+ *
+ * On WN_OK, out_frame is a complete wn_video_frame: format WN_PIXEL_BGRA8,
+ * planes == 1, plane[0] is top-down with alpha forced to 255, pts_us is the
+ * real sample timestamp, color is BT.709/full/SDR and lease must be released
+ * exactly once (from any thread) by calling
+ * out_frame->lease.release(out_frame->lease.context, out_frame->lease.object).
+ * On any error out_frame is zeroed and no lease is created. The buffer is
+ * owned by the lease; the engine never keeps a reference.
+ *
+ * Errors: a missing/unreadable file is WN_ERR_IO, a container/codec MF cannot
+ * open is WN_ERR_UNSUPPORTED, a file that opens but cannot produce a frame is
+ * WN_ERR_PARSE (WN_MEDIA_CORRUPT), allocation failure is
+ * WN_ERR_OUT_OF_MEMORY. wn_last_error() carries the underlying
+ * WN_MEDIA_* name. There is no PNG encoder in the core: the caller writes the
+ * image (for example through WIC).
+ */
+WN_API wn_status wn_media_snapshot_file(const char *path_utf8,
+                                        int64_t position_us,
+                                        int32_t max_width, int32_t max_height,
+                                        wn_video_frame *out_frame);
+
 /* -------------------------------------------------- text input (ABI v5) */
 /*
  * Single-line UTF-8 text input. `node` must be a compiled `kind:"input"`

@@ -1,7 +1,7 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** **Fase A (E3a), primera mitad de la Fase B (E4), E5a y E5a1
-> (rendimiento) implementadas.**
+> **Estado:** **Fase A (E3a), primera mitad de la Fase B (E4), E5a, E5a1
+> (rendimiento) y E5a.2 (snapshot/thumbnail one-shot) implementadas.**
 > El elemento `<video>`, el blob v7, la sección `media`, el registro de
 > proveedores, `media_null`, la superficie `wn_node_media_*`, el **driver de
 > sesión con la máquina de estados y el hilo de media por sesión**, el proveedor
@@ -1466,6 +1466,7 @@ vtable o un backend falso, y el backend real queda como smoke.
 | `tests/media/media_mf_smoke.c` + `verify_mf_frames.py` | **E5a**: MP4 H.264 real → 30+ frames, PTS creciente, seek 3 s, PNG no vacío y distinto; MKV best-effort con error tipado |
 | `tests/media/media_perf_test.c` + `verify_media_bgra.py` | **E5a1**: ring de 4 texturas reutilizadas (92 subidas, 4 creadas), ruta BGRA, cola 6/6, backpressure/drop-oldest, SEEKING hasta el primer frame presentado, `seek_ms`, y BUFFERING con un decoder más lento que tiempo real |
 | `tests/media/media_bench.c` | **E5a1**: banco real 1080p/720p — FPS, decode/upload peor, cola/dropped, seek 0→5 s y 5→2 s, peor frame de UI, pool de buffers MF |
+| `tests/media/media_snapshot_test.c` + `verify_media_snapshot.py` | **E5a.2**: snapshot one-shot sin sesión — 0/2/5 s, cajas 320×180/640×∞/sin upscale, aspecto, PTS, frames distintos, 320×180 contra referencia box, errores tipados, 24 leases 24 releases, latencia 1080p/720p |
 | `tests/media/media_frame_test.c` + `verify_media_frames.py` | póster→primer frame→seek→pausa en PNG offscreen; batches de vídeo con textura real; `object-fit` fill/contain/cover |
 | `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8) |
 | `tests/media/media_blob_test.c` | blob v7: `src = 0` aceptado; src vacío/con esquema, flags, reserved, preload y asociación rechazados |
