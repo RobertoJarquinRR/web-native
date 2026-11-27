@@ -30,6 +30,9 @@ int64_t wn_media_test_duration_us(int frame_index);
 uint32_t wn_media_test_pixel(int frame_index, int x, int y);
 /* Frame buffers handed out and not yet released (`release` must be called). */
 int wn_media_test_live_frames(void);
+/* Test-only: sleeps this long inside read() so close/seek can be exercised
+ * while the worker is truly decoding. 0 restores the default. */
+void wn_media_test_set_read_delay_ms(int delay_ms);
 
 const wn_media_provider_ops *wn_media_test_ops(void);
 

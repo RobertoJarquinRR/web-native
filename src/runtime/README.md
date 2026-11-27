@@ -46,8 +46,7 @@ src/runtime/
   renderer_wgpu_stub.c stub cuando se compila con WN_WGPU=OFF
   wn_renderer.h       vtable de renderer
   wn_ime.h            vtable de IME (focus/blur/cancel, caret y ventana de candidatos)
-  wn_media.h          registro de proveedores, prioridades y media_null (interno)
-  wn_core.h           tipos del core (UiNode, handles, eventos)
+  wn_media.h          registro de proveedores, prioridades y media_null (interno)  wn_core.h           tipos del core (UiNode, handles, eventos)
   wn_common.c         errores thread-local, utilidades
   core/
     wn_core.c         documento -> arena mutable, names/classes, dirty flag
@@ -65,7 +64,9 @@ src/runtime/
   media/
     media_registry.c  cadena de proveedores, orden, handshake de plugins
     media_null.c      proveedor nulo siempre presente, nunca acierta
-    media_core.c      estado por nodo <video>, win_node_media_* y eventos
+    media_mf.c        proveedor Media Foundation (Windows, E5a)
+    media_mf.h        vtable interna del proveedor MF
+    media_core.c      estado por nodo <video>, win_node_media_*, hilo de sesión
   text/
     wn_text.h         vtable: measure, shape, rasterize
     text_directwrite.cpp backend Windows
@@ -120,13 +121,21 @@ el default HTML 300×150; `object-fit` se resuelve en el core y el póster se pi
 por la misma ruta de imagen (cache WIC por ruta). Sin póster se pinta un
 placeholder neutro `#232A36`, no un frame falso ni controles.
 
-`media_null` está siempre al final de la cadena y nunca acierta. `open` sin un
-proveedor real termina en `WN_MEDIA_EVENT_ERROR` con
-`WN_MEDIA_UNSUPPORTED_CONTAINER`; con un proveedor registrado termina en
-`WN_MEDIA_INTERNAL` porque esta fase **no** tiene driver de sesión ni
-decodificador. `wn_node_media_get_state` es una lectura copiada y
-`set_source` vuelve a `IDLE`. Los subtítulos devuelven `WN_ERR_UNSUPPORTED`.
-El contrato completo y lo diferido a E3b están en `docs/media-v1.md`.
+`media_null` está siempre al final de la cadena y nunca acierta. En Windows el
+build de producto registra además `media_mf` (Media Foundation): probe/open con
+`MFCreateSourceReaderFromURL`, solo el primer stream de vídeo, salida RGB32
+convertida a RGBA8 y el sink D3D11 existente. MP4/MOV con H.264 es el camino
+soportado; HEVC/MKV dependen del códec/edición de Windows y fallan con
+`WN_MEDIA_UNSUPPORTED_*` (la cadena acaba en `media_null`, nunca en crash).
+Audio no se abre hasta E5b; NV12/rotación/HDR son E5c/E8.
+
+La sesión corre en **un hilo de media por sesión** (`WN_MEDIA_THREADS=1` en
+CMake; las suites directas usan el modo inline determinista). El hilo de UI solo
+drena eventos, mantiene el reloj y sube como máximo un frame por nodo y render.
+`close` espera como máximo 500 ms y desasocia el worker si el proveedor se
+bloquea (`wn_media_thread_leaks`). `media_test` (solo tests) sigue generando
+frames RGBA deterministas. El contrato completo y los límites están en
+`docs/media-v1.md` y `docs/media-roadmap.md`.
 
 ### Position (blob v4)
 

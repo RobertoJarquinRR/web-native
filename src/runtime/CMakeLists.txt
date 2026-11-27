@@ -12,14 +12,24 @@ set(WN_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated" CACHE PATH "directo
 
 option(WN_WGPU "Build the wgpu-native renderer backend" ON)
 
-# E4 runs the media loop inline from the UI tick (deterministic, no locks).
-# The per-session worker thread is E4b; turning this ON must fail instead of
-# silently behaving like OFF.
-option(WN_MEDIA_THREADS "media thread per session (not implemented before E4b)" OFF)
+# E5a: the product path runs one media thread per session. Direct suite builds
+# (tools/wn_cli/suites.py) leave this undefined, which keeps the deterministic
+# inline loop as the test default; tests can opt in at runtime.
+option(WN_MEDIA_THREADS "one media thread per session (production)" ON)
+
+# Media Foundation is the first real decoder on Windows. It is a built-in
+# provider, not a link-time dependency of the core; media_null stays the
+# fallback when this is OFF or when the OS cannot open the file.
+if(WIN32)
+    option(WN_MEDIA_MF "build the Media Foundation video provider" ON)
+else()
+    option(WN_MEDIA_MF "build the Media Foundation video provider" OFF)
+endif()
 
 if(WN_MEDIA_THREADS)
-    message(FATAL_ERROR
-        "WN_MEDIA_THREADS=ON is not implemented yet: E4 runs the media loop inline")
+    set(WN_MEDIA_THREADS_DEFINE WN_MEDIA_THREADS=1)
+else()
+    set(WN_MEDIA_THREADS_DEFINE WN_MEDIA_THREADS=0)
 endif()
 
 if(WN_WGPU)
@@ -56,6 +66,13 @@ else()
     list(APPEND WN_RUNTIME_SOURCES renderer_wgpu_stub.c)
 endif()
 
+if(WN_MEDIA_MF)
+    list(APPEND WN_RUNTIME_SOURCES media/media_mf.c)
+    set(WN_MEDIA_MF_DEFINE WN_MEDIA_MF=1)
+else()
+    set(WN_MEDIA_MF_DEFINE WN_MEDIA_MF=0)
+endif()
+
 add_library(wn_runtime_obj OBJECT ${WN_RUNTIME_SOURCES})
 
 target_include_directories(wn_runtime_obj PUBLIC
@@ -71,6 +88,8 @@ endif()
 target_compile_definitions(wn_runtime_obj PUBLIC
     WN_STATIC
     ${WN_WGPU_DEFINE}
+    ${WN_MEDIA_THREADS_DEFINE}
+    ${WN_MEDIA_MF_DEFINE}
     $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_WARNINGS>
 )
 
@@ -94,6 +113,10 @@ set(WN_LINK_LIBS
     imm32
 )
 
+if(WN_MEDIA_MF)
+    list(APPEND WN_LINK_LIBS mfplat mfreadwrite mfuuid)
+endif()
+
 if(WN_WGPU)
     list(APPEND WN_LINK_LIBS "${WN_WGPU_DIR}/lib/wgpu_native.dll.lib")
 endif()
@@ -113,6 +136,8 @@ endif()
 target_compile_definitions(webnative PRIVATE
     WN_BUILD_DLL
     ${WN_WGPU_DEFINE}
+    ${WN_MEDIA_THREADS_DEFINE}
+    ${WN_MEDIA_MF_DEFINE}
     $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_WARNINGS>
 )
 

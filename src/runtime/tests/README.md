@@ -17,7 +17,7 @@ python tools\cli.py test suite <nombre>
 | `offscreen` | `offscreen/` | readback, caché de imágenes, D3D11 vs wgpu |
 | `text` | `text/` | contrato de texto (backend falso), medición DirectWrite, atlas, wrapping, documento |
 | `blob` | `blob/` | loader `.wnui`, builtin vs archivo, píxeles (`max=0`) |
-| `media` | `media/` | blob v7 `<video>` (`src=0` incluido), layout/paint, `media_null`, ABI v8, sesión inline + `media_test` + sink RGBA D3D11 |
+| `media` | `media/` | blob v7 `<video>` (`src=0` incluido), layout/paint, `media_null`, ABI v8, sesión inline + worker, `media_test`, sink RGBA D3D11 y smoke real de Media Foundation |
 | `dump` | `dump/` | `wnui-dump` texto/JSON, golden y errores de archivo |
 
 Todos los fixtures emiten el documento con `frontend-rust --emit-blob` desde
@@ -70,8 +70,24 @@ E4 añade el camino real de frame con el proveedor sintético `media_test`
 
 `runtime_media.exe` sigue pintando póster/placeholder sin proveedor;
 `verify_media.py` conserva la comprobación exacta de geometría y color de esa
-ruta. No hay decodificador real todavía: el evento de `open` sin proveedor es
-`WN_MEDIA_UNSUPPORTED_CONTAINER`.
+ruta. Sin proveedor, `open` termina en `WN_MEDIA_UNSUPPORTED_CONTAINER`; nunca
+se simula reproducción.
+
+E5a añade el hilo por sesión y el decodificador real:
+
+- `media_thread_test.c`: reloj inyectado y el modo worker activado con
+  `wn_core_set_media_threads()`. Fija OPENING→OPENED, play/pause, seek con
+  flush+serial (ningún frame anterior al target), seek en reproducción, loop,
+  ENDED, `close` bloqueado <500 ms, detach contado y el peor frame de UI <16 ms.
+- `media_mf_smoke.c` + `verify_mf_frames.py`: MP4 H.264/AAC real (640×360, 6 s)
+  por `media_mf` y el sink D3D11 offscreen. Exige 30+ frames, PTS creciente,
+  seek a 3 s, `mf_first/mid/seek.png` no vacíos y distintos, y reporta el peor
+  render (≈4 ms en el hardware de referencia). MKV es best-effort: reproduce o
+  falla con error tipado, nunca crash. Si MF o el códec no están, imprime
+  `SKIP` con motivo.
+- Los fixtures MP4/MKV viven en
+  `C:\Users\Rober\AppData\Local\Temp\opencode\media-fixtures`; son locales y no
+  entran al repo. `media_test` sigue siendo el golden determinista.
 
 ## `dump`
 

@@ -21,9 +21,12 @@
 #include "wn_internal.h"
 #include "wn_media.h"
 
-#ifndef WN_MEDIA_THREADS
-#define WN_MEDIA_THREADS 0
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
 #endif
+
+/* Worker mode default lives in wn_core.h so every TU sees the same value. */
 
 /* 250 ms: at most four PROGRESS events per second of media time (§3.8). */
 #define WN_MEDIA_PROGRESS_US 250000
@@ -32,6 +35,11 @@
 /* Default vsync interval while the renderer does not publish one (§3.7). */
 #define WN_MEDIA_DEFAULT_VSYNC_US 16667
 #define WN_MEDIA_MAX_DIM 4096
+/* The worker decodes at most this far ahead of the presentation clock so a
+ * fast decoder cannot race to EOF and drop every frame the UI still needs. */
+#define WN_MEDIA_DECODE_LEAD_US 250000
+/* close() budget before the worker is detached (§3.6 rule 4). */
+#define WN_MEDIA_CLOSE_WAIT_MS 500
 
 static WnMediaNode *media_node(wn_core *core, int node)
 {
@@ -69,6 +77,100 @@ const char *wn_core_node_media_poster(const wn_core *core, int node)
     return core->nodes[node].media_poster;
 }
 
+/* ------------------------------------------------------- thread plumbing */
+
+/* The mutex/cond are only entered in worker mode; inline sessions keep the E4
+ * no-lock path. Provider calls never happen while these are held. */
+static void media_lock(WnMediaSession *s)
+{
+    if (s != NULL && s->threaded && s->thread_mutex != NULL) {
+#if defined(_WIN32)
+        EnterCriticalSection((CRITICAL_SECTION *)s->thread_mutex);
+#endif
+    }
+}
+
+static void media_unlock(WnMediaSession *s)
+{
+    if (s != NULL && s->threaded && s->thread_mutex != NULL) {
+#if defined(_WIN32)
+        LeaveCriticalSection((CRITICAL_SECTION *)s->thread_mutex);
+#endif
+    }
+}
+
+static void media_wake(WnMediaSession *s)
+{
+#if defined(_WIN32)
+    if (s != NULL && s->threaded && s->thread_cond != NULL) {
+        WakeAllConditionVariable((CONDITION_VARIABLE *)s->thread_cond);
+    }
+#else
+    (void)s;
+#endif
+}
+
+/* Media -> UI event ring, capacity 64, oldest dropped when full (§3.6). */
+static void media_worker_post(WnMediaSession *s, int type, int state, int error,
+                              int64_t position_us, int64_t duration_us,
+                              const char *detail)
+{
+    WnMediaWorkerEvent *slot;
+    int index;
+    if (s == NULL) {
+        return;
+    }
+    media_lock(s);
+    if (s->worker_event_count == WN_MEDIA_WORKER_EVENT_QUEUE) {
+        s->worker_event_head =
+            (s->worker_event_head + 1) % WN_MEDIA_WORKER_EVENT_QUEUE;
+        s->worker_event_count -= 1;
+    }
+    index = s->worker_event_tail;
+    slot = &s->worker_events[index];
+    memset(slot, 0, sizeof(*slot));
+    slot->type = type;
+    slot->state = state;
+    slot->error = error;
+    slot->position_us = position_us;
+    slot->duration_us = duration_us;
+    if (detail != NULL) {
+        snprintf(slot->detail, sizeof(slot->detail), "%s", detail);
+    }
+    s->worker_event_tail = (index + 1) % WN_MEDIA_WORKER_EVENT_QUEUE;
+    s->worker_event_count += 1;
+    media_unlock(s);
+}
+
+static int media_worker_take(WnMediaSession *s, WnMediaWorkerEvent *out)
+{
+    int index;
+    if (s == NULL || out == NULL) {
+        return 0;
+    }
+    media_lock(s);
+    if (s->worker_event_count == 0) {
+        media_unlock(s);
+        return 0;
+    }
+    index = s->worker_event_head;
+    *out = s->worker_events[index];
+    s->worker_event_head = (index + 1) % WN_MEDIA_WORKER_EVENT_QUEUE;
+    s->worker_event_count -= 1;
+    media_unlock(s);
+    return 1;
+}
+
+static int media_frame_count_locked(WnMediaSession *s)
+{
+    int count;
+    media_lock(s);
+    count = s->frame_count;
+    media_unlock(s);
+    return count;
+}
+
+
 /* ------------------------------------------------------------- clock */
 
 int64_t wn_core_media_now_us(const wn_core *core)
@@ -97,6 +199,30 @@ void wn_core_set_media_sink(wn_core *core, const wn_video_sink_ops *ops,
     }
     core->media_sink = ops;
     core->media_sink_context = context;
+}
+
+int wn_core_set_media_threads(wn_core *core, int enabled)
+{
+    if (core == NULL) {
+        return -1;
+    }
+#if defined(_WIN32)
+    core->media_threads = enabled ? 1 : 0;
+#else
+    (void)enabled;
+    core->media_threads = 0;
+#endif
+    return core->media_threads;
+}
+
+int wn_core_media_threads(const wn_core *core)
+{
+    return core != NULL ? core->media_threads : 0;
+}
+
+int wn_core_media_thread_leaks(const wn_core *core)
+{
+    return core != NULL ? core->media_thread_leaks : 0;
 }
 
 /* ------------------------------------------------------------- events */
@@ -281,7 +407,7 @@ static void media_release_texture(wn_core *core, WnMediaNode *m)
     m->first_frame_seen = 0;
 }
 
-static void media_clear_queue(WnMediaSession *s)
+static void media_clear_queue_nolock(WnMediaSession *s)
 {
     int i;
     for (i = 0; i < s->frame_count; ++i) {
@@ -290,17 +416,69 @@ static void media_clear_queue(WnMediaSession *s)
     s->frame_count = 0;
 }
 
-static void media_session_destroy(wn_core *core, WnMediaNode *m)
+static void media_clear_queue(WnMediaSession *s)
 {
-    WnMediaSession *s = m->session;
-    (void)core;
     if (s == NULL) {
         return;
     }
+    media_lock(s);
+    media_clear_queue_nolock(s);
+    media_unlock(s);
+}
+
+static void media_session_destroy(wn_core *core, WnMediaNode *m)
+{
+    WnMediaSession *s = m->session;
+    if (s == NULL) {
+        return;
+    }
+#if defined(_WIN32)
+    if (s->threaded && s->thread_running) {
+        int joined = 0;
+        media_lock(s);
+        s->thread_stop = 1;
+        media_wake(s);
+        media_unlock(s);
+        if (s->thread_handle != NULL &&
+            WaitForSingleObject((HANDLE)s->thread_handle,
+                                WN_MEDIA_CLOSE_WAIT_MS) == WAIT_OBJECT_0) {
+            CloseHandle((HANDLE)s->thread_handle);
+            s->thread_handle = NULL;
+            joined = 1;
+        }
+        if (!joined) {
+            /* The provider blocked past the budget. Detach: leaking the
+             * session is the only alternative to a UI hang/UAF (§3.6 r4). */
+            if (core != NULL) {
+                core->media_thread_leaks += 1;
+            }
+            m->session = NULL;
+            return;
+        }
+        s->thread_running = 0;
+        s->threaded = 0; /* worker already closed the provider on exit */
+    }
+#endif
     if (s->session != NULL && s->ops != NULL && s->ops->close != NULL) {
         s->ops->close(s->context, s->session);
+        s->session = NULL;
     }
     media_clear_queue(s);
+#if defined(_WIN32)
+    if (s->thread_cond != NULL) {
+        free(s->thread_cond);
+        s->thread_cond = NULL;
+    }
+    if (s->thread_mutex != NULL) {
+        DeleteCriticalSection((CRITICAL_SECTION *)s->thread_mutex);
+        free(s->thread_mutex);
+        s->thread_mutex = NULL;
+    }
+#endif
+    free(s->thread_src);
+    free(s->thread_providers);
+    s->thread_src = NULL;
+    s->thread_providers = NULL;
     free(s);
     m->session = NULL;
 }
@@ -428,25 +606,24 @@ static void media_apply_open_info(wn_core *core, WnMediaNode *m,
 }
 
 /* Walks the deterministic chain. Only UNSUPPORTED_* moves to the next provider;
- * IO/CORRUPT/OOM are the same file and are reported immediately (§3.10). */
-static int media_open_chain(wn_core *core, const char *src, WnMediaNode *m,
-                            WnMediaSession *s, wn_media_info *info_out,
-                            char *detail, size_t detail_cap, int *status_out)
+ * IO/CORRUPT/OOM are the same file and are reported immediately (§3.10). The
+ * entries are a per-session snapshot so the worker never touches the registry. */
+static int media_open_chain_refs(const WnMediaProviderRef *refs, int count,
+                                 const char *src, int loop,
+                                 WnMediaSession *s, wn_media_info *info_out,
+                                 char *detail, size_t detail_cap,
+                                 int *status_out)
 {
-    int count = wn_core_media_provider_count(core);
     int index;
     int saw_error = 0;
     int error_status = WN_MEDIA_UNSUPPORTED_CONTAINER;
 
     for (index = 0; index < count; ++index) {
-        void *context = NULL;
-        int32_t priority = 0;
-        const wn_media_provider_ops *ops =
-            wn_core_media_provider_at(core, index, &context, &priority);
+        void *context = refs[index].context;
+        const wn_media_provider_ops *ops = refs[index].ops;
         wn_media_info info;
         wn_media_open_desc desc;
         wn_media_status status;
-        (void)priority;
         if (ops == NULL || ops->probe == NULL || ops->open == NULL) {
             continue;
         }
@@ -472,12 +649,11 @@ static int media_open_chain(wn_core *core, const char *src, WnMediaNode *m,
         desc.struct_size = (uint32_t)sizeof(desc);
         desc.path_utf8 = src;
         desc.flags = WN_MEDIA_OPEN_AUDIO_OFF |
-                     (m->loop ? WN_MEDIA_OPEN_LOOP : 0u);
-        if (core->media_sink != NULL && core->media_sink->formats != NULL) {
-            desc.allowed_formats =
-                core->media_sink->formats(core->media_sink_context);
+                     (loop ? WN_MEDIA_OPEN_LOOP : 0u);
+        if (s->allowed_formats != 0) {
+            desc.allowed_formats = s->allowed_formats;
         }
-        desc.native_kind = 0; /* E4: software RGBA only */
+        desc.native_kind = 0; /* E5a: software RGBA only */
         desc.native_device = NULL;
         desc.max_width = WN_MEDIA_MAX_DIM;
         desc.max_height = WN_MEDIA_MAX_DIM;
@@ -527,6 +703,38 @@ static void media_start_playing(wn_core *core, int node, WnMediaNode *m,
     m->state = WN_MEDIA_STATE_PLAYING;
 }
 
+#if defined(_WIN32)
+static DWORD WINAPI media_thread_main(LPVOID arg);
+#endif
+
+/* Copies the deterministic provider chain into the session. Returns 0 on
+ * success. The final media_null entry is included: its typed error is the
+ * documented fallback and it runs on the same thread as the real providers. */
+static int media_snapshot_providers(wn_core *core, WnMediaSession *s)
+{
+    int count = wn_core_media_provider_count(core);
+    int i;
+    if (count <= 0) {
+        return 0;
+    }
+    s->thread_providers = (WnMediaProviderRef *)calloc(
+        (size_t)count, sizeof(*s->thread_providers));
+    if (s->thread_providers == NULL) {
+        return -1;
+    }
+    for (i = 0; i < count; ++i) {
+        void *context = NULL;
+        int32_t priority = 0;
+        const wn_media_provider_ops *ops =
+            wn_core_media_provider_at(core, i, &context, &priority);
+        (void)priority;
+        s->thread_providers[i].ops = ops;
+        s->thread_providers[i].context = context;
+    }
+    s->thread_provider_count = count;
+    return 0;
+}
+
 static void media_begin_open(wn_core *core, int node, WnMediaNode *m)
 {
     const char *src = wn_core_node_media_src(core, node);
@@ -563,10 +771,61 @@ static void media_begin_open(wn_core *core, int node, WnMediaNode *m)
         return;
     }
     m->session = s;
+    s->thread_src = wn_strdup_(src);
+    s->thread_loop = m->loop;
+    if (core->media_sink != NULL && core->media_sink->formats != NULL) {
+        s->allowed_formats = core->media_sink->formats(core->media_sink_context);
+    }
+    if (s->thread_src == NULL || media_snapshot_providers(core, s) != 0) {
+        media_fail(core, node, m, WN_MEDIA_OOM,
+                   "out of memory allocating the media session");
+        return;
+    }
+
+    if (core->media_threads) {
+#if defined(_WIN32)
+        CRITICAL_SECTION *cs = (CRITICAL_SECTION *)calloc(1, sizeof(*cs));
+        CONDITION_VARIABLE *cond =
+            (CONDITION_VARIABLE *)calloc(1, sizeof(*cond));
+        if (cs == NULL || cond == NULL) {
+            free(cs);
+            free(cond);
+            media_fail(core, node, m, WN_MEDIA_OOM,
+                       "out of memory allocating the media thread");
+            return;
+        }
+        InitializeCriticalSection(cs);
+        InitializeConditionVariable(cond);
+        s->thread_mutex = cs;
+        s->thread_cond = cond;
+        s->threaded = 1;
+        s->thread_running = 1;
+        s->thread_handle = CreateThread(NULL, 0, media_thread_main, s, 0, NULL);
+        if (s->thread_handle == NULL) {
+            s->threaded = 0;
+            s->thread_running = 0;
+            DeleteCriticalSection(cs);
+            free(cs);
+            free(cond);
+            s->thread_mutex = NULL;
+            s->thread_cond = NULL;
+            media_fail(core, node, m, WN_MEDIA_INTERNAL,
+                       "could not start the media thread");
+            return;
+        }
+        core->dirty = 1;
+        return;
+#else
+        /* The product target is Windows; other builds keep the inline loop. */
+        core->media_threads = 0;
+#endif
+    }
+
     memset(&info, 0, sizeof(info));
     info.struct_size = (uint32_t)sizeof(info);
-    if (media_open_chain(core, src, m, s, &info, detail, sizeof(detail),
-                         &status) != 0) {
+    if (media_open_chain_refs(s->thread_providers, s->thread_provider_count,
+                              src, m->loop, s, &info, detail, sizeof(detail),
+                              &status) != 0) {
         media_fail(core, node, m, status, detail);
         return;
     }
@@ -586,6 +845,435 @@ static void media_begin_open(wn_core *core, int node, WnMediaNode *m)
     } else if (core->nodes[node].media_preload == WN_MEDIA_PRELOAD_AUTO) {
         s->decode_one = 1;
     }
+}
+
+/* ----------------------------------------------------------- worker thread */
+
+#if defined(_WIN32)
+static void media_worker_wait(WnMediaSession *s, int wait_ms)
+{
+    media_lock(s);
+    if (wait_ms <= 0) {
+        SleepConditionVariableCS((CONDITION_VARIABLE *)s->thread_cond,
+                                 (CRITICAL_SECTION *)s->thread_mutex, INFINITE);
+    } else {
+        SleepConditionVariableCS((CONDITION_VARIABLE *)s->thread_cond,
+                                 (CRITICAL_SECTION *)s->thread_mutex,
+                                 (DWORD)wait_ms);
+    }
+    media_unlock(s);
+}
+
+/* Pushes one decoded frame. Frames decoded for an older serial, or after the
+ * UI asked the worker to stop decoding, are released and counted. The oldest
+ * frame is dropped when the 3-slot ring is full (§3.6). */
+static void media_worker_push(WnMediaSession *s, const wn_video_frame *frame,
+                              int serial, int one_shot)
+{
+    WnMediaFrameSlot *slot;
+    int accept;
+    media_lock(s);
+    accept = (serial == s->serial) &&
+             (s->worker_needs_frames || one_shot || s->worker_seeking);
+    if (accept && s->frame_count >= WN_MEDIA_VIDEO_QUEUE) {
+        media_frame_release(&s->frames[0]);
+        if (s->frame_count > 1) {
+            memmove(&s->frames[0], &s->frames[1],
+                    (size_t)(s->frame_count - 1) * sizeof(s->frames[0]));
+        }
+        memset(&s->frames[s->frame_count - 1], 0, sizeof(s->frames[0]));
+        s->frame_count -= 1;
+        s->worker_dropped += 1;
+    }
+    if (!accept) {
+        s->worker_dropped += 1;
+        media_unlock(s);
+        if (frame->lease.release != NULL) {
+            frame->lease.release(frame->lease.context, frame->lease.object);
+        }
+        return;
+    }
+    slot = &s->frames[s->frame_count];
+    slot->frame = *frame;
+    slot->serial = serial;
+    slot->used = 1;
+    s->frame_count += 1;
+    media_unlock(s);
+}
+
+/* One read/decode/receive step, entirely on the media thread. Returns 0 when
+ * it produced something (or is pacing), -1 on a terminal provider error. */
+static int media_worker_step(WnMediaSession *s, int one_shot)
+{
+    wn_media_status status;
+    int serial;
+    int seeking;
+    int64_t target;
+    int64_t clock;
+    int produced_any = 0;
+
+    if (s->ops == NULL || s->session == NULL) {
+        return -1;
+    }
+    media_lock(s);
+    serial = s->serial;
+    seeking = s->worker_seeking;
+    target = s->worker_seek_target;
+    clock = s->worker_clock_us;
+    media_unlock(s);
+
+    if (!s->worker_pending_valid) {
+        wn_media_packet packet;
+        memset(&packet, 0, sizeof(packet));
+        packet.struct_size = (uint32_t)sizeof(packet);
+        status = s->ops->read(s->context, s->session, &packet);
+        if (status == WN_MEDIA_AGAIN) {
+            return 1;
+        }
+        if (status == WN_MEDIA_EOF) {
+            media_lock(s);
+            s->eof = 1;
+            media_unlock(s);
+            return 0;
+        }
+        if (status == WN_MEDIA_CANCELLED) {
+            return 0;
+        }
+        if (status != WN_MEDIA_OK) {
+            return -1;
+        }
+        if (packet.type != 0 && packet.type != WN_STREAM_VIDEO) {
+            return 0; /* E5a has no audio path */
+        }
+        s->worker_packet = packet;
+        s->worker_pending_valid = 1;
+    }
+
+    /* Clock pacing: hold a far-ahead packet until presentation catches up so
+     * a fast decoder cannot discard the frames the UI still needs. */
+    if (!seeking) {
+        int frames;
+        media_lock(s);
+        frames = s->frame_count;
+        clock = s->worker_clock_us;
+        media_unlock(s);
+        if (frames > 0 &&
+            s->worker_packet.pts_us > clock + WN_MEDIA_DECODE_LEAD_US) {
+            return 1;
+        }
+    }
+
+    status = s->ops->decode(s->context, s->session, &s->worker_packet);
+    if (status == WN_MEDIA_AGAIN) {
+        return 1;
+    }
+    if (status == WN_MEDIA_CANCELLED) {
+        s->worker_pending_valid = 0;
+        return 0;
+    }
+    if (status != WN_MEDIA_OK) {
+        s->worker_pending_valid = 0;
+        return -1;
+    }
+    s->worker_pending_valid = 0;
+
+    for (;;) {
+        wn_video_frame frame;
+        memset(&frame, 0, sizeof(frame));
+        frame.struct_size = (uint32_t)sizeof(frame);
+        status = s->ops->receive_video(s->context, s->session, &frame);
+        if (status == WN_MEDIA_AGAIN) {
+            break;
+        }
+        if (status == WN_MEDIA_EOF) {
+            media_lock(s);
+            s->eof = 1;
+            media_unlock(s);
+            break;
+        }
+        if (status == WN_MEDIA_CANCELLED) {
+            break;
+        }
+        if (status != WN_MEDIA_OK) {
+            return -1;
+        }
+        if (seeking && frame.pts_us < target) {
+            /* The provider may return the keyframe before the target. */
+            if (frame.lease.release != NULL) {
+                frame.lease.release(frame.lease.context, frame.lease.object);
+            }
+            media_lock(s);
+            s->worker_dropped += 1;
+            media_unlock(s);
+            continue;
+        }
+        media_worker_push(s, &frame, serial, one_shot || produced_any);
+        produced_any = 1;
+        if (seeking && frame.pts_us >= target) {
+            media_lock(s);
+            s->worker_seeking = 0;
+            media_unlock(s);
+            seeking = 0;
+        }
+    }
+    return 0;
+}
+
+static DWORD WINAPI media_thread_main(LPVOID arg)
+{
+    WnMediaSession *s = (WnMediaSession *)arg;
+    wn_media_info info;
+    char detail[WN_MEDIA_EVENT_DETAIL];
+    int status = 0;
+    int opened = 0;
+    int failed = 0;
+
+    memset(&info, 0, sizeof(info));
+    info.struct_size = (uint32_t)sizeof(info);
+    detail[0] = '\0';
+    if (media_open_chain_refs(s->thread_providers, s->thread_provider_count,
+                              s->thread_src, s->thread_loop, s, &info, detail,
+                              sizeof(detail), &status) != 0) {
+        media_lock(s);
+        s->thread_opened = -1;
+        s->thread_error = status;
+        snprintf(s->thread_detail, sizeof(s->thread_detail), "%s", detail);
+        media_unlock(s);
+        media_worker_post(s, WN_MEDIA_EVENT_ERROR, WN_MEDIA_STATE_ERROR, status,
+                          0, 0, detail);
+        failed = 1;
+    } else {
+        media_lock(s);
+        s->thread_info = info;
+        s->thread_opened = 1;
+        media_unlock(s);
+        media_worker_post(s, WN_MEDIA_EVENT_OPENED, WN_MEDIA_STATE_PAUSED, 0, 0,
+                          info.duration_us, detail);
+        opened = 1;
+    }
+
+    while (opened && !failed) {
+        int stop;
+        int needs;
+        int one_shot;
+        int frames;
+        int pending;
+
+        media_lock(s);
+        stop = s->thread_stop;
+        if (!stop && s->worker_command == 1) {
+            int seek_status;
+            int64_t target = s->worker_command_target;
+            s->worker_command = 0;
+            s->worker_pending_valid = 0;
+            s->worker_seeking = 1;
+            s->worker_seek_target = target;
+            s->eof = 0;
+            media_clear_queue_nolock(s);
+            media_unlock(s);
+            if (s->ops->flush != NULL) {
+                (void)s->ops->flush(s->context, s->session);
+            }
+            seek_status = s->ops->seek != NULL
+                              ? (int)s->ops->seek(s->context, s->session,
+                                                  target, 0)
+                              : (int)WN_MEDIA_OK;
+            if (seek_status != WN_MEDIA_OK &&
+                seek_status != WN_MEDIA_AGAIN &&
+                seek_status != WN_MEDIA_CANCELLED) {
+                media_lock(s);
+                s->thread_error = seek_status;
+                snprintf(s->thread_detail, sizeof(s->thread_detail),
+                         "media seek failed");
+                media_unlock(s);
+                media_worker_post(s, WN_MEDIA_EVENT_ERROR,
+                                  WN_MEDIA_STATE_ERROR, seek_status, 0, 0,
+                                  "media seek failed");
+                failed = 1;
+            }
+            continue;
+        }
+        needs = s->worker_needs_frames;
+        one_shot = s->worker_decode_one;
+        if (one_shot) {
+            s->worker_decode_one = 0;
+        }
+        frames = s->frame_count;
+        pending = s->worker_pending_valid;
+        media_unlock(s);
+        if (stop) {
+            break;
+        }
+        if (!needs && !one_shot) {
+            media_worker_wait(s, -1);
+            continue;
+        }
+        if (frames >= WN_MEDIA_VIDEO_QUEUE && !pending) {
+            media_worker_wait(s, -1);
+            continue;
+        }
+        if (s->eof) {
+            media_worker_wait(s, -1);
+            continue;
+        }
+        {
+            int step = media_worker_step(s, one_shot);
+            if (step < 0) {
+                media_lock(s);
+                s->thread_error = (int)WN_MEDIA_CORRUPT;
+                snprintf(s->thread_detail, sizeof(s->thread_detail),
+                         "media decode failed");
+                media_unlock(s);
+                media_worker_post(s, WN_MEDIA_EVENT_ERROR,
+                                  WN_MEDIA_STATE_ERROR, WN_MEDIA_CORRUPT, 0, 0,
+                                  "media decode failed");
+                failed = 1;
+                break;
+            }
+            if (step > 0) {
+                /* Pacing or AGAIN: retry shortly so a clock advance is noticed
+                 * even when the UI is not rendering. */
+                media_worker_wait(s, 2);
+                continue;
+            }
+        }
+        media_wake(s);
+    }
+
+    if (s->session != NULL && s->ops != NULL && s->ops->close != NULL) {
+        s->ops->close(s->context, s->session);
+        s->session = NULL;
+    }
+    return 0;
+}
+#endif /* _WIN32 */
+
+/* ------------------------------------------------------- UI-side worker sync */
+
+static void media_thread_request_seek(WnMediaNode *m, WnMediaSession *s,
+                                      int64_t target_us, int keep_state);
+
+static void media_thread_want(WnMediaSession *s, const WnMediaNode *m,
+                              int64_t clock_us)
+{
+    int want;
+    if (s == NULL || !s->threaded) {
+        return;
+    }
+    want = (m->state == WN_MEDIA_STATE_PLAYING ||
+            m->state == WN_MEDIA_STATE_BUFFERING ||
+            m->state == WN_MEDIA_STATE_SEEKING)
+               ? 1
+               : 0;
+    media_lock(s);
+    s->worker_needs_frames = want;
+    s->worker_clock_us = clock_us;
+    media_unlock(s);
+    media_wake(s);
+}
+
+/* Drains the worker's 64-slot event ring and applies OPENED/ERROR on the UI
+ * thread. Returns 1 when the session was destroyed by a failure. */
+static int media_thread_sync(wn_core *core, int node, WnMediaNode *m,
+                             WnMediaSession *s, int64_t now_us)
+{
+    WnMediaWorkerEvent batch[WN_MEDIA_WORKER_EVENT_QUEUE];
+    int count = 0;
+    int opened;
+    int error;
+    int dropped;
+    wn_media_info info;
+    char detail[WN_MEDIA_EVENT_DETAIL];
+
+    while (count < WN_MEDIA_WORKER_EVENT_QUEUE &&
+           media_worker_take(s, &batch[count])) {
+        count += 1;
+    }
+    media_lock(s);
+    opened = s->thread_opened;
+    error = s->thread_error;
+    dropped = s->worker_dropped;
+    s->worker_dropped = 0;
+    info = s->thread_info;
+    snprintf(detail, sizeof(detail), "%s", s->thread_detail);
+    media_unlock(s);
+    if (dropped > 0) {
+        m->dropped += dropped;
+    }
+    if (opened < 0) {
+        media_fail(core, node, m, error, detail);
+        return 1;
+    }
+    if (opened == 1 && !s->thread_opened_applied) {
+        int i;
+        s->thread_opened_applied = 1;
+        media_apply_open_info(core, m, &info);
+        m->state = WN_MEDIA_STATE_PAUSED;
+        s->anchor_position_us = 0;
+        s->anchor_wall_us = now_us;
+        s->last_progress_position_us = 0;
+        media_queue_event(core, node, WN_MEDIA_EVENT_OPENED, m->state,
+                          WN_MEDIA_OK, 0, m->duration_us, detail);
+        core->dirty = 1;
+        if (s->seek_after_open) {
+            s->seek_after_open = 0;
+            s->resume_playing = s->play_after_open ? 1 : 0;
+            s->seek_target_us = s->seek_after_open_target;
+            media_thread_request_seek(m, s, s->seek_after_open_target,
+                                      s->resume_playing);
+            m->state = WN_MEDIA_STATE_SEEKING;
+            media_state_event(core, node, m);
+        } else if (((core->nodes[node].media_flags & WN_MEDIA_FLAG_AUTOPLAY) !=
+                    0u) ||
+                   s->play_after_open) {
+            media_start_playing(core, node, m, s, now_us);
+            media_state_event(core, node, m);
+        } else if (core->nodes[node].media_preload == WN_MEDIA_PRELOAD_AUTO) {
+            media_lock(s);
+            s->worker_decode_one = 1;
+            media_unlock(s);
+            media_wake(s);
+        }
+        /* An OPENED may share the drain with later events; apply them in order. */
+        for (i = 0; i < count; ++i) {
+            if (batch[i].type == WN_MEDIA_EVENT_ERROR) {
+                media_fail(core, node, m, batch[i].error, batch[i].detail);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    {
+        int i;
+        for (i = 0; i < count; ++i) {
+            if (batch[i].type == WN_MEDIA_EVENT_ERROR) {
+                media_fail(core, node, m, batch[i].error, batch[i].detail);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Requests a seek on the worker: bump the serial, drop every frame the UI
+ * still holds and let the media thread flush/seek and re-anchor (§3.6 r7). */
+static void media_thread_request_seek(WnMediaNode *m, WnMediaSession *s,
+                                      int64_t target_us, int keep_state)
+{
+    media_lock(s);
+    s->serial += 1;
+    media_clear_queue_nolock(s);
+    s->eof = 0;
+    s->worker_pending_valid = 0;
+    s->worker_seeking = 1;
+    s->worker_seek_target = target_us;
+    s->worker_command = 1;
+    s->worker_command_target = target_us;
+    s->worker_command_serial = s->serial;
+    s->worker_needs_frames = keep_state ? 1 : 0;
+    media_unlock(s);
+    media_wake(s);
+    (void)m;
 }
 
 /* ----------------------------------------------------------- decoding */
@@ -729,7 +1417,7 @@ int wn_core_media_present(wn_core *core)
         }
         m = &core->media[index];
         s = m->session;
-        if (s == NULL || s->frame_count == 0) {
+        if (s == NULL) {
             continue;
         }
         if (m->state != WN_MEDIA_STATE_PLAYING &&
@@ -738,7 +1426,33 @@ int wn_core_media_present(wn_core *core)
             m->state != WN_MEDIA_STATE_SEEKING) {
             continue;
         }
+        media_lock(s);
+        if (s->threaded) {
+            /* A frame decoded before the last seek can still be in the ring if
+             * it landed between the UI serial bump and the worker flush. */
+            int keep = 0;
+            for (i = 0; i < s->frame_count; ++i) {
+                if (s->frames[i].serial != s->serial) {
+                    media_frame_release(&s->frames[i]);
+                    m->dropped += 1;
+                } else {
+                    if (keep != i) {
+                        s->frames[keep] = s->frames[i];
+                        memset(&s->frames[i], 0, sizeof(s->frames[i]));
+                    }
+                    keep += 1;
+                }
+            }
+            s->frame_count = keep;
+        }
+        if (s->frame_count == 0) {
+            media_unlock(s);
+            continue;
+        }
         clock_us = media_clock_us(core, m, s, now_us);
+        if (s->threaded) {
+            s->worker_clock_us = clock_us;
+        }
         lead = WN_MEDIA_DEFAULT_VSYNC_US;
         if (m->frame_interval_us > 0 &&
             lead > 2 * m->frame_interval_us) {
@@ -747,6 +1461,7 @@ int wn_core_media_present(wn_core *core)
         target = clock_us + lead;
         media_drop_late(m, s, clock_us);
         if (s->frame_count == 0) {
+            media_unlock(s);
             continue;
         }
         for (i = 0; i < s->frame_count; ++i) {
@@ -761,6 +1476,7 @@ int wn_core_media_present(wn_core *core)
                 m->state == WN_MEDIA_STATE_SEEKING) {
                 chosen = 0; /* first frame after a seek/open */
             } else {
+                media_unlock(s);
                 continue; /* ahead of the clock: wait for the next tick */
             }
         }
@@ -779,6 +1495,7 @@ int wn_core_media_present(wn_core *core)
         memset(&s->frames[s->frame_count - 1], 0,
                sizeof(s->frames[0]));
         s->frame_count -= 1;
+        media_unlock(s);
 
         if (core->media_sink != NULL && core->media_sink->upload != NULL) {
             wn_media_status status = core->media_sink->upload(
@@ -846,22 +1563,34 @@ static void media_tick_playing(wn_core *core, int node, WnMediaNode *m,
                                WnMediaSession *s, int64_t now_us)
 {
     int64_t clock_us = media_clock_us(core, m, s, now_us);
+    int frames;
+    int eof;
     m->position_us = clock_us;
-    if (media_pump_decode(core, node, m, s, 0) < 0) {
+    if (s->threaded) {
+        media_thread_want(s, m, clock_us);
+    } else if (media_pump_decode(core, node, m, s, 0) < 0) {
         return;
     }
-    if (s->eof && s->frame_count == 0) {
+    media_lock(s);
+    frames = s->frame_count;
+    eof = s->eof;
+    media_unlock(s);
+    if (eof && frames == 0) {
         if (m->loop) {
             int64_t restart = 0;
-            if (s->ops->flush != NULL) {
-                s->ops->flush(s->context, s->session);
+            if (s->threaded) {
+                media_thread_request_seek(m, s, restart, 1);
+            } else {
+                if (s->ops->flush != NULL) {
+                    s->ops->flush(s->context, s->session);
+                }
+                if (s->ops->seek != NULL) {
+                    s->ops->seek(s->context, s->session, 0, 0);
+                }
+                media_clear_queue(s);
+                s->serial += 1;
+                s->eof = 0;
             }
-            if (s->ops->seek != NULL) {
-                s->ops->seek(s->context, s->session, 0, 0);
-            }
-            media_clear_queue(s);
-            s->serial += 1;
-            s->eof = 0;
             s->anchor_position_us = restart;
             s->anchor_wall_us = now_us;
             s->last_progress_position_us = restart;
@@ -877,10 +1606,13 @@ static void media_tick_playing(wn_core *core, int node, WnMediaNode *m,
         core->dirty = 1;
         return;
     }
-    if (s->frame_count == 0) {
+    if (frames == 0) {
         m->state = WN_MEDIA_STATE_BUFFERING;
         s->anchor_position_us = m->position_us;
         s->anchor_wall_us = now_us;
+        if (s->threaded) {
+            media_thread_want(s, m, m->position_us);
+        }
         media_state_event(core, node, m);
         core->dirty = 1;
         return;
@@ -897,20 +1629,32 @@ static void media_tick_playing(wn_core *core, int node, WnMediaNode *m,
 static void media_tick_buffering(wn_core *core, int node, WnMediaNode *m,
                                  WnMediaSession *s, int64_t now_us)
 {
-    if (media_pump_decode(core, node, m, s, 0) < 0) {
+    int frames;
+    int eof;
+    if (s->threaded) {
+        media_thread_want(s, m, m->position_us);
+    } else if (media_pump_decode(core, node, m, s, 0) < 0) {
         return;
     }
-    if (s->eof && s->frame_count == 0) {
+    media_lock(s);
+    frames = s->frame_count;
+    eof = s->eof;
+    media_unlock(s);
+    if (eof && frames == 0) {
         if (m->loop) {
-            if (s->ops->flush != NULL) {
-                s->ops->flush(s->context, s->session);
+            if (s->threaded) {
+                media_thread_request_seek(m, s, 0, 1);
+            } else {
+                if (s->ops->flush != NULL) {
+                    s->ops->flush(s->context, s->session);
+                }
+                if (s->ops->seek != NULL) {
+                    s->ops->seek(s->context, s->session, 0, 0);
+                }
+                media_clear_queue(s);
+                s->serial += 1;
+                s->eof = 0;
             }
-            if (s->ops->seek != NULL) {
-                s->ops->seek(s->context, s->session, 0, 0);
-            }
-            media_clear_queue(s);
-            s->serial += 1;
-            s->eof = 0;
             s->anchor_position_us = 0;
             s->anchor_wall_us = now_us;
             s->last_progress_position_us = 0;
@@ -927,11 +1671,14 @@ static void media_tick_buffering(wn_core *core, int node, WnMediaNode *m,
         core->dirty = 1;
         return;
     }
-    if (s->frame_count >= 2 || s->eof) {
+    if (frames >= 2 || eof) {
         m->state = WN_MEDIA_STATE_PLAYING;
         s->anchor_position_us = m->position_us;
         s->anchor_wall_us = now_us;
         s->last_progress_position_us = m->position_us;
+        if (s->threaded) {
+            media_thread_want(s, m, m->position_us);
+        }
         media_state_event(core, node, m);
         core->dirty = 1;
     }
@@ -940,27 +1687,50 @@ static void media_tick_buffering(wn_core *core, int node, WnMediaNode *m,
 static void media_tick_seeking(wn_core *core, int node, WnMediaNode *m,
                                WnMediaSession *s, int64_t now_us)
 {
-    if (media_pump_decode(core, node, m, s, 1) < 0) {
+    int frames = 0;
+    int eof = 0;
+    int64_t first_pts = -1;
+    if (s->threaded) {
+        media_thread_want(s, m, m->position_us);
+    } else if (media_pump_decode(core, node, m, s, 1) < 0) {
         return;
     }
-    if (s->frame_count > 0) {
-        int64_t pts = s->frames[0].frame.pts_us;
-        m->position_us = pts >= 0 ? pts : s->seek_target_us;
+    media_lock(s);
+    eof = s->eof;
+    {
+        int i;
+        for (i = 0; i < s->frame_count; ++i) {
+            if (!s->threaded || s->frames[i].serial == s->serial) {
+                first_pts = s->frames[i].frame.pts_us;
+                frames = 1;
+                break;
+            }
+        }
+    }
+    media_unlock(s);
+    if (frames) {
+        m->position_us = first_pts >= 0 ? first_pts : s->seek_target_us;
         s->anchor_position_us = m->position_us;
         s->anchor_wall_us = now_us;
         s->last_progress_position_us = m->position_us;
         m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                      : WN_MEDIA_STATE_PAUSED;
+        if (s->threaded) {
+            media_thread_want(s, m, m->position_us);
+        }
         media_state_event(core, node, m);
         core->dirty = 1;
         return;
     }
-    if (s->eof) {
+    if (eof) {
         m->position_us = s->seek_target_us;
         s->anchor_position_us = m->position_us;
         s->anchor_wall_us = now_us;
         m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                      : WN_MEDIA_STATE_PAUSED;
+        if (s->threaded) {
+            media_thread_want(s, m, m->position_us);
+        }
         media_state_event(core, node, m);
         core->dirty = 1;
     }
@@ -994,6 +1764,11 @@ void wn_core_media_tick(wn_core *core)
         if (s == NULL) {
             continue;
         }
+        /* Worker mode: drain OPENED/ERROR and account dropped frames before
+         * the UI applies any transition. The session may be destroyed here. */
+        if (s->threaded && media_thread_sync(core, index, m, s, now_us)) {
+            continue;
+        }
         switch (m->state) {
         case WN_MEDIA_STATE_PLAYING:
             media_tick_playing(core, index, m, s, now_us);
@@ -1005,7 +1780,13 @@ void wn_core_media_tick(wn_core *core)
             media_tick_seeking(core, index, m, s, now_us);
             break;
         case WN_MEDIA_STATE_PAUSED:
-            if (s->decode_one) {
+            if (s->threaded) {
+                int64_t clock_us = media_clock_us(core, m, s, now_us);
+                media_lock(s);
+                s->worker_clock_us = clock_us;
+                media_unlock(s);
+                media_thread_want(s, m, clock_us);
+            } else if (s->decode_one) {
                 s->decode_one = 0;
                 (void)media_pump_decode(core, index, m, s, 0);
             }
@@ -1033,10 +1814,12 @@ int wn_core_media_active(const wn_core *core)
             return 1;
         }
         if (m->session != NULL &&
-            (m->state == WN_MEDIA_STATE_PLAYING ||
+            (m->state == WN_MEDIA_STATE_OPENING ||
+             m->state == WN_MEDIA_STATE_PLAYING ||
              m->state == WN_MEDIA_STATE_BUFFERING ||
              m->state == WN_MEDIA_STATE_SEEKING ||
-             m->session->decode_one || m->session->frame_count > 0)) {
+             m->session->decode_one ||
+             media_frame_count_locked(m->session) > 0)) {
             return 1;
         }
     }
@@ -1101,25 +1884,39 @@ int wn_core_media_play(wn_core *core, int node)
     if (m->state == WN_MEDIA_STATE_PLAYING) {
         return 0;
     }
+    if (s->threaded && m->state == WN_MEDIA_STATE_OPENING) {
+        s->play_after_open = 1;
+        return 0;
+    }
     if (m->state == WN_MEDIA_STATE_SEEKING) {
         s->resume_playing = 1;
+        if (s->threaded) {
+            media_thread_want(s, m, m->position_us);
+        }
         return 0;
     }
     if (m->state == WN_MEDIA_STATE_ENDED) {
         /* play() from ENDED restarts at 0 without a new session. */
-        if (s->ops != NULL && s->ops->flush != NULL) {
-            s->ops->flush(s->context, s->session);
+        if (s->threaded) {
+            media_thread_request_seek(m, s, 0, 1);
+        } else {
+            if (s->ops != NULL && s->ops->flush != NULL) {
+                s->ops->flush(s->context, s->session);
+            }
+            if (s->ops != NULL && s->ops->seek != NULL) {
+                s->ops->seek(s->context, s->session, 0, 0);
+            }
+            media_clear_queue(s);
+            s->serial += 1;
+            s->eof = 0;
+            s->seek_target_us = 0;
         }
-        if (s->ops != NULL && s->ops->seek != NULL) {
-            s->ops->seek(s->context, s->session, 0, 0);
-        }
-        media_clear_queue(s);
-        s->serial += 1;
-        s->eof = 0;
-        s->seek_target_us = 0;
         m->position_us = 0;
     }
     media_start_playing(core, node, m, s, now_us);
+    if (s->threaded) {
+        media_thread_want(s, m, m->position_us);
+    }
     media_state_event(core, node, m);
     core->dirty = 1;
     return 0;
@@ -1138,11 +1935,22 @@ int wn_core_media_pause(wn_core *core, int node)
         m->position_us = media_clock_us(core, m, m->session, now_us);
         m->state = WN_MEDIA_STATE_PAUSED;
         if (m->session != NULL) {
-            m->session->resume_playing = 0;
-            m->session->decode_one = 0;
-            /* Frames decoded ahead are not presented while paused: the last
-             * presented frame stays frozen and the position does not move. */
-            media_clear_queue(m->session);
+            WnMediaSession *s = m->session;
+            s->resume_playing = 0;
+            s->decode_one = 0;
+            if (s->threaded) {
+                media_lock(s);
+                s->worker_decode_one = 0;
+                s->worker_needs_frames = 0;
+                media_clear_queue_nolock(s);
+                media_unlock(s);
+                media_wake(s);
+            } else {
+                /* Frames decoded ahead are not presented while paused: the
+                 * last presented frame stays frozen and the position does not
+                 * move. */
+                media_clear_queue(s);
+            }
         }
         media_state_event(core, node, m);
         core->dirty = 1;
@@ -1169,10 +1977,27 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
         core->dirty = 1;
         return 0;
     }
+    if (s->threaded && m->state == WN_MEDIA_STATE_OPENING) {
+        s->seek_after_open = 1;
+        s->seek_after_open_target = position_us;
+        core->dirty = 1;
+        return 0;
+    }
     s->resume_playing = (m->state == WN_MEDIA_STATE_PLAYING ||
                          m->state == WN_MEDIA_STATE_BUFFERING)
                             ? 1
                             : 0;
+    if (s->threaded) {
+        s->seek_target_us = position_us;
+        s->anchor_position_us = position_us;
+        s->anchor_wall_us = wn_core_media_now_us(core);
+        s->last_progress_position_us = position_us;
+        media_thread_request_seek(m, s, position_us, s->resume_playing);
+        m->state = WN_MEDIA_STATE_SEEKING;
+        media_state_event(core, node, m);
+        core->dirty = 1;
+        return 0;
+    }
     if (s->ops != NULL && s->ops->flush != NULL) {
         s->ops->flush(s->context, s->session);
     }

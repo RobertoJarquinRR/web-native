@@ -141,6 +141,31 @@ typedef struct {
     int font_weight;             /* WN_STYLE_FONT_WEIGHT */
 } WnNodeStyle;
 
+#define WN_MEDIA_EVENT_QUEUE 16
+#define WN_MEDIA_EVENT_DETAIL 256
+
+/* Media-v1 §3.6: media -> UI events are a bounded 64-slot ring. In worker
+ * mode the media thread is the producer and the UI drains it on tick; the
+ * session driver forwards each entry to the core event ring below. */
+#define WN_MEDIA_WORKER_EVENT_QUEUE 64
+
+typedef struct {
+    int type;                    /* wn_media_event_type */
+    int state;                   /* WN_MEDIA_STATE_* */
+    int error;                   /* wn_media_status */
+    int64_t position_us;
+    int64_t duration_us;
+    char detail[WN_MEDIA_EVENT_DETAIL];
+} WnMediaWorkerEvent;
+
+/* Snapshot of one registry entry. A session copies the chain when it opens so
+ * the worker never dereferences the core or a registry that the UI could be
+ * mutating/destroying (docs/media-v1.md §3.4, §3.6). */
+typedef struct {
+    const wn_media_provider_ops *ops;
+    void *context;
+} WnMediaProviderRef;
+
 /* ABI v8: live media state per node. The blob only carries intent; position,
  * volume, mute and loop belong to the running core. `session` is allocated on
  * the first open and owns the provider handle, the decoded-frame queue and the
@@ -168,6 +193,47 @@ typedef struct {
 
     WnMediaFrameSlot frames[3];  /* decoded ring, oldest at 0 */
     int frame_count;
+
+    /* E5a worker mode. The fields below are always present so all translation
+     * units share one layout; only sessions opened while core->media_threads is
+     * set use them. Mutex/cond/handle are opaque (Win32) and owned here. */
+    int threaded;                /* 1 = provider calls run on the worker */
+    void *thread_handle;         /* HANDLE */
+    void *thread_mutex;          /* CRITICAL_SECTION * */
+    void *thread_cond;           /* CONDITION_VARIABLE * */
+    int thread_running;
+    int thread_stop;             /* cancel requested by close */
+    int thread_opened;           /* 0 pending, 1 OPENED, -1 ERROR */
+    int thread_opened_applied;
+    wn_media_info thread_info;
+    int thread_error;
+    char thread_detail[WN_MEDIA_EVENT_DETAIL];
+    char *thread_src;            /* owned copy; valid on the media thread */
+    WnMediaProviderRef *thread_providers;
+    int thread_provider_count;
+    int thread_loop;             /* loop hint at open */
+    uint32_t allowed_formats;    /* sink formats captured at open */
+    int play_after_open;         /* play() arrived while OPENING */
+    int seek_after_open;         /* seek() arrived while OPENING */
+    int64_t seek_after_open_target;
+
+    /* UI -> worker scheduling. All protected by thread_mutex. */
+    int worker_needs_frames;     /* PLAYING/BUFFERING/SEEKING */
+    int worker_decode_one;       /* preload=auto one-shot */
+    int64_t worker_clock_us;     /* latest presentation clock */
+    int worker_command;          /* 0 none, 1 seek */
+    int64_t worker_command_target;
+    int worker_command_serial;
+    int worker_seeking;          /* drop frames below worker_seek_target */
+    int64_t worker_seek_target;
+    int worker_dropped;          /* frames dropped on the media thread */
+    int worker_pending_valid;    /* a read packet held back by clock pacing */
+    wn_media_packet worker_packet; /* token owned by the provider until decode */
+
+    WnMediaWorkerEvent worker_events[WN_MEDIA_WORKER_EVENT_QUEUE];
+    int worker_event_head;
+    int worker_event_tail;
+    int worker_event_count;
 } WnMediaSession;
 
 typedef struct {
@@ -198,9 +264,6 @@ typedef struct {
     int presented;
     int dropped;
 } WnMediaNode;
-
-#define WN_MEDIA_EVENT_QUEUE 16
-#define WN_MEDIA_EVENT_DETAIL 256
 
 typedef struct {
     int node;
@@ -361,6 +424,11 @@ struct wn_core {
     int media_event_head;
     int media_event_tail;
     int media_event_count;
+    /* Media worker mode: 0 = inline deterministic loop (tests), 1 = one
+     * thread per session (production on Windows). `media_thread_leaks` counts
+     * workers detached after the 500 ms close budget (§3.6 rule 4). */
+    int media_threads;
+    int media_thread_leaks;
     /* Renderer video sink and injectable clock (NULL = no GPU sink / wall
      * clock). Both are installed by the view and cleared before teardown. */
     const wn_video_sink_ops *media_sink;

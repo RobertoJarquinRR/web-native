@@ -17,6 +17,11 @@
 
 #include "media_test.h"
 
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#endif
+
 #define TEST_BAR_COUNT 8
 #define TEST_BAR_WIDTH (WN_MEDIA_TEST_WIDTH / TEST_BAR_COUNT)
 #define TEST_BIT_COUNT 10
@@ -26,6 +31,12 @@
 #define TEST_MARKER_H 20
 
 static int g_live_frames = 0;
+static int g_read_delay_ms = 0;
+
+void wn_media_test_set_read_delay_ms(int delay_ms)
+{
+    g_read_delay_ms = delay_ms > 0 ? delay_ms : 0;
+}
 
 int64_t wn_media_test_pts_us(int frame_index)
 {
@@ -215,6 +226,11 @@ static wn_media_status test_read(void *context, wn_media_session *session,
     (void)context;
     if (state == NULL || out == NULL || state->closed) {
         return WN_MEDIA_CANCELLED;
+    }
+    if (g_read_delay_ms > 0) {
+#if defined(_WIN32)
+        Sleep((DWORD)g_read_delay_ms);
+#endif
     }
     if (state->next_frame >= WN_MEDIA_TEST_FRAMES) {
         return WN_MEDIA_EOF;

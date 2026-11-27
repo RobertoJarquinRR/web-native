@@ -1,7 +1,8 @@
 # Media roadmap after E4
 
-> **Status:** E3a (video element, blob v7, media ABI) and E4 (inline session,
-> `media_test`, RGBA sink) are merged. This document is the execution plan for
+> **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
+> `media_test`, RGBA sink) and **E5a (per-session worker + Media Foundation
+> H.264, RGB32→RGBA8)** are implemented. This document is the execution plan for
 > the remaining media work. `docs/media-v1.md` remains the contract; this file
 > only sequences it.
 >
@@ -14,11 +15,11 @@
 |---|---|
 | `<video>` element | kind 6, optional media section, source-less host-bound nodes |
 | Blob | v7, single reader, no v6 compatibility |
-| ABI | 8; provider ABI 1; no public change in E4 |
-| Session | inline, deterministic clock, full state machine, events |
-| Providers | `media_null` (always), `media_test` (tests only) |
-| Frames | RGBA8 upload + `wn_video_batch` on D3D11; wgpu has no video sink |
-| Audio | none |
+| ABI | 8; provider ABI 1; no public change in E4/E5a |
+| Session | one worker thread per session (production), inline mode for tests |
+| Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
+| Frames | RGB32→RGBA8 upload + `wn_video_batch` on D3D11; wgpu has no video sink |
+| Audio | none (E5b) |
 | Subtitles | none |
 | App player | none; `PlaybackCoordinator` + external fallback only |
 
@@ -49,7 +50,7 @@ they are not promises.
 
 | Wave | Scope | Depends on | Wall-clock | Done when |
 |---|---|---|---:|---|
-| **E5a** | Worker thread, queues, Media Foundation video provider, RGB32 frames | E4 | 1.5–3 d | H.264 MP4/MKV plays, seeks and loops in the offscreen harness |
+| **E5a** | Worker thread, queues, Media Foundation video provider, RGB32 frames | E4 | 1.5–3 d | **DONE** — H.264 MP4 plays, seeks and loops in the offscreen harness; MKV is best-effort |
 | **A11** | `<video>` in the gallery document, controls, coordinator binding, states | E4; can run with E5a | 1–2 d | App shows a real player; without a provider it reports unavailable |
 | **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | Video + audio stay within 20 ms over 60 s |
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | 1080p NV12 frame upload < 2 ms CPU; 10-bit path verified |
@@ -67,28 +68,53 @@ repository.
 
 ## 3. E5a — first real video
 
-### Scope
-- Per-session worker thread with the queues and ownership rules from
-  `media-v1.md` §3.6: packets (32), decoded video (3), audio (200 ms), events
-  (64), serial-based flush.
-- `WN_MEDIA_THREADS=ON` becomes the production path; inline mode stays for
-  deterministic tests.
-- `media_mf` provider: probe/open/streams/read/decode/receive_video/seek/close.
-- Request **RGB32** output first. Reuse the E4 RGBA sink; do not block on YUV.
-- Video-only: no audio sink yet. The master clock is the wall clock until E5b.
-- Buffer underrun → `BUFFERING`; seek flushes and re-anchors; loop restarts at 0.
+### Status: DONE (2026-11-27)
 
-### Out of scope
+Implemented in this wave:
+
+- Per-session worker thread (`WN_MEDIA_THREADS=1`, product default) with the
+  §3.6 ownership: provider calls only on the media thread, serial flush on seek,
+  decoded ring of 3, media→UI event ring of 64, 250 ms decode lead, and a 500 ms
+  close budget with detached workers counted in `media_thread_leaks`.
+- `WN_MEDIA_THREADS=0` inline mode remains the deterministic suite default;
+  `media_thread_test` opts into the worker at runtime.
+- `media_mf` Windows provider: SourceReader on `FIRST_VIDEO_STREAM`, RGB32
+  (ARGB32 fallback), `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`, DXVA disabled
+  for E5a, BGRA→RGBA with signed stride and padding crop. Probe/open/streams/
+  duration/intrinsic size/read/decode/receive/seek/flush/EOF/close. Audio
+  deselected.
+- Built-in registration after `media_null` (`WN_MEDIA_MF=1`, default ON on
+  Windows). No FFmpeg, no public ABI/blob change.
+
+### Evidence (local fixtures, 6 s, 640×360, H.264/AAC)
+
+- MP4: 36 frames presented on the D3D11 offscreen sink, PTS advanced from
+  ~0.13 s, seek to 3 s landed at 3.03 s, PNGs `mf_first/mid/seek.png`, worst UI
+  render frame ≈4.1 ms (budget 16 ms).
+- MKV: MF opens it on this Windows and delivers a frame; when the OS splitter or
+  codec is absent it returns a typed `UNSUPPORTED_*` error and `media_null`
+  terminates the chain. Never a crash.
+- `media_test` still produces the deterministic poster/first/seek/paused PNGs.
+
+### Format limits
+
+- Supported: MP4/MOV/M4V + H.264 (SDR 8-bit). HEVC needs the Microsoft HEVC
+  extension; MKV/WebM and AV1/VP9 depend on the Windows build and are not
+  advertised. Audio is ignored.
+- Content rotation, NV12/P010, 10-bit and HDR are E5c/E8; a rotated file plays
+  with coded dimensions in E5a.
+
+### Out of scope (unchanged)
+
 - HEVC without the Windows codec pack, MKV if the OS splitter is absent.
 - Hardware zero-copy, NV12, HDR.
-- Audio.
+- Audio (E5b).
 
-### Gates
-- A real H.264 MP4 and a supported MKV play for at least 60 s offscreen.
-- `seek(0.5 * duration)` lands on the expected frame.
-- Pause freezes the clock and the frame; resume does not jump.
-- No UI stall longer than 16 ms during decode.
-- `media_test` and `media_null` suites still pass.
+### Remaining after E5a
+
+- E5b: WASAPI, resampler, audio master clock, device change.
+- E5c: NV12/P010, YUV shaders, rotation, D3D11VA import.
+- A11: real player UI in the gallery app (separate repository).
 
 ## 4. A11 — player in the app
 

@@ -189,6 +189,7 @@ def _compile(
     sources: Sequence[Path],
     includes: Sequence[Path],
     libs: Sequence[str] = (),
+    defines: Sequence[str] = (),
 ) -> None:
     exe.parent.mkdir(parents=True, exist_ok=True)
     cl = check_binary("cl", get_build_env())
@@ -200,6 +201,7 @@ def _compile(
     include_flags = [f"/I{path}" for path in includes]
     cflags = list(CFLAGS)
     cflags.append(f"/DWN_WGPU={1 if wgpu_available() else 0}")
+    cflags.extend(f"/D{define}" for define in defines)
     objects: list[str] = []
     stems = [Path(source).stem for source in sources]
     for source in sources:
@@ -1802,6 +1804,52 @@ def run_media() -> int:
     _expect(session_text, ["media_session_test: PASS"], "media session test")
     _expect_checks(session_text, "media_session_test", 46)
 
+    log_step("media: worker thread session (open/play/seek/loop/EOF/close)")
+    thread_exe = out / "media_thread_test.exe"
+    _compile(
+        thread_exe,
+        [suite / "media_thread_test.c", runtime / "media" / "media_test.c",
+         *objects],
+        includes,
+        CORE_LIBS,
+    )
+    thread_text = _run(thread_exe, [str(blob)], out)
+    _expect(thread_text, ["media_thread_test: PASS"], "media thread test")
+    _expect_checks(thread_text, "media_thread_test", 40)
+
+    log_step("media: Media Foundation H.264 MP4 (worker + D3D11 offscreen)")
+    fixtures = Path(r"C:\Users\Rober\AppData\Local\Temp\opencode\media-fixtures")
+    mp4 = fixtures / "test-h264-aac.mp4"
+    mkv = fixtures / "test-h264-aac.mkv"
+    if not mp4.is_file() or not mkv.is_file():
+        log_info(f"media MF smoke: SKIP (fixtures missing under {fixtures})")
+    else:
+        mf_exe = out / "media_mf_smoke.exe"
+        _compile(
+            mf_exe,
+            [suite / "media_mf_smoke.c",
+             *runtime_sources(skip_main=True),
+             runtime / "media" / "media_mf.c"],
+            includes,
+            [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
+            defines=["WN_MEDIA_MF=1"],
+        )
+        copy_wgpu_dll(out)
+        mf_text = _run(
+            mf_exe, [str(mp4), str(mkv), str(out)], out,
+            {"WN_RENDERER": "d3d11"},
+        )
+        if "media_mf_smoke: PASS" in mf_text:
+            _expect_reported_checks(
+                _python(suite / "verify_mf_frames.py",
+                        ["--dir", str(out)], cwd=suite),
+                "media MF frames", 6,
+            )
+        elif "media_mf_smoke: SKIP" in mf_text:
+            log_info("media MF smoke: SKIP (MF or the H.264 codec is unavailable)")
+        else:
+            raise CliError("media_mf_smoke did not report PASS or SKIP")
+
     log_step("media: offscreen RGBA frame path (poster -> frame -> seek)")
     frame_exe = out / "media_frame_test.exe"
     _compile(
@@ -1865,7 +1913,7 @@ def run_media() -> int:
             f"media verify ({backend})", 21)
         log_info(f"media: {backend} png {png}")
 
-    log_info("media v1 phase A: PASS")
+    log_info("media v1 E5a: PASS")
     return 0
 
 
@@ -1959,7 +2007,7 @@ SUITES = {
     "offscreen": ("offscreen vtable (d3d11 vs wgpu readback)", run_offscreen),
     "text": ("runtime text v0 (contracts on the fake backend + DirectWrite smoke)", run_text),
     "blob": ("blob v7 (.wnui load, layout and pixels)", run_blob),
-    "media": ("media v1 phase A (video element, blob v7, media_null)", run_media),
+    "media": ("media v1 E5a (worker, Media Foundation, RGBA sink)", run_media),
     "dump": ("wnui-dump debug projection (text/JSON/errors)", run_dump),
 }
 
