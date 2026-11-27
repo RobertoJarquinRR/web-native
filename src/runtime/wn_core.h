@@ -367,6 +367,21 @@ int wn_core_node_is_video(const wn_core *core, int node);
 const char *wn_core_node_media_src(const wn_core *core, int node);
 const char *wn_core_node_media_poster(const wn_core *core, int node);
 
+/* Worker mode default. CMake sets WN_MEDIA_THREADS=1 for the product build;
+ * the direct suite compiles leave it undefined, so the deterministic inline
+ * loop stays the test gate (docs/media-v1.md §3.6, §8.3). Tests can still opt
+ * into the worker at runtime with wn_core_set_media_threads(). */
+#ifndef WN_MEDIA_THREADS
+#define WN_MEDIA_THREADS 0
+#endif
+
+/* Selects the loop mode for sessions opened afterwards. 1 is only honoured on
+ * Win32; elsewhere it stays inline and returns 0. */
+int wn_core_set_media_threads(wn_core *core, int enabled);
+int wn_core_media_threads(const wn_core *core);
+/* Workers detached after the close budget (never freed to avoid a UAF). */
+int wn_core_media_thread_leaks(const wn_core *core);
+
 int wn_core_media_open(wn_core *core, int node);
 int wn_core_media_play(wn_core *core, int node);
 int wn_core_media_pause(wn_core *core, int node);

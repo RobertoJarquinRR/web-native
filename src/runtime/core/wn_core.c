@@ -869,6 +869,8 @@ wn_core *wn_core_create(const wn_document *document)
         wn_core_destroy(c);
         return NULL;
     }
+    c->media_threads = WN_MEDIA_THREADS ? 1 : 0;
+    c->media_thread_leaks = 0;
     for (i = 0; i < count; ++i) {
         if (c->nodes[i].kind == R2_NODE_VIDEO) {
             c->media[i].state = WN_MEDIA_STATE_IDLE;

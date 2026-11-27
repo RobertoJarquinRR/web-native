@@ -1,22 +1,31 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** **Fase A implementada (E3a) y primera mitad de la Fase B (E4).**
+> **Estado:** **Fase A (E3a), primera mitad de la Fase B (E4) y E5a
+> implementadas.**
 > El elemento `<video>`, el blob v7, la sección `media`, el registro de
 > proveedores, `media_null`, la superficie `wn_node_media_*`, el **driver de
-> sesión con la máquina de estados**, el proveedor sintético **`media_test`
-> (solo tests)** y el **sink RGBA del primer frame** están en el árbol. **No**
-> hay decodificador real, demuxer, sink de audio, subtítulos ni UI de
-> reproducción: eso es E5 y siguientes. Cualquier implementación que contradiga
-> este documento es un bug, no una variante.
+> sesión con la máquina de estados y el hilo de media por sesión**, el proveedor
+> sintético **`media_test` (solo tests)**, el **sink RGBA D3D11** y el
+> **proveedor real `media_mf` (Media Foundation, H.264/HEVC)** están en el
+> árbol. **No** hay audio (WASAPI), subtítulos, UI de reproducción, NV12/D3D11VA
+> ni HDR: eso es E5b–E8. Cualquier implementación que contradiga este documento
+> es un bug, no una variante.
 >
 > **Plan de ejecución:** `docs/media-roadmap.md` secuencia las olas E5–E8,
 > sus gates y las estimaciones con agentes. Este documento sigue siendo el
 > contrato; el roadmap no cambia la ABI ni el blob.
 >
-> **Modo de hilos de E4:** el bucle de media corre **inline** desde
-> `wn_core_media_tick` (UI), de forma determinista y sin locks. El modo con un
-> hilo por sesión queda para E4b; la API y las reglas de propiedad de §3.6 ya
-> describen ese destino.
+> **Modo de hilos (E5a):** el build de producto (`WN_MEDIA_THREADS=1`, por
+> defecto en CMake) abre **un hilo de media por sesión**; todas las llamadas al
+> proveedor ocurren ahí y la UI solo presenta/sube como máximo un frame por nodo
+> y render. Los tests directos de `tools/wn_cli/suites.py` dejan la macro sin
+> definir (inline, determinista) y `wn_core_set_media_threads(core, 1)` permite
+> ejercer el worker desde `media_thread_test`. La API y las reglas de propiedad
+> de §3.6 son las mismas en ambos modos.
+>
+> **Backend (decisión 2026-11-27):** Windows + D3D11 únicamente. Media
+> Foundation es el primer decodificador real; wgpu queda aparcado y FFmpeg es un
+> proveedor opcional futuro (E6), nunca una dependencia del core.
 >
 > **Regla de oro:** `<video>` es un **elemento del runtime** (nodo, layout,
 > pintado, eventos, estado). El **códec, el demuxer y el sink de audio son
@@ -783,13 +792,12 @@ Reglas:
 5. `release()` de una *lease* puede llegar desde el hilo de render (el sink
    terminó de subir el frame) o desde el hilo de media (frame descartado).
    Debe ser thread-safe.
-6. **E4 corre siempre inline**: el bucle de media se ejecuta desde
-   `wn_core_media_tick` (llamado por `wn_view_tick`/`wn_view_render`) y el
-   upload del frame elegido desde `wn_core_media_present` (llamado por
-   `wn_view_render`, antes de construir la display list). No hay hilos,
-   anillos SPSC ni locks en el camino de UI. `WN_MEDIA_THREADS=1` y el hilo
-   por sesión son E4b; la propiedad y los presupuestos de esta tabla ya son el
-   contrato de destino.
+6. **E5a:** el build de producto abre un hilo de media por sesión
+   (`WN_MEDIA_THREADS=1`); el bucle de UI solo drena eventos, mantiene el reloj y
+   sube como máximo un frame por nodo y render. Los tests directos de las suites
+   compilan con la macro sin definir (inline, determinista, sin locks) y el test
+   de worker activa el modo con `wn_core_set_media_threads`. Los presupuestos de
+   esta tabla son los mismos en ambos modos.
 7. `serial` es un contador por sesión que sube en `seek()` y `flush()`. El
    runtime lo guarda en su entrada de cola (no en `wn_video_frame`, que es del
    proveedor) y descarta cualquier frame que llegue con un `serial` anterior.
@@ -802,6 +810,16 @@ Presupuestos de cola:
 | vídeo decodificado | 3 frames | se descarta el **más viejo** (`dropped++`) |
 | audio | 200 ms | el hilo de media espera (nunca se descarta audio ya decodificado) |
 | eventos | 64 | se descarta el más viejo y se incrementa `events_dropped` |
+
+Implementación E5a: los anillos son estructuras acotadas protegidas por un
+mutex corto por sesión; el hilo de media **nunca** llama al proveedor con el
+mutex tomado, y el hilo de UI solo lo toma para copiar/retirar un frame o drenar
+eventos. El worker mantiene **como máximo un paquete en curso** (`read` →
+`decode` → `receive`) y aplica *backpressure* dejando de leer cuando el anillo de
+vídeo está lleno o el paquete va más de 250 ms por delante del reloj; la cola de
+32 del contrato es el techo cuando exista un hilo de demux separado (E6).
+`wn_media_thread_leaks` cuenta los workers desasociados tras agotar el
+presupuesto de `close`.
 
 ### 3.7 Reloj A/V, buffering y frame drop
 
@@ -955,11 +973,11 @@ WN_API wn_status wn_node_media_get_state(wn_app *app, wn_node_id node,
 Semántica:
 
 - `open` es **asíncrono**: devuelve `WN_OK` si la petición se aceptó y el
-  resultado llega como `OPENED` o `ERROR`. En E4 el bucle es inline, así que la
-  transición ocurre dentro de la misma llamada, pero el retorno sigue siendo
-  "petición aceptada": un `media_null` devuelve `WN_OK` y encola `ERROR`. Un
-  nodo sin `src` es la excepción explícita: devuelve `WN_ERR_STATE` y encola el
-  `ERROR` tipado.
+  resultado llega como `OPENED` o `ERROR`. En el modo inline de tests la
+  transición ocurre dentro de la misma llamada; con el worker (E5a) ocurre en un
+  `tick` posterior. El retorno sigue siendo "petición aceptada": un `media_null`
+  devuelve `WN_OK` y encola `ERROR`. Un nodo sin `src` es la excepción explícita:
+  devuelve `WN_ERR_STATE` y encola el `ERROR` tipado.
 - `open` fuerza la apertura aunque `preload = none`; es el "cargar ahora" del
   host.
 - `play` sobre `IDLE` abre primero (equivale a `open` + `play`).
@@ -1295,16 +1313,25 @@ pintado: son una capa de presentación con su propio timing.
 - Distribución: el instalador declara el componente, su versión y su licencia
   en `THIRD_PARTY_NOTICES.md`; el DLL vive fuera de `webnative.dll`.
 
-### 7.4 Media Foundation (opcional, Windows)
+### 7.4 Media Foundation (opcional, Windows) — implementado en E5a
 
 - Proveedor `media_mf` que usa el decodificador del sistema: H.264/HEVC por
-  hardware sin DLL extra, y AAC.
+  software (DXVA desactivado en E5a) y AAC (ignorado hasta E5b).
+- **Formato de salida:** pide `MFVideoFormat_RGB32` (fallback `ARGB32`), lo
+  convierte a RGBA8 top-down y lo entrega por la vtable normal. El sink E4 no
+  cambia. `MF_MT_DEFAULT_STRIDE` con signo se respeta; las filas de padding del
+  decodificador (p. ej. 360→368) se recortan al tamaño nativo.
+- **Límites reales:** MP4/MOV/M4V con H.264 es el camino soportado. MKV/WebM y
+  HEVC dependen de la edición de Windows y del códec instalado: `probe`/`open`
+  devuelven `WN_MEDIA_UNSUPPORTED_*` y la cadena termina en `media_null` con un
+  `ERROR` tipado, nunca un crash. AV1/VP9 no se anuncian. Audio no se abre.
 - **Por qué no es el único**: depende de la edición de Windows (N sin Media
   Feature Pack), de la extensión HEVC (de pago), de la versión (VP9/AV1
   irregulares), no cubre MKV/WebM con fiabilidad y es COM/async. Como
   contrato base sería frágil y no portable.
 - Se ofrece como conveniencia en Windows, con prioridad por debajo de un
-  proveedor explícito del host.
+  proveedor explícito del host. Es un built-in (`WN_MEDIA_MF=1`, por defecto en
+  Windows), no una DLL aparte; sin él, `media_null` sigue siendo el fallback.
 
 ### 7.5 Orden de la cadena recomendado
 
@@ -1312,7 +1339,7 @@ pintado: son una capa de presentación con su propio timing.
 registro explícito del host (1000)
   → plugin cargado por allowlist (500)
     → FFmpeg LGPL compilado/plugin (100..400)
-      → Media Foundation (50, Windows)
+      → Media Foundation (100, Windows)   ← built-in E5a
         → baseline libre (25)
           → media_null (0, nunca acierta)
 ```
@@ -1346,7 +1373,9 @@ vtable o un backend falso, y el backend real queda como smoke.
 |---|---|
 | `tests/media/null_test.c` (cubierto por `media_abi_test.c`) | `media_null` siempre presente; `open` devuelve `UNSUPPORTED_CONTAINER`; el nodo pinta póster/fondo; no hay fugas ni sesiones huérfanas |
 | `tests/media/media_test_provider_test.c` | proveedor `media_test`: PTS monótono, duración, determinismo pixel a pixel, seek, release/lease |
-| `tests/media/media_session_test.c` | máquina de estados completa, preload/autoplay, idempotencia, seek/clamp, loop, ENDED→restart, nodo sin fuente, evento ERROR, sin fugas de buffer |
+| `tests/media/media_session_test.c` | máquina de estados completa, preload/autoplay, idempotencia, seek/clamp, loop, ENDED→restart, nodo sin fuente, evento ERROR, sin fugas de buffer (modo inline) |
+| `tests/media/media_thread_test.c` | **E5a**: worker por sesión — OPENING→OPENED, play/pause, seek con serial sin frame viejo, seek en reproducción, loop, ENDED, close bloqueado <500 ms y detach contado |
+| `tests/media/media_mf_smoke.c` + `verify_mf_frames.py` | **E5a**: MP4 H.264 real → 30+ frames, PTS creciente, seek 3 s, PNG no vacío y distinto; MKV best-effort con error tipado |
 | `tests/media/media_frame_test.c` + `verify_media_frames.py` | póster→primer frame→seek→pausa en PNG offscreen; batches de vídeo con textura real; `object-fit` fill/contain/cover |
 | `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8) |
 | `tests/media/media_blob_test.c` | blob v7: `src = 0` aceptado; src vacío/con esquema, flags, reserved, preload y asociación rechazados |
@@ -1375,14 +1404,20 @@ Cada celda registra: ¿abre?, `pts` del primer frame, `duration_us`, frames
 presentados/descartados, error de barras de color (ΔE o MAE), precisión de
 seek (target vs `pts` real), deriva A/V a 60 s.
 
+E5a solo cubre la celda MP4/H.264 SDR del fixture local; el resto se irá
+añadiendo con E5c (NV12/P010, rotación) y E6 (matriz MKV/HEVC/AV1 con FFmpeg).
+El smoke de MF imprime `SKIP` con motivo si el sistema no tiene el códec; no es
+un gate del core y no finge reproducción.
+
 ### 8.3 Determinismo y headless
 
 - **Sin reloj de pared en tests**: el runtime toma el tiempo de un
   `wn_media_clock_ops { int64_t (*now_us)(void*); }` inyectable. El test
   avanza el reloj a mano.
-- **`WN_MEDIA_THREADS=0`** ejecuta el bucle de media inline en `tick`: los
-  tests son monohilo y byte-reproducibles. El modo con hilos se cubre con un
-  único stress (`tests/media/thread_stress.c`) fuera del gate.
+- **`WN_MEDIA_THREADS=0`** (suites directas) ejecuta el bucle de media inline en
+  `tick`: los tests son monohilo y byte-reproducibles. El build de producto usa
+  `WN_MEDIA_THREADS=1` y `media_thread_test.c` ejerce el worker con reloj
+  inyectado y esperas acotadas; no hay `thread_stress` aparte.
 - **Headless**: `wn_view_create_offscreen` + `wn_view_readback` ya existen; el
   `media_test` provider es determinista, así que un PNG de vídeo puede ser
   golden. No se usan archivos de códec reales en CI.
@@ -1465,21 +1500,21 @@ src/runtime/
   wn_media.h                   interno: registry, session driver, sinks
   media/
     media_registry.c           cadena, prioridades, allowlist, carga de plugin
-    media_core.c               control público + driver de sesión inline (E4)
-    media_session.c            (E4b) hilo por sesión, colas, scheduling
-    media_clock.c              (E4b) reloj virtual inyectable ya vive en media_core
+    media_core.c               control público + driver de sesión (inline/worker)
     media_null.c               proveedor nulo (siempre)
     media_test.c               proveedor sintético (solo tests, nunca en CMake)
+    media_mf.c                 proveedor Media Foundation (E5a, Windows)
+    media_mf.h                 vtable interna del proveedor MF
     video_sink.c               (E5) despacho al sink, ids de textura, ring
-    audio_sink.c               (E5) despacho al sink, selección de backend
-    audio_wasapi.c             (E5) WASAPI shared, IMMNotificationClient
+    audio_sink.c               (E5b) despacho al sink, selección de backend
+    audio_wasapi.c             (E5b) WASAPI shared, IMMNotificationClient
     audio_miniaudio.c          opcional
     media_subtitles.c          cues, SRT/VTT, seek/sync
     media_subass.c             libass (opcional)
     demux_mkv.c                EBML Matroska/WebM (baseline)
     dec_vpx.c, dec_dav1d.c     baseline libre (opcional)
-  renderer_d3d11.c             E4: sink RGBA + upload (en el mismo TU)
-  renderer_d3d11_video.c       (E5) NV12/P010, shaders YUV, import D3D11VA
+  renderer_d3d11.c             sink RGBA + upload (en el mismo TU)
+  renderer_d3d11_video.c       (E5c) NV12/P010, shaders YUV, import D3D11VA
   renderer_wgpu_video.c        fase D
   plugin/
     ffmpeg/wn_media_ffmpeg.c   objetivo DLL separado (LGPL)
@@ -1492,11 +1527,18 @@ CMake:
 ```
 # El elemento, el registro y media_null no se apagan: son contrato.
 option(WN_MEDIA_BASELINE "VP8/VP9/AV1/Opus + MKV" OFF)
-option(WN_MEDIA_THREADS "media thread per session" OFF) # E4: inline only
+option(WN_MEDIA_THREADS "media thread per session (production)" ON)  # ON en Windows
+option(WN_MEDIA_MF "Media Foundation provider (Windows)" ON)        # built-in, no DLL
 option(WN_MEDIA_LIBASS "ASS/SSA subtitles" OFF)
 option(WN_MEDIA_FFMPEG "build the LGPL plugin" OFF)
 target wn_media_ffmpeg SHARED ...   # nunca enlazado a webnative
 ```
+
+Con `WN_MEDIA_MF=ON` se añade `media/media_mf.c` a `wn_runtime_obj` y
+`webnative`, se define `WN_MEDIA_MF=1` y se enlazan `mfplat`, `mfreadwrite` y
+`mfuuid`. Las suites directas de `tools/wn_cli/suites.py` compilan sin la
+macro (solo `media_null`), compilan `media_mf.c` aparte para el smoke y activan
+el worker con el hook interno.
 
 ### 9.6 Qué se serializa con otros trabajos de blob
 
@@ -1552,10 +1594,11 @@ resuelve regenerando, nunca a mano.
   `WN_MEDIA_INTERNAL`.
 - Hay `wn_video_frame`, textura de vídeo, estado `OPENING…ENDED/ERROR`, seek,
   `loop`, `autoplay`, `preload`, `buffering` y `frame drop`.
-- Sigue sin decodificador real, sink de audio, reloj A/V con audio,
-  subtítulos, `media_ffmpeg`, `media_mf`, `demux_mkv` ni plugins. El
-  tamaño intrínseco del **póster** sigue siendo 300 × 150; el del frame
-  decodificado sí se publica y relayouta.
+- En E4 seguía sin decodificador real, sink de audio, reloj A/V con audio,
+  subtítulos, `media_ffmpeg`, `media_mf`, `demux_mkv` ni plugins (cerrado por
+  §9.9 en lo que respecta a `media_mf` y al hilo por sesión). El tamaño
+  intrínseco del **póster** sigue siendo 300 × 150; el del frame decodificado
+  sí se publica y relayouta.
 
 ### 9.8 Estado de implementación (E4, primera mitad de la Fase B)
 
@@ -1586,7 +1629,7 @@ resuelve regenerando, nunca a mano.
 - Póster → primer frame → seek → pausa verificados en PNGs offscreen
   (`frame_poster/first/seek/paused.png`).
 
-**Pendiente para E5**
+**Pendiente en E4 y cerrado por E5a (ver §9.9)**
 
 - Demuxer/decoders reales (`demux_mkv`, libvpx/dav1d, FFmpeg LGPL, MF).
 - NV12/P010 y shaders YUV; rotación de contenido; superficie HW.
@@ -1596,6 +1639,48 @@ resuelve regenerando, nunca a mano.
 - wgpu: upload RGBA (E4b) o import nativo (fase D).
 - Hilo de media por sesión (`WN_MEDIA_THREADS`), ring SPSC real y
   `thread_stress`.
+
+### 9.9 Estado de implementación (E5a, vídeo real)
+
+**Implementado**
+
+- **Hilo de media por sesión** en `media_core.c`: `WN_MEDIA_THREADS=1` es el
+  default de producto y `wn_core_set_media_threads()` permite al test activarlo.
+  El worker hace `probe`/`open`/`read`/`decode`/`receive_video`/`seek`/`flush`/
+  `close`; la UI no llama al proveedor. Anillos acotados: vídeo 3 (descarta el
+  más viejo), eventos 64 (descarta el más viejo), un paquete en curso con
+  *pace* de 250 ms sobre el reloj para que un decoder rápido no corra hasta EOF.
+- **Serial por seek/flush:** la UI incrementa `serial`, limpia la cola y publica
+  el comando; el worker hace `flush`+`seek`, descarta frames `< target`, y el
+  present descarta cualquier slot con serial viejo. No hay frame obsoleto tras
+  un seek.
+- **Cierre acotado:** `close` señala cancelación y espera 500 ms; si el
+  proveedor sigue bloqueado, la sesión se desasocia y se cuenta en
+  `wn_media_thread_leaks` en lugar de colgar la UI.
+- **`media_mf`** (`media_mf.c`/`.h`): `MFStartup`/COM en el hilo de media,
+  `MFCreateSourceReaderFromURL` con `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`,
+  `MF_SOURCE_READER_DISABLE_DXVA`, solo `FIRST_VIDEO_STREAM`, salida
+  **RGB32/ARGB32** convertida a RGBA8 (BGRA→RGBA, stride con signo, recorte de
+  padding). `probe` calcula duración/tamaño/códec; `read`/`decode`/`receive`
+  entregan frames con *lease*; `seek` usa `SetCurrentPosition`; audio ignorado.
+  Registrado por `wn_media_registry_create()` con `WN_MEDIA_MF=1` y prioridad
+  `COMPILED`; sin la macro, `media_null` sigue siendo el fallback.
+- **Evidencia real:** MP4 H.264/AAC 6 s 640×360 → 36+ frames, PTS 0.13→…,
+  seek 3 s → PTS 3.03 s, PNGs `mf_first/mid/seek.png`, peor frame de UI
+  ≈4.1 ms. MKV: MF lo abre en este Windows y entrega el primer frame; si no,
+  produce error tipado. El PNG de `media_test` sigue siendo el golden
+  determinista.
+- **ABI/blob:** sin cambios. `WN_ABI_VERSION 8`, `WN_MEDIA_ABI_VERSION 1` y
+  `WN_BLOB_VERSION 7` intactos; `media_mf` es un built-in opcional, no una DLL
+  ni un símbolo público nuevo.
+
+**Pendiente para E5b/E5c**
+
+- Audio WASAPI, resampler, reloj maestro de audio, underrun y deriva A/V (E5b).
+- NV12/P010, shaders YUV, rotación de contenido, D3D11VA e import nativo (E5c).
+- Matriz MKV/HEVC/AV1 y decodificadores no soportados por MF (E6).
+- Subtítulos y UI de reproducción del host (A11/E7).
+- HDR/tonemap (E8, opcional en D3D11).
 
 ## 10. Preguntas abiertas (decisión del owner)
 
