@@ -33,6 +33,10 @@ typedef struct wn_media_upload_stats {
     uint32_t imports;
     uint32_t dropped;
     double   last_upload_ms;
+    /* E5a1 texture ring: slots allocated once, then reused every frame. */
+    uint32_t textures_created;
+    uint32_t textures_reused;
+    uint32_t ring_slots;
 } wn_media_upload_stats;
 
 typedef struct wn_video_sink_ops {
@@ -94,6 +98,40 @@ int wn_media_registry_is_null(const wn_media_registry *registry, int index);
  * WN_MEDIA_UNSUPPORTED_CONTAINER, so it never matches a file. */
 const wn_media_provider_ops *wn_media_null_ops(void);
 void *wn_media_null_context(void);
+
+/* ------------------------------------------------- E5a1 diagnostics */
+/* Internal (not public ABI) playback metrics for the benchmark harness and the
+ * media suites. `presented`/`dropped` are node lifetime counters; the rest
+ * describe the current session. Timings are wall-clock milliseconds measured
+ * around the real provider/sink calls, never estimated. */
+typedef struct wn_media_metrics {
+    uint32_t struct_size;
+    int32_t  queue_depth;        /* frames waiting in the ring right now */
+    int32_t  queue_capacity;     /* ring slots for this session (memory cap) */
+    int32_t  presented;          /* frames uploaded to the sink */
+    int32_t  decoded;            /* frames produced by receive_video */
+    int32_t  dropped;            /* frames discarded (late/superseded) */
+    int32_t  seek_count;         /* completed seeks (first frame presented) */
+    int32_t  buffering_count;    /* PLAYING -> BUFFERING transitions */
+    int32_t  hardware_decode;    /* provider reports an accelerated session */
+    double   decode_ms_last, decode_ms_worst;
+    double   upload_ms_last, upload_ms_worst;
+    double   seek_ms_last, seek_ms_worst;
+    double   first_frame_ms;     /* OPENING -> first presented frame */
+} wn_media_metrics;
+
+struct wn_core;
+
+/* Fills `out` from the node's live session. Returns 0 on success. */
+int wn_core_media_metrics(const struct wn_core *core, int node,
+                          wn_media_metrics *out);
+
+/* Provider diagnostics without an ABI change: the MF provider publishes
+ * whether its last open negotiated DXVA (1) or software (0). Diagnostic only:
+ * the session driver samples it when OPENED is applied so stats/logs can show
+ * which path decoded the file. */
+void wn_media_diag_set_hardware(int hardware);
+int wn_media_diag_hardware(void);
 
 #if defined(__cplusplus)
 }

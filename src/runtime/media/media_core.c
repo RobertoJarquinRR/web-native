@@ -30,14 +30,17 @@
 
 /* 250 ms: at most four PROGRESS events per second of media time (§3.8). */
 #define WN_MEDIA_PROGRESS_US 250000
-/* 3 decoded frames, drop the oldest (§3.6). */
-#define WN_MEDIA_VIDEO_QUEUE 3
+/* 6 decoded frames, drop the oldest (§3.6). The byte budget lowers this for
+ * large frames so a 4K session cannot pin 100+ MB per node. */
+#define WN_MEDIA_VIDEO_QUEUE WN_MEDIA_VIDEO_RING
+#define WN_MEDIA_QUEUE_BYTE_BUDGET ((size_t)64 * 1024 * 1024)
+#define WN_MEDIA_QUEUE_MIN 2
 /* Default vsync interval while the renderer does not publish one (§3.7). */
 #define WN_MEDIA_DEFAULT_VSYNC_US 16667
 #define WN_MEDIA_MAX_DIM 4096
 /* The worker decodes at most this far ahead of the presentation clock so a
  * fast decoder cannot race to EOF and drop every frame the UI still needs. */
-#define WN_MEDIA_DECODE_LEAD_US 250000
+#define WN_MEDIA_DECODE_LEAD_US 500000
 /* close() budget before the worker is detached (§3.6 rule 4). */
 #define WN_MEDIA_CLOSE_WAIT_MS 500
 
@@ -456,14 +459,16 @@ static void media_session_destroy(wn_core *core, WnMediaNode *m)
             return;
         }
         s->thread_running = 0;
-        s->threaded = 0; /* worker already closed the provider on exit */
+        s->threaded = 0;
     }
 #endif
+    /* Release every queued lease before the provider goes away: a provider may
+     * recycle decoded buffers per session, so frames must not outlive close. */
+    media_clear_queue(s);
     if (s->session != NULL && s->ops != NULL && s->ops->close != NULL) {
         s->ops->close(s->context, s->session);
         s->session = NULL;
     }
-    media_clear_queue(s);
 #if defined(_WIN32)
     if (s->thread_cond != NULL) {
         free(s->thread_cond);
@@ -771,6 +776,8 @@ static void media_begin_open(wn_core *core, int node, WnMediaNode *m)
         return;
     }
     m->session = s;
+    s->queue_capacity = WN_MEDIA_VIDEO_QUEUE;
+    s->first_frame_wall_us = wn_core_media_now_us(core);
     s->thread_src = wn_strdup_(src);
     s->thread_loop = m->loop;
     if (core->media_sink != NULL && core->media_sink->formats != NULL) {
@@ -830,6 +837,7 @@ static void media_begin_open(wn_core *core, int node, WnMediaNode *m)
         return;
     }
     media_apply_open_info(core, m, &info);
+    s->hardware_decode = wn_media_diag_hardware();
     m->state = WN_MEDIA_STATE_PAUSED;
     now_us = wn_core_media_now_us(core);
     s->anchor_position_us = 0;
@@ -864,18 +872,45 @@ static void media_worker_wait(WnMediaSession *s, int wait_ms)
     media_unlock(s);
 }
 
+/* Caps the ring so one large frame cannot pin the whole byte budget. The first
+ * frame of a session fixes the capacity; later frames only lower it. */
+static void media_note_frame_bytes(WnMediaSession *s, const wn_video_frame *f)
+{
+    size_t bytes;
+    int cap;
+    if (f == NULL || f->planes < 1 || f->plane[0].stride <= 0 ||
+        f->plane[0].height <= 0) {
+        return;
+    }
+    bytes = (size_t)f->plane[0].stride * (size_t)f->plane[0].height;
+    if (bytes == 0) {
+        return;
+    }
+    cap = (int)(WN_MEDIA_QUEUE_BYTE_BUDGET / bytes);
+    if (cap < WN_MEDIA_QUEUE_MIN) {
+        cap = WN_MEDIA_QUEUE_MIN;
+    }
+    if (cap > WN_MEDIA_VIDEO_QUEUE) {
+        cap = WN_MEDIA_VIDEO_QUEUE;
+    }
+    if (cap < s->queue_capacity) {
+        s->queue_capacity = cap;
+    }
+}
+
 /* Pushes one decoded frame. Frames decoded for an older serial, or after the
  * UI asked the worker to stop decoding, are released and counted. The oldest
- * frame is dropped when the 3-slot ring is full (§3.6). */
+ * frame is dropped when the ring is full (§3.6). */
 static void media_worker_push(WnMediaSession *s, const wn_video_frame *frame,
                               int serial, int one_shot)
 {
     WnMediaFrameSlot *slot;
     int accept;
     media_lock(s);
-    accept = (serial == s->serial) &&
+    media_note_frame_bytes(s, frame);
+    accept = !s->thread_stop && (serial == s->serial) &&
              (s->worker_needs_frames || one_shot || s->worker_seeking);
-    if (accept && s->frame_count >= WN_MEDIA_VIDEO_QUEUE) {
+    if (accept && s->frame_count >= s->queue_capacity) {
         media_frame_release(&s->frames[0]);
         if (s->frame_count > 1) {
             memmove(&s->frames[0], &s->frames[1],
@@ -963,7 +998,20 @@ static int media_worker_step(WnMediaSession *s, int one_shot)
         }
     }
 
-    status = s->ops->decode(s->context, s->session, &s->worker_packet);
+    {
+        double decode_ms;
+        double t0 = wn_now_ms();
+        status = s->ops->decode(s->context, s->session, &s->worker_packet);
+        decode_ms = wn_now_ms() - t0;
+        if (status == WN_MEDIA_OK) {
+            media_lock(s);
+            s->decode_ms_last = decode_ms;
+            if (decode_ms > s->decode_ms_worst) {
+                s->decode_ms_worst = decode_ms;
+            }
+            media_unlock(s);
+        }
+    }
     if (status == WN_MEDIA_AGAIN) {
         return 1;
     }
@@ -997,6 +1045,10 @@ static int media_worker_step(WnMediaSession *s, int one_shot)
         if (status != WN_MEDIA_OK) {
             return -1;
         }
+        media_note_frame_bytes(s, &frame);
+        media_lock(s);
+        s->decoded_frames += 1;
+        media_unlock(s);
         if (seeking && frame.pts_us < target) {
             /* The provider may return the keyframe before the target. */
             if (frame.lease.release != NULL) {
@@ -1108,7 +1160,7 @@ static DWORD WINAPI media_thread_main(LPVOID arg)
             media_worker_wait(s, -1);
             continue;
         }
-        if (frames >= WN_MEDIA_VIDEO_QUEUE && !pending) {
+        if (frames >= s->queue_capacity && !pending) {
             media_worker_wait(s, -1);
             continue;
         }
@@ -1140,6 +1192,11 @@ static DWORD WINAPI media_thread_main(LPVOID arg)
         media_wake(s);
     }
 
+    /* MFStartup/CoInitializeEx happened on this thread, so the provider must be
+     * closed here too: calling MFShutdown from the UI thread corrupts the COM
+     * apartment. Queued frames keep their pooled buffers alive through the
+     * lease refcount, so the UI can still drain them after this close.
+     */
     if (s->session != NULL && s->ops != NULL && s->ops->close != NULL) {
         s->ops->close(s->context, s->session);
         s->session = NULL;
@@ -1208,6 +1265,7 @@ static int media_thread_sync(wn_core *core, int node, WnMediaNode *m,
         int i;
         s->thread_opened_applied = 1;
         media_apply_open_info(core, m, &info);
+        s->hardware_decode = wn_media_diag_hardware();
         m->state = WN_MEDIA_STATE_PAUSED;
         s->anchor_position_us = 0;
         s->anchor_wall_us = now_us;
@@ -1286,7 +1344,7 @@ static int media_pump_decode(wn_core *core, int node, WnMediaNode *m,
     if (s->ops == NULL || s->session == NULL) {
         return 0;
     }
-    while (s->frame_count < WN_MEDIA_VIDEO_QUEUE && !s->eof && guard++ < 32) {
+    while (s->frame_count < s->queue_capacity && !s->eof && guard++ < 32) {
         wn_media_packet packet;
         wn_media_status status;
         int receive_guard = 0;
@@ -1310,7 +1368,18 @@ static int media_pump_decode(wn_core *core, int node, WnMediaNode *m,
         if (packet.type != 0 && packet.type != WN_STREAM_VIDEO) {
             continue; /* E4 has no audio path */
         }
-        status = s->ops->decode(s->context, s->session, &packet);
+        {
+            double decode_ms;
+            double t0 = wn_now_ms();
+            status = s->ops->decode(s->context, s->session, &packet);
+            decode_ms = wn_now_ms() - t0;
+            if (status == WN_MEDIA_OK) {
+                s->decode_ms_last = decode_ms;
+                if (decode_ms > s->decode_ms_worst) {
+                    s->decode_ms_worst = decode_ms;
+                }
+            }
+        }
         if (status == WN_MEDIA_AGAIN) {
             continue;
         }
@@ -1325,7 +1394,7 @@ static int media_pump_decode(wn_core *core, int node, WnMediaNode *m,
             media_fail(core, node, m, (int)status, "media decode failed");
             return -1;
         }
-        while (s->frame_count < WN_MEDIA_VIDEO_QUEUE && receive_guard++ < 8) {
+        while (s->frame_count < s->queue_capacity && receive_guard++ < 8) {
             WnMediaFrameSlot *slot;
             wn_video_frame frame;
             memset(&frame, 0, sizeof(frame));
@@ -1346,6 +1415,8 @@ static int media_pump_decode(wn_core *core, int node, WnMediaNode *m,
                            "media receive_video failed");
                 return -1;
             }
+            media_note_frame_bytes(s, &frame);
+            s->decoded_frames += 1;
             if (seeking && frame.pts_us < s->seek_target_us) {
                 /* The provider may return the keyframe before the target. */
                 if (frame.lease.release != NULL) {
@@ -1390,6 +1461,19 @@ static void media_drop_late(WnMediaNode *m, WnMediaSession *s, int64_t clock_us)
     s->frame_count = keep;
 }
 
+static int media_log_enabled(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *value = getenv("WN_MEDIA_LOG");
+        cached = (value != NULL && value[0] != '\0' &&
+                  strcmp(value, "0") != 0)
+                     ? 1
+                     : 0;
+    }
+    return cached;
+}
+
 int wn_core_media_present(wn_core *core)
 {
     int index;
@@ -1410,6 +1494,7 @@ int wn_core_media_present(wn_core *core)
         wn_video_frame frame;
         uint64_t texture = 0;
         int have_texture = 0;
+        int was_seeking;
 
         if (!core->alive[index] ||
             core->nodes[index].kind != R2_NODE_VIDEO) {
@@ -1495,11 +1580,21 @@ int wn_core_media_present(wn_core *core)
         memset(&s->frames[s->frame_count - 1], 0,
                sizeof(s->frames[0]));
         s->frame_count -= 1;
+        was_seeking = m->state == WN_MEDIA_STATE_SEEKING;
         media_unlock(s);
 
         if (core->media_sink != NULL && core->media_sink->upload != NULL) {
+            double t0 = wn_now_ms();
             wn_media_status status = core->media_sink->upload(
                 core->media_sink_context, &frame, &texture);
+            double upload_ms = wn_now_ms() - t0;
+            s->upload_ms_last = upload_ms;
+            /* The first frames may create the texture ring and touch each slot
+             * for the first time; that one-time cost is reported by the sink,
+             * not as a steady-state frame upload. */
+            if (m->presented > 4 && upload_ms > s->upload_ms_worst) {
+                s->upload_ms_worst = upload_ms;
+            }
             have_texture = status == WN_MEDIA_OK && texture != 0;
         }
         if (have_texture) {
@@ -1533,12 +1628,39 @@ int wn_core_media_present(wn_core *core)
                 s->anchor_wall_us = now_us;
             }
         }
+        /* The seek is complete only now: the first frame after the target is
+         * on screen, so the clock and seek_ms start from this instant. */
+        if (was_seeking && have_texture) {
+            double seek_ms = (double)(now_us - s->seek_start_wall_us) / 1000.0;
+            if (seek_ms < 0.0) {
+                seek_ms = 0.0;
+            }
+            s->seek_ms_last = seek_ms;
+            if (seek_ms > s->seek_ms_worst) {
+                s->seek_ms_worst = seek_ms;
+            }
+            s->seek_count += 1;
+            s->seek_pending = 0;
+            s->anchor_position_us = frame.pts_us;
+            s->anchor_wall_us = now_us;
+            s->last_progress_position_us = frame.pts_us;
+            m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
+                                         : WN_MEDIA_STATE_PAUSED;
+            if (s->threaded) {
+                media_thread_want(s, m, m->position_us);
+            }
+            media_state_event(core, index, m);
+        }
         if (frame.lease.release != NULL) {
             frame.lease.release(frame.lease.context, frame.lease.object);
         }
         m->presented += 1;
         if (!m->first_frame_seen) {
             m->first_frame_seen = 1;
+            if (s->first_frame_wall_us > 0) {
+                double ff = (double)(now_us - s->first_frame_wall_us) / 1000.0;
+                s->first_frame_ms = ff >= 0.0 ? ff : 0.0;
+            }
             media_queue_event(core, index, WN_MEDIA_EVENT_FIRST_FRAME,
                               m->state, WN_MEDIA_OK, m->position_us,
                               m->duration_us, NULL);
@@ -1551,6 +1673,17 @@ int wn_core_media_present(wn_core *core)
                 m->intrinsic_h = ih;
                 core->needs_layout = 1;
             }
+        }
+        if (media_log_enabled() && m->presented > 0 &&
+            m->presented % 120 == 0) {
+            printf("media: node=%d state=%d presented=%d dropped=%d "
+                   "queue=%d/%d decode=%.2f/%.2fms upload=%.2f/%.2fms "
+                   "seek=%.1fms hw=%d\n",
+                   index, m->state, m->presented, m->dropped, s->frame_count,
+                   s->queue_capacity, s->decode_ms_last, s->decode_ms_worst,
+                   s->upload_ms_last, s->upload_ms_worst, s->seek_ms_last,
+                   s->hardware_decode);
+            fflush(stdout);
         }
         core->dirty = 1;
     }
@@ -1607,7 +1740,10 @@ static void media_tick_playing(wn_core *core, int node, WnMediaNode *m,
         return;
     }
     if (frames == 0) {
+        /* Decoder slower than realtime: freeze the clock instead of presenting
+         * irregular frames. Resuming needs two frames (see tick_buffering). */
         m->state = WN_MEDIA_STATE_BUFFERING;
+        s->buffering_count += 1;
         s->anchor_position_us = m->position_us;
         s->anchor_wall_us = now_us;
         if (s->threaded) {
@@ -1684,12 +1820,13 @@ static void media_tick_buffering(wn_core *core, int node, WnMediaNode *m,
     }
 }
 
+/* SEEKING stays until wn_core_media_present uploads the first post-seek frame:
+ * starting the clock when a frame is merely queued shows it one vsync late and
+ * reports a seek latency the user never saw. */
 static void media_tick_seeking(wn_core *core, int node, WnMediaNode *m,
                                WnMediaSession *s, int64_t now_us)
 {
-    int frames = 0;
     int eof = 0;
-    int64_t first_pts = -1;
     if (s->threaded) {
         media_thread_want(s, m, m->position_us);
     } else if (media_pump_decode(core, node, m, s, 1) < 0) {
@@ -1697,22 +1834,22 @@ static void media_tick_seeking(wn_core *core, int node, WnMediaNode *m,
     }
     media_lock(s);
     eof = s->eof;
-    {
-        int i;
-        for (i = 0; i < s->frame_count; ++i) {
-            if (!s->threaded || s->frames[i].serial == s->serial) {
-                first_pts = s->frames[i].frame.pts_us;
-                frames = 1;
-                break;
-            }
-        }
-    }
     media_unlock(s);
-    if (frames) {
-        m->position_us = first_pts >= 0 ? first_pts : s->seek_target_us;
-        s->anchor_position_us = m->position_us;
+    /* A core without a sink cannot upload, so "first presented frame" never
+     * happens: settle when the first post-seek frame is decoded. */
+    if ((core->media_sink == NULL || core->media_sink->upload == NULL) &&
+        media_frame_count_locked(s) > 0) {
+        int64_t first_pts;
+        media_lock(s);
+        first_pts = s->frames[0].frame.pts_us;
+        media_unlock(s);
+        m->position_us = first_pts;
+        s->anchor_position_us = first_pts;
         s->anchor_wall_us = now_us;
-        s->last_progress_position_us = m->position_us;
+        s->last_progress_position_us = first_pts;
+        s->seek_pending = 0;
+        s->seek_count += 1;
+        s->seek_ms_last = (double)(now_us - s->seek_start_wall_us) / 1000.0;
         m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                      : WN_MEDIA_STATE_PAUSED;
         if (s->threaded) {
@@ -1722,10 +1859,14 @@ static void media_tick_seeking(wn_core *core, int node, WnMediaNode *m,
         core->dirty = 1;
         return;
     }
-    if (eof) {
+    /* The decoder hit EOF before the target: settle on the target so the UI is
+     * not stuck in SEEKING forever (e.g. seek() to duration). */
+    if (eof && media_frame_count_locked(s) == 0) {
         m->position_us = s->seek_target_us;
         s->anchor_position_us = m->position_us;
         s->anchor_wall_us = now_us;
+        s->last_progress_position_us = m->position_us;
+        s->seek_pending = 0;
         m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                      : WN_MEDIA_STATE_PAUSED;
         if (s->threaded) {
@@ -1980,6 +2121,8 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
     if (s->threaded && m->state == WN_MEDIA_STATE_OPENING) {
         s->seek_after_open = 1;
         s->seek_after_open_target = position_us;
+        s->seek_start_wall_us = wn_core_media_now_us(core);
+        s->seek_pending = 1;
         core->dirty = 1;
         return 0;
     }
@@ -1988,10 +2131,13 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
                             ? 1
                             : 0;
     if (s->threaded) {
+        int64_t now_us = wn_core_media_now_us(core);
         s->seek_target_us = position_us;
         s->anchor_position_us = position_us;
-        s->anchor_wall_us = wn_core_media_now_us(core);
+        s->anchor_wall_us = now_us;
         s->last_progress_position_us = position_us;
+        s->seek_start_wall_us = now_us;
+        s->seek_pending = 1;
         media_thread_request_seek(m, s, position_us, s->resume_playing);
         m->state = WN_MEDIA_STATE_SEEKING;
         media_state_event(core, node, m);
@@ -2017,6 +2163,8 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
     s->anchor_position_us = position_us;
     s->anchor_wall_us = wn_core_media_now_us(core);
     s->last_progress_position_us = position_us;
+    s->seek_start_wall_us = s->anchor_wall_us;
+    s->seek_pending = 1;
     m->state = WN_MEDIA_STATE_SEEKING;
     media_state_event(core, node, m);
     core->dirty = 1;
@@ -2138,4 +2286,52 @@ void wn_core_media_shutdown(wn_core *core)
         }
         media_reset_node(core, &core->media[index]);
     }
+}
+
+/* ------------------------------------------------------- E5a1 metrics */
+
+static volatile int g_media_diag_hardware = 0;
+
+void wn_media_diag_set_hardware(int hardware)
+{
+    g_media_diag_hardware = hardware != 0 ? 1 : 0;
+}
+
+int wn_media_diag_hardware(void)
+{
+    return g_media_diag_hardware;
+}
+
+int wn_core_media_metrics(const wn_core *core, int node, wn_media_metrics *out)
+{
+    const WnMediaNode *m;
+    const WnMediaSession *s;
+    if (core == NULL || out == NULL || !wn_core_node_is_video(core, node)) {
+        return -1;
+    }
+    m = &core->media[node];
+    s = m->session;
+    memset(out, 0, sizeof(*out));
+    out->struct_size = (uint32_t)sizeof(*out);
+    out->presented = m->presented;
+    out->dropped = m->dropped;
+    if (s == NULL) {
+        return 0;
+    }
+    media_lock((WnMediaSession *)s);
+    out->queue_depth = s->frame_count;
+    out->queue_capacity = s->queue_capacity;
+    out->decoded = s->decoded_frames;
+    out->decode_ms_last = s->decode_ms_last;
+    out->decode_ms_worst = s->decode_ms_worst;
+    media_unlock((WnMediaSession *)s);
+    out->upload_ms_last = s->upload_ms_last;
+    out->upload_ms_worst = s->upload_ms_worst;
+    out->seek_ms_last = s->seek_ms_last;
+    out->seek_ms_worst = s->seek_ms_worst;
+    out->seek_count = s->seek_count;
+    out->buffering_count = s->buffering_count;
+    out->hardware_decode = s->hardware_decode;
+    out->first_frame_ms = s->first_frame_ms;
+    return 0;
 }

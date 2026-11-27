@@ -82,6 +82,7 @@ typedef enum wn_pixel_format {
     WN_PIXEL_NV12 = 1,      /* 8-bit 4:2:0, 2 planes (Y + interleaved UV) */
     WN_PIXEL_P010 = 2,      /* 10-bit 4:2:0 in 16 bits, 2 planes */
     WN_PIXEL_RGBA8 = 3,     /* 8-bit RGBA, 1 plane */
+    WN_PIXEL_BGRA8 = 4,     /* 8-bit BGRA, 1 plane (MF RGB32/ARGB32) */
     WN_PIXEL_NATIVE = 16    /* opaque GPU surface; see native_kind */
 } wn_pixel_format;
 

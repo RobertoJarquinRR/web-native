@@ -1,7 +1,7 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** **Fase A (E3a), primera mitad de la Fase B (E4) y E5a
-> implementadas.**
+> **Estado:** **Fase A (E3a), primera mitad de la Fase B (E4), E5a y E5a1
+> (rendimiento) implementadas.**
 > El elemento `<video>`, el blob v7, la sección `media`, el registro de
 > proveedores, `media_null`, la superficie `wn_node_media_*`, el **driver de
 > sesión con la máquina de estados y el hilo de media por sesión**, el proveedor
@@ -370,6 +370,7 @@ typedef enum wn_pixel_format {
     WN_PIXEL_NV12 = 1,      /* 8-bit 4:2:0, 2 planos (Y + UV interleaved) */
     WN_PIXEL_P010 = 2,      /* 10-bit 4:2:0 en 16 bits, 2 planos */
     WN_PIXEL_RGBA8 = 3,     /* 8-bit RGBA, 1 plano */
+    WN_PIXEL_BGRA8 = 4,     /* 8-bit BGRA, 1 plano (MF RGB32/ARGB32, E5a1) */
     WN_PIXEL_NATIVE = 16    /* superficie GPU opaca; ver native_kind */
 } wn_pixel_format;
 
@@ -768,7 +769,7 @@ Invariantes:
 | mapa nodo→sesión | hilo de UI | sin locks; una entrada por nodo `video` vivo |
 | estado de la sesión (fuente de verdad) | hilo de UI | única escritura; el hilo de media solo publica flags atómicos |
 | hilo de media (1 por sesión) | runtime | llama **todas** las ops del proveedor, serializadas |
-| `video_ready` (ring de 3 frames) | media → UI | SPSC; el UI consume, el media produce |
+| `video_ready` (ring de 6 frames) | media → UI | SPSC; el UI consume, el media produce |
 | `audio_ready` (ring ~200 ms) | media → sink | SPSC; única sincronización permitida en el módulo |
 | `events` (ring de 64) | media → UI | MPSC con contadores atómicos |
 | textura del frame actual | renderer | el sink la posee; el motor solo guarda el id |
@@ -807,19 +808,29 @@ Presupuestos de cola:
 | Cola | Capacidad | Política al llenarse |
 |---|---|---|
 | paquetes | 32 | el hilo de media para de leer (backpressure del demuxer) |
-| vídeo decodificado | 3 frames | se descarta el **más viejo** (`dropped++`) |
+| vídeo decodificado | 6 frames (tope duro 64 MB) | se descarta el **más viejo** (`dropped++`) |
 | audio | 200 ms | el hilo de media espera (nunca se descarta audio ya decodificado) |
 | eventos | 64 | se descarta el más viejo y se incrementa `events_dropped` |
 
-Implementación E5a: los anillos son estructuras acotadas protegidas por un
+Implementación E5a/E5a1: los anillos son estructuras acotadas protegidas por un
 mutex corto por sesión; el hilo de media **nunca** llama al proveedor con el
 mutex tomado, y el hilo de UI solo lo toma para copiar/retirar un frame o drenar
 eventos. El worker mantiene **como máximo un paquete en curso** (`read` →
 `decode` → `receive`) y aplica *backpressure* dejando de leer cuando el anillo de
-vídeo está lleno o el paquete va más de 250 ms por delante del reloj; la cola de
-32 del contrato es el techo cuando exista un hilo de demux separado (E6).
-`wn_media_thread_leaks` cuenta los workers desasociados tras agotar el
-presupuesto de `close`.
+vídeo está lleno o el paquete va más de **500 ms** por delante del reloj. La
+capacidad efectiva baja de 6 a 2 cuando un frame pesa más de 32 MB
+(`quantize` por `WN_MEDIA_QUEUE_BYTE_BUDGET`, 64 MB por nodo), así que 4K no
+multiplica la memoria por seis. La cola de 32 del contrato es el techo cuando
+exista un hilo de demux separado (E6). `wn_media_thread_leaks` cuenta los workers
+desasociados tras agotar el presupuesto de `close`.
+
+**SEEKING es pegajoso (E5a1):** el estado no sale de `SEEKING` cuando el frame
+llega a la cola, sino cuando `wn_core_media_present` lo sube al sink. Así el
+reloj no arranca antes de que el usuario vea la imagen y `seek_ms` mide lo que
+realmente espera. `wn_core_media_metrics` (interno, sin ABI) publica
+`seek_ms_last/worst`, `seek_count`, `decode_ms_last/worst`, `upload_ms_last/worst`,
+`queue_depth/capacity`, `decoded`, `presented`, `dropped`, `buffering_count` y
+`hardware_decode`. `WN_MEDIA_LOG=1` imprime la misma línea cada 120 frames.
 
 ### 3.7 Reloj A/V, buffering y frame drop
 
@@ -1091,10 +1102,69 @@ typedef struct {
 
 1. El proveedor decodifica a `NV12` (o `P010`/`RGBA8`) en memoria del sistema.
 2. El hilo de UI elige el frame y llama `sink->upload(frame, &texture)`.
-3. El renderer D3D11 mantiene por sesión un ring de 3 texturas
-   `DXGI_FORMAT_NV12` (o `R8G8B8A8_UNORM` para RGBA) y sube con
-   `UpdateSubresource`/staging map. El coste esperado de un 1080p NV12 es
-   ~1.5 ms en un iGPU moderno; se mide y se publica en `upload_stats`.
+3. El renderer D3D11 mantiene por proceso un ring de **4 texturas**
+   (`B8G8R8X8_UNORM` para BGRA8, `R8G8B8A8_UNORM` para RGBA8; NV12 es E5c) y
+   sube con `UpdateSubresource` desde el buffer pooled del proveedor. El id es
+   único por subida y `release_texture` **devuelve el slot a la lista libre**:
+   no se crea ni se destruye una textura por frame. El coste medido de un 1080p
+   BGRA es ~5–7 ms en el iGPU de referencia (el `memcpy` puro son ~1.2 ms; el
+   resto es la copia del driver a la textura), publicado en `upload_stats` y en
+   `upload_ms_*`. El ring se indexa por tamaño/formato: un cambio de resolución
+   lo recrea una vez (coste de arranque). Hoy hay **un** ring (4 slots) por
+   renderer; dos vídeos simultáneos de tamaños distintos se recrearían entre sí.
+   Ese caso y el zero-copy son E5c.
+
+### 4.3.1 E5a1 medidas (Windows, Intel HD Graphics, D3D11 offscreen)
+
+Banco reproducible: `tools/wn_cli/suites.py` → suite `media` →
+`media_bench.exe`, fixtures reales `bench-1080p.mp4` (10 s, 1920×1080, 30 fps,
+H.264) y `bench-720p.mp4`, ventana de 3 s a 60 Hz.
+
+| Métrica | Antes (E5a) 1080p | Después (E5a1) 1080p | Antes 720p | Después 720p |
+|---|---:|---:|---:|---:|
+| FPS presentados | 20.8 | **26.2–28.9** | 28.8 | **29.9–30.2** |
+| Subida peor (ms) | 19.5 | **7.8–11.9** (típica 5–6) | 20.9 | **3.6–4.8** (típica 2.0) |
+| Frame de UI peor (ms) | 105.0 | **8.0–12.0** | 44.9 | **3.8–7.7** |
+| Seek 0→5 s (ms) | 5903 | **5159–6123** | 2649 | **2274–2365** |
+| Seek 5→2 s (ms) | 2379 | **2129–2512** | 1052 | **916–952** |
+| Forward 2→2.5 s (ms) | n/a (rebobinaba) | **456–540** | n/a | **213–234** |
+| Forward 2.5→5 s (ms) | n/a (rebobinaba) | **2651–2887** | n/a | **1166–1245** |
+| Ring de texturas | 1 textura/frame | 4 fijas (92 subidas, 0 creación extra) | 1/frame | 4 fijas |
+| Buffers decodificados | malloc/free por frame | 6 buffers pooled (alloc=6, reuse=134) | — | igual |
+
+Límites reales de estas fixtures y de este hardware:
+
+- **1080p30 no se sostiene al 100 %**: MF tarda ~33–37 ms por `ReadSample`
+  (decode + conversión RGB32) y el objetivo son 33.3 ms. Se queda en ~28 fps;
+  con decodificación por hardware solicitada (DXVA) frente a software la
+  diferencia medida es pequeña (~28 vs ~25 fps) porque el cuello es la
+  conversión/descarga a CPU, no el decode. El estado pasa a `BUFFERING` en vez
+  de presentar frames irregulares. El arreglo de fondo es la ruta nativa
+  D3D11VA/NV12 de E5c, que elimina la copia a CPU.
+- **Seek largo < 1.5 s no es alcanzable con estas fixtures**: solo tienen
+  keyframes en 0 y ~8.33 s. Un seek a 5 s obliga a decodificar ~5.7 s de vídeo;
+  el tiempo medido es GOP + throughput del decoder. Con un GOP de 2 s el mismo
+  código baja a ~1.5–2 s. No se finge un frame anterior al target.
+- **Forward seek (E5a1):** si el destino está por delante de la última muestra
+  leída (≤30 s), el proveedor **no rebobina al keyframe**: sigue leyendo y el
+  core descarta los frames < target. Medido: 2→2.5 s en **456 ms** (1080p) /
+  **213 ms** (720p); 2.5→5 s en **2651 ms** / **1166 ms**. Sin la optimización,
+  2.5→5 s re-decodificaría desde el keyframe 0 (~5.5 s). Para que sea correcto,
+  `flush()` ya **no** llama `IMFSourceReader::Flush` (ese Flush descarta la
+  ventana prefetch y deja la siguiente lectura al final de la ventana, medido
+  ~6.1 s tras un seek a 0); solo suelta el sample en curso. Un seek backward o
+  que cruce `last_read` sigue usando `SetCurrentPosition` (keyframe + decode).
+- **Subida < 2 ms no se alcanza a 1080p BGRA en este iGPU** (~5–6 ms típicos,
+  8.7 peor). El `memcpy` de 8.3 MB son ~1.2 ms; el resto es la copia del driver.
+  A 720p sí baja de 2 ms típicos. E5c la elimina con `import_native`.
+- El primer uso de cada uno de los 4 slots y la creación del ring son coste de
+  arranque; `upload_ms_worst` solo cuenta a partir del quinto frame presentado y
+  el banco descarta los primeros 8 renders de UI.
+- Durante un **seek** el decoder corre a máxima velocidad y compite por CPU: la
+  subida y el frame de UI pueden llegar a ~40–50 ms en ese tramo (medido, no
+  oculto). En reproducción estable el peor frame de UI es ~8 ms a 1080p y ~4 ms
+  a 720p. El banco publica ambos (`worst_ui_render_ms` y
+  `worst_seek_render_ms`).
 4. Un par de shaders nuevos:
    - `video_nv12_ps`: muestrea Y y UV, aplica matriz BT.601/709/2020 y rango
      limitado/completo desde `color`, escribe RGB premultiplicado.
@@ -1315,12 +1385,30 @@ pintado: son una capa de presentación con su propio timing.
 
 ### 7.4 Media Foundation (opcional, Windows) — implementado en E5a
 
-- Proveedor `media_mf` que usa el decodificador del sistema: H.264/HEVC por
-  software (DXVA desactivado en E5a) y AAC (ignorado hasta E5b).
-- **Formato de salida:** pide `MFVideoFormat_RGB32` (fallback `ARGB32`), lo
-  convierte a RGBA8 top-down y lo entrega por la vtable normal. El sink E4 no
-  cambia. `MF_MT_DEFAULT_STRIDE` con signo se respeta; las filas de padding del
-  decodificador (p. ej. 360→368) se recortan al tamaño nativo.
+- Proveedor `media_mf` que usa el decodificador del sistema: H.264/HEVC y AAC
+  (ignorado hasta E5b).
+- **Decode primero hardware (E5a1):** por defecto deja DXVA habilitado y pide
+  `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`. Si el reader no abre o el primer
+  `ReadSample` falla, la sesión se reconstruye **una vez** en software
+  (`MF_SOURCE_READER_DISABLE_DXVA`) y continúa; `WN_MEDIA_MF_SOFTWARE=1` fuerza
+  software para comparar A/B. El reset de decoder ocurre en el hilo de media,
+  nunca en la UI. MF no expone qué decoder eligió a través de SourceReader, así
+  que `hardware_decode` significa "ruta hardware solicitada y abierta"; la
+  evidencia A/B es el banco. `WN_MEDIA_MF_NO_FORWARD=1` desactiva el atajo de
+  forward seek para medir la diferencia; `WN_MEDIA_LOG=1` imprime las
+  decisiones `seek forward|reposition`.
+- **Formato de salida:** pide `MFVideoFormat_RGB32` (fallback `ARGB32`) y
+  entrega **BGRA8** directamente (`WN_PIXEL_BGRA8`): no hay swap de canales ni
+  `malloc` por frame. El sink usa `B8G8R8X8_UNORM`, así que el byte alfa que MF
+  deja indefinido no vuelve transparente el vídeo. `MF_MT_DEFAULT_STRIDE` con
+  signo se respeta (filas bottom-up incluidas); las filas de padding del
+  decodificador (p. ej. 360→368) se recortan al tamaño nativo con `memcpy` por
+  fila. RGBA8 sigue existiendo para `media_test` y el sink acepta ambos.
+- **Buffers pooled:** un pool por sesión, hasta 12 buffers de
+  `width*height*4`, con refcount; `receive_video` alquila uno y `release` lo
+  devuelve. Un lease liberado después de `close` no toca memoria liberada
+  (el pool sobrevive hasta el último frame). `wn_media_mf_pool_stats` expone
+  allocs/reuse para el banco.
 - **Límites reales:** MP4/MOV/M4V con H.264 es el camino soportado. MKV/WebM y
   HEVC dependen de la edición de Windows y del códec instalado: `probe`/`open`
   devuelven `WN_MEDIA_UNSUPPORTED_*` y la cadena termina en `media_null` con un
@@ -1376,6 +1464,8 @@ vtable o un backend falso, y el backend real queda como smoke.
 | `tests/media/media_session_test.c` | máquina de estados completa, preload/autoplay, idempotencia, seek/clamp, loop, ENDED→restart, nodo sin fuente, evento ERROR, sin fugas de buffer (modo inline) |
 | `tests/media/media_thread_test.c` | **E5a**: worker por sesión — OPENING→OPENED, play/pause, seek con serial sin frame viejo, seek en reproducción, loop, ENDED, close bloqueado <500 ms y detach contado |
 | `tests/media/media_mf_smoke.c` + `verify_mf_frames.py` | **E5a**: MP4 H.264 real → 30+ frames, PTS creciente, seek 3 s, PNG no vacío y distinto; MKV best-effort con error tipado |
+| `tests/media/media_perf_test.c` + `verify_media_bgra.py` | **E5a1**: ring de 4 texturas reutilizadas (92 subidas, 4 creadas), ruta BGRA, cola 6/6, backpressure/drop-oldest, SEEKING hasta el primer frame presentado, `seek_ms`, y BUFFERING con un decoder más lento que tiempo real |
+| `tests/media/media_bench.c` | **E5a1**: banco real 1080p/720p — FPS, decode/upload peor, cola/dropped, seek 0→5 s y 5→2 s, peor frame de UI, pool de buffers MF |
 | `tests/media/media_frame_test.c` + `verify_media_frames.py` | póster→primer frame→seek→pausa en PNG offscreen; batches de vídeo con textura real; `object-fit` fill/contain/cover |
 | `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8) |
 | `tests/media/media_blob_test.c` | blob v7: `src = 0` aceptado; src vacío/con esquema, flags, reserved, preload y asociación rechazados |

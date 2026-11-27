@@ -171,6 +171,10 @@ typedef struct {
  * the first open and owns the provider handle, the decoded-frame queue and the
  * texture id of the last presented frame. A clone copies the intent and starts
  * with a NULL session, as the contract requires. */
+/* 6 decoded frames, drop the oldest (§3.6). The byte budget below lowers the
+ * effective capacity for very large frames. */
+#define WN_MEDIA_VIDEO_RING 6
+
 typedef struct {
     wn_video_frame frame;   /* plane pointers owned by the provider lease */
     int serial;             /* session serial at decode time */
@@ -191,8 +195,24 @@ typedef struct {
     int resume_playing;          /* SEEKING -> PLAYING when set */
     int decode_one;              /* preload=auto: decode one frame, stay paused */
 
-    WnMediaFrameSlot frames[3];  /* decoded ring, oldest at 0 */
+    WnMediaFrameSlot frames[WN_MEDIA_VIDEO_RING]; /* decoded ring, oldest at 0 */
     int frame_count;
+    int queue_capacity;          /* effective ring size (memory capped) */
+
+    /* E5a1 measured playback metrics. decode_ms_* are written by the worker
+     * under thread_mutex; the upload/seek/first-frame values are UI-thread
+     * only but live here so wn_core_media_metrics has one source. */
+    int decoded_frames;          /* frames produced by receive_video */
+    double decode_ms_last, decode_ms_worst;
+    double upload_ms_last, upload_ms_worst;
+    double seek_ms_last, seek_ms_worst;
+    int seek_count;              /* seeks completed by presenting a frame */
+    int64_t seek_start_wall_us;  /* wall clock of the last seek request */
+    int seek_pending;            /* SEEKING until the first frame is shown */
+    int buffering_count;         /* PLAYING -> BUFFERING transitions */
+    int hardware_decode;         /* provider reports accelerated decode */
+    int64_t first_frame_wall_us; /* open-request wall clock */
+    double first_frame_ms;       /* open request -> first presented frame */
 
     /* E5a worker mode. The fields below are always present so all translation
      * units share one layout; only sessions opened while core->media_threads is
