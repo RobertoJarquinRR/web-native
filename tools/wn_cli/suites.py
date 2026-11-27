@@ -1850,6 +1850,60 @@ def run_media() -> int:
         else:
             raise CliError("media_mf_smoke did not report PASS or SKIP")
 
+        # E5a1 measured playback. Only real generated fixtures: 10 s H.264 at
+        # 1920x1080/30 and 1280x720/30. Reports FPS, decode/upload/seek ms.
+        bench_1080 = fixtures / "bench-1080p.mp4"
+        bench_720 = fixtures / "bench-720p.mp4"
+        if bench_1080.is_file() and bench_720.is_file():
+            log_step("media: E5a1 benchmark (1080p/720p, D3D11 offscreen)")
+            bench_exe = out / "media_bench.exe"
+            _compile(
+                bench_exe,
+                [suite / "media_bench.c",
+                 *runtime_sources(skip_main=True),
+                 runtime / "media" / "media_mf.c"],
+                includes,
+                [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
+                defines=["WN_MEDIA_MF=1"],
+            )
+            copy_wgpu_dll(out)
+            for fixture, label in ((bench_1080, "1080p"), (bench_720, "720p")):
+                bench_dir = out / f"bench-{label}"
+                bench_dir.mkdir(parents=True, exist_ok=True)
+                bench_text = _run(
+                    bench_exe, [str(fixture), str(bench_dir), "3"], out,
+                    {"WN_RENDERER": "d3d11"},
+                )
+                for line in bench_text.splitlines():
+                    if "[metric]" in line or "media_bench:" in line:
+                        log_info(line.strip())
+                _expect(bench_text, ["media_bench: PASS"],
+                        f"media benchmark ({label})")
+            _expect_reported_checks(
+                _python(suite / "verify_media_bench.py",
+                        ["--dir", str(out)], cwd=suite),
+                "media bench frames", 12,
+            )
+        else:
+            log_info(f"media bench: SKIP (fixtures missing under {fixtures})")
+
+    log_step("media: E5a1 texture ring, BGRA path, queue and seek metrics")
+    perf_exe = out / "media_perf_test.exe"
+    _compile(
+        perf_exe,
+        [suite / "media_perf_test.c", runtime / "media" / "media_test.c",
+         *runtime_sources(skip_main=True)],
+        includes,
+        libs,
+    )
+    copy_wgpu_dll(out)
+    perf_text = _run(perf_exe, [str(out)], out, {"WN_RENDERER": "d3d11"})
+    _expect(perf_text, ["media_perf_test: PASS"], "media perf test")
+    _expect_reported_checks(
+        _python(suite / "verify_media_bgra.py", ["--dir", str(out)], cwd=suite),
+        "media BGRA frame", 7,
+    )
+
     log_step("media: offscreen RGBA frame path (poster -> frame -> seek)")
     frame_exe = out / "media_frame_test.exe"
     _compile(

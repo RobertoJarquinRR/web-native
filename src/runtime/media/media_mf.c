@@ -6,10 +6,17 @@
  * caller's thread; in product builds that is the per-session media thread, and
  * MFStartup/CoInitializeEx happen there, before the first SourceReader.
  *
- * Pipeline:
+ * E5a1 pipeline:
  *   MFCreateSourceReaderFromURL -> FIRST_VIDEO_STREAM only -> current media
- *   type MFVideoFormat_RGB32 -> ReadSample -> BGRA buffer converted to the
- *   top-down RGBA8 frame the E4 sink already uploads.
+ *   type MFVideoFormat_RGB32 (BGRA in memory) -> BGRA8 frame uploaded directly
+ *   by the D3D11 sink. Frames are copied into a per-session pool of reusable
+ *   buffers; receive_video() leases one and release() returns it, so playback
+ *   has no per-frame malloc/free and no RGB->RGBA channel swap.
+ *
+ * Hardware decode is requested first (MF_SOURCE_READER_DISABLE_DXVA is not
+ * set). If the reader cannot open or the first sample fails, the session is
+ * rebuilt in software mode once. WN_MEDIA_MF_SOFTWARE=1 forces the software
+ * path for A/B measurements.
  *
  * Audio is deselected and ignored (E5b). No FFmpeg, no custom decoder, no
  * public ABI change.
@@ -33,6 +40,26 @@ int wn_media_mf_available(void)
     return 0;
 }
 
+int wn_media_mf_hardware_active(void)
+{
+    return 0;
+}
+
+int wn_media_mf_fallback_count(void)
+{
+    return 0;
+}
+
+void wn_media_mf_pool_stats(int *allocs, int *reuses)
+{
+    if (allocs != NULL) {
+        *allocs = 0;
+    }
+    if (reuses != NULL) {
+        *reuses = 0;
+    }
+}
+
 #else
 
 #define WIN32_LEAN_AND_MEAN
@@ -48,19 +75,37 @@ int wn_media_mf_available(void)
 #include <string.h>
 
 #include "wn_internal.h"
+#include "wn_media.h"
+
+/* 6 queued + 1 presented + a small safety margin. */
+#define MF_POOL_MAX 12
 
 typedef struct {
     int com_owned;
     int mf_started;
 } MfRuntime;
 
+/* Decoded-frame buffer pool. Reference counted so a lease released after
+ * close() cannot touch freed memory: the session holds one ref and every
+ * in-flight frame holds another. Guarded by a critical section because the
+ * worker produces and the UI releases. */
+typedef struct {
+    CRITICAL_SECTION lock;
+    int refs;
+    int count;
+    size_t bytes;
+    unsigned char *buffers[MF_POOL_MAX];
+    int free_slot[MF_POOL_MAX];
+} MfPool;
+
 typedef struct {
     IMFSourceReader *reader;
+    wchar_t *path;          /* owned; needed for a software fallback reopen */
     wn_media_info info;
     IMFSample *sample;      /* pending sample returned by read() */
     int64_t pts_us;
     int64_t duration_us;
-    unsigned char *decoded; /* RGBA8 produced by decode() */
+    unsigned char *decoded; /* BGRA8 produced by decode(), owned until receive */
     int width;              /* display width (native, cropped) */
     int height;             /* display height */
     int coded_width;        /* decoder surface width (may be aligned) */
@@ -69,7 +114,50 @@ typedef struct {
     int eos;
     int com_owned;
     int mf_started;
+    int hardware;           /* 1 = DXVA requested and accepted by open */
+    int frames_read;
+    int fallbacks;
+    int64_t last_read_pts_us; /* last sample handed to read() */
+    MfPool *pool;
 } MfSession;
+
+static volatile LONG g_mf_hardware_active = 0;
+static volatile LONG g_mf_fallbacks = 0;
+static volatile LONG g_mf_pool_allocs = 0;
+static volatile LONG g_mf_pool_reuses = 0;
+static volatile LONG g_mf_read_count = 0;
+static volatile LONG g_mf_read_ms_x1000 = 0;
+static volatile LONG g_mf_read_worst_x1000 = 0;
+
+void wn_media_mf_timing_stats(double *read_last_ms, double *read_worst_ms)
+{
+    if (read_last_ms != NULL) {
+        *read_last_ms = (double)g_mf_read_ms_x1000 / 1000.0;
+    }
+    if (read_worst_ms != NULL) {
+        *read_worst_ms = (double)g_mf_read_worst_x1000 / 1000.0;
+    }
+}
+
+int wn_media_mf_hardware_active(void)
+{
+    return (int)g_mf_hardware_active;
+}
+
+int wn_media_mf_fallback_count(void)
+{
+    return (int)g_mf_fallbacks;
+}
+
+void wn_media_mf_pool_stats(int *allocs, int *reuses)
+{
+    if (allocs != NULL) {
+        *allocs = (int)g_mf_pool_allocs;
+    }
+    if (reuses != NULL) {
+        *reuses = (int)g_mf_pool_reuses;
+    }
+}
 
 /* ------------------------------------------------------------- runtime */
 
@@ -200,19 +288,33 @@ static void mf_frame_size(IMFMediaType *type, UINT32 *width, UINT32 *height)
     }
 }
 
+static int mf_software_forced(void)
+{
+    const char *value = getenv("WN_MEDIA_MF_SOFTWARE");
+    return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0;
+}
+
 /* Creates a source reader with the video processor enabled so the color
- * converter can output RGB32 (docs: MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING). */
-static HRESULT mf_create_reader(const wchar_t *path, IMFSourceReader **out)
+ * converter can output RGB32. `hardware` leaves DXVA enabled; software sets
+ * MF_SOURCE_READER_DISABLE_DXVA so a broken driver can always fall back. */
+static HRESULT mf_create_reader(const wchar_t *path, int hardware,
+                                IMFSourceReader **out)
 {
     IMFAttributes *attributes = NULL;
-    HRESULT hr = MFCreateAttributes(&attributes, 1);
+    HRESULT hr = MFCreateAttributes(&attributes, 3);
     if (SUCCEEDED(hr) && attributes != NULL) {
         attributes->lpVtbl->SetUINT32(
             attributes, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-        /* E5a produces CPU RGBA8. Keep the decode/convert path off the GPU so
-         * a seek cannot stall the D3D11 UI thread on a hardware decoder. */
-        attributes->lpVtbl->SetUINT32(attributes,
-                                      &MF_SOURCE_READER_DISABLE_DXVA, TRUE);
+        /* Hardware mode leaves DXVA enabled and asks for hardware transforms;
+         * software mode disables DXVA explicitly. A driver that cannot open in
+         * hardware mode gets one automatic software retry per session. */
+        attributes->lpVtbl->SetUINT32(
+            attributes, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+            hardware ? TRUE : FALSE);
+        if (!hardware) {
+            attributes->lpVtbl->SetUINT32(
+                attributes, &MF_SOURCE_READER_DISABLE_DXVA, TRUE);
+        }
     }
     hr = MFCreateSourceReaderFromURL(path, attributes, out);
     if (attributes != NULL) {
@@ -323,6 +425,139 @@ static void mf_refresh_current(MfSession *state)
     current->lpVtbl->Release(current);
 }
 
+/* Negotiates RGB32 (BGRA memory layout). ARGB32 is the only driver fallback. */
+static HRESULT mf_set_bgra_output(MfSession *state)
+{
+    IMFMediaType *type = NULL;
+    HRESULT hr = MFCreateMediaType(&type);
+    if (FAILED(hr) || type == NULL) {
+        return FAILED(hr) ? hr : E_OUTOFMEMORY;
+    }
+    type->lpVtbl->SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+    /* MF_MT_DEFAULT_STRIDE is read-only on the negotiated type; setting it on
+     * the proposal makes SetCurrentMediaType fail with MF_E_INVALIDMEDIATYPE.
+     * The video processor may hand back bottom-up rows, so mf_convert keeps
+     * handling a negative stride. */
+    type->lpVtbl->SetGUID(type, &MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
+    hr = state->reader->lpVtbl->SetCurrentMediaType(
+        state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, type);
+    if (FAILED(hr)) {
+        type->lpVtbl->SetGUID(type, &MF_MT_SUBTYPE, &MFVideoFormat_ARGB32);
+        hr = state->reader->lpVtbl->SetCurrentMediaType(
+            state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL,
+            type);
+    }
+    type->lpVtbl->Release(type);
+    return hr;
+}
+
+/* --------------------------------------------------------------- pool */
+
+static MfPool *mf_pool_create(size_t bytes)
+{
+    MfPool *pool = (MfPool *)calloc(1, sizeof(*pool));
+    if (pool == NULL) {
+        return NULL;
+    }
+    InitializeCriticalSection(&pool->lock);
+    pool->refs = 1;
+    pool->bytes = bytes;
+    return pool;
+}
+
+static void mf_pool_unref(MfPool *pool)
+{
+    int destroy;
+    int i;
+    if (pool == NULL) {
+        return;
+    }
+    EnterCriticalSection(&pool->lock);
+    pool->refs -= 1;
+    destroy = pool->refs <= 0;
+    LeaveCriticalSection(&pool->lock);
+    if (!destroy) {
+        return;
+    }
+    for (i = 0; i < pool->count; ++i) {
+        free(pool->buffers[i]);
+    }
+    DeleteCriticalSection(&pool->lock);
+    free(pool);
+}
+
+static unsigned char *mf_pool_acquire(MfPool *pool)
+{
+    unsigned char *buffer = NULL;
+    int i;
+    if (pool == NULL) {
+        return NULL;
+    }
+    EnterCriticalSection(&pool->lock);
+    for (i = 0; i < pool->count; ++i) {
+        if (!pool->free_slot[i]) {
+            continue;
+        }
+        pool->free_slot[i] = 0;
+        pool->refs += 1;
+        buffer = pool->buffers[i];
+        InterlockedIncrement(&g_mf_pool_reuses);
+        break;
+    }
+    if (buffer == NULL && pool->count < MF_POOL_MAX) {
+        buffer = (unsigned char *)malloc(pool->bytes);
+        if (buffer != NULL) {
+            i = pool->count;
+            pool->buffers[i] = buffer;
+            pool->free_slot[i] = 0;
+            pool->count += 1;
+            pool->refs += 1;
+            InterlockedIncrement(&g_mf_pool_allocs);
+        }
+    }
+    LeaveCriticalSection(&pool->lock);
+    return buffer;
+}
+
+static void mf_pool_release(MfPool *pool, void *buffer)
+{
+    int destroy = 0;
+    int found = 0;
+    int count = 0;
+    int i;
+    if (buffer == NULL) {
+        return;
+    }
+    if (pool == NULL) {
+        free(buffer);
+        return;
+    }
+    EnterCriticalSection(&pool->lock);
+    count = pool->count;
+    for (i = 0; i < count; ++i) {
+        if (pool->buffers[i] != buffer) {
+            continue;
+        }
+        pool->free_slot[i] = 1;
+        pool->refs -= 1;
+        destroy = pool->refs <= 0;
+        found = 1;
+        break;
+    }
+    LeaveCriticalSection(&pool->lock);
+    if (!found) {
+        free(buffer); /* not a pooled buffer (defensive) */
+        return;
+    }
+    if (destroy) {
+        for (i = 0; i < count; ++i) {
+            free(pool->buffers[i]);
+        }
+        DeleteCriticalSection(&pool->lock);
+        free(pool);
+    }
+}
+
 /* --------------------------------------------------------------- caps */
 
 static void mf_caps(void *context, wn_media_caps *out)
@@ -339,7 +574,8 @@ static void mf_caps(void *context, wn_media_caps *out)
                       WN_MEDIA_BIT(WN_CONTAINER_AVI);
     out->video_codecs = WN_MEDIA_BIT(WN_CODEC_H264) |
                         WN_MEDIA_BIT(WN_CODEC_HEVC);
-    out->pixel_formats = WN_MEDIA_BIT(WN_PIXEL_RGBA8);
+    out->pixel_formats = WN_MEDIA_BIT(WN_PIXEL_RGBA8) |
+                         WN_MEDIA_BIT(WN_PIXEL_BGRA8);
     out->max_video_width = 4096;
     out->max_video_height = 4096;
 }
@@ -367,7 +603,8 @@ static wn_media_status mf_probe(void *context, const char *path_utf8,
         mf_leave(&rt);
         return WN_MEDIA_IO;
     }
-    hr = mf_create_reader(wide, &reader);
+    /* Metadata probe: no need to spin up a hardware decoder. */
+    hr = mf_create_reader(wide, 0, &reader);
     free(wide);
     if (FAILED(hr) || reader == NULL) {
         mf_leave(&rt);
@@ -387,25 +624,18 @@ static wn_media_status mf_probe(void *context, const char *path_utf8,
 
 /* ---------------------------------------------------------------- open */
 
-static wn_media_status mf_open(void *context, const wn_media_open_desc *desc,
-                               wn_media_session **out_session)
+/* Builds one reader for the requested path. On success the session owns MF and
+ * COM for this thread and the reader. */
+static wn_media_status mf_open_reader(const wn_media_open_desc *desc,
+                                      int hardware, MfSession **out,
+                                      int *out_status)
 {
     MfSession *state;
-    IMFMediaType *type = NULL;
-    IMFMediaType *current = NULL;
-    wchar_t *wide;
     MfRuntime rt;
     HRESULT hr;
     wn_media_status status;
-    (void)context;
 
-    if (desc == NULL || desc->path_utf8 == NULL || out_session == NULL) {
-        return WN_MEDIA_INTERNAL;
-    }
-    if (desc->allowed_formats != 0 &&
-        (desc->allowed_formats & WN_MEDIA_BIT(WN_PIXEL_RGBA8)) == 0) {
-        return WN_MEDIA_UNSUPPORTED_CODEC;
-    }
+    *out_status = 0;
     state = (MfSession *)calloc(1, sizeof(*state));
     if (state == NULL) {
         return WN_MEDIA_OOM;
@@ -416,70 +646,51 @@ static wn_media_status mf_open(void *context, const wn_media_open_desc *desc,
     }
     state->com_owned = rt.com_owned;
     state->mf_started = rt.mf_started;
+    state->hardware = hardware;
     state->info.struct_size = (uint32_t)sizeof(state->info);
     state->info.video.struct_size = (uint32_t)sizeof(state->info.video);
     state->info.audio.struct_size = (uint32_t)sizeof(state->info.audio);
 
-    wide = mf_wide_path(desc->path_utf8);
-    if (wide == NULL) {
-        goto io_error;
+    state->path = mf_wide_path(desc->path_utf8);
+    if (state->path == NULL) {
+        status = WN_MEDIA_IO;
+        goto fail;
     }
-    hr = mf_create_reader(wide, &state->reader);
-    free(wide);
+    hr = mf_create_reader(state->path, hardware, &state->reader);
     if (FAILED(hr) || state->reader == NULL) {
-        goto mf_error;
+        status = mf_status(hr);
+        goto fail;
     }
     hr = mf_select_video(state->reader);
     if (FAILED(hr)) {
-        goto mf_error;
+        status = mf_status(hr);
+        goto fail;
     }
     status = mf_read_info(state->reader, desc->path_utf8, &state->info);
     if (status != WN_MEDIA_OK) {
-        goto status_error;
+        goto fail;
     }
-
-    /* RGB32 is what the E4 RGBA sink consumes; request it before anything. */
-    hr = MFCreateMediaType(&type);
-    if (FAILED(hr)) {
-        goto mf_error;
-    }
-    type->lpVtbl->SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-    type->lpVtbl->SetGUID(type, &MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
-    hr = state->reader->lpVtbl->SetCurrentMediaType(
-        state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, type);
-    if (FAILED(hr)) {
-        /* Some drivers only expose ARGB32 for the color converter. */
-        type->lpVtbl->SetGUID(type, &MF_MT_SUBTYPE, &MFVideoFormat_ARGB32);
-        hr = state->reader->lpVtbl->SetCurrentMediaType(
-            state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL,
-            type);
-    }
-    type->lpVtbl->Release(type);
-    type = NULL;
-    if (FAILED(hr)) {
-        goto mf_error;
-    }
-    hr = state->reader->lpVtbl->GetCurrentMediaType(
-        state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current);
-    if (FAILED(hr) || current == NULL) {
-        goto mf_error;
-    }
-    current->lpVtbl->Release(current);
     state->width = state->info.video.width;
     state->height = state->info.video.height;
     state->coded_width = state->width;
     state->coded_height = state->height;
     state->stride = state->width * 4;
+    hr = mf_set_bgra_output(state);
+    if (FAILED(hr)) {
+        status = mf_status(hr);
+        goto fail;
+    }
     mf_refresh_current(state);
-    *out_session = (wn_media_session *)state;
+    state->pool = mf_pool_create((size_t)state->width * (size_t)state->height *
+                                 4u);
+    if (state->pool == NULL) {
+        status = WN_MEDIA_OOM;
+        goto fail;
+    }
+    *out = state;
     return WN_MEDIA_OK;
 
-io_error:
-    status = WN_MEDIA_IO;
-    goto status_error;
-mf_error:
-    status = mf_status(hr);
-status_error:
+fail:
     if (state->reader != NULL) {
         state->reader->lpVtbl->Release(state->reader);
     }
@@ -489,8 +700,46 @@ status_error:
     if (state->com_owned) {
         CoUninitialize();
     }
+    free(state->path);
     free(state);
     return status;
+}
+
+static wn_media_status mf_open(void *context, const wn_media_open_desc *desc,
+                               wn_media_session **out_session)
+{
+    MfSession *state = NULL;
+    wn_media_status status;
+    int status_code = 0;
+    int hardware;
+    (void)context;
+
+    if (desc == NULL || desc->path_utf8 == NULL || out_session == NULL) {
+        return WN_MEDIA_INTERNAL;
+    }
+    if (desc->allowed_formats != 0 &&
+        (desc->allowed_formats &
+         (WN_MEDIA_BIT(WN_PIXEL_RGBA8) | WN_MEDIA_BIT(WN_PIXEL_BGRA8))) == 0) {
+        return WN_MEDIA_UNSUPPORTED_CODEC;
+    }
+    hardware = mf_software_forced() ? 0 : 1;
+    status = mf_open_reader(desc, hardware, &state, &status_code);
+    if (status != WN_MEDIA_OK && hardware) {
+        /* Per-session software fallback: a driver that cannot do DXVA must not
+         * disable the file for the whole process. mf_open_reader already
+         * released its partial state on failure. */
+        InterlockedIncrement(&g_mf_fallbacks);
+        state = NULL;
+        status = mf_open_reader(desc, 0, &state, &status_code);
+        hardware = 0;
+    }
+    if (status != WN_MEDIA_OK) {
+        return status;
+    }
+    InterlockedExchange(&g_mf_hardware_active, hardware ? 1 : 0);
+    wn_media_diag_set_hardware(hardware);
+    *out_session = (wn_media_session *)state;
+    return WN_MEDIA_OK;
 }
 
 /* ------------------------------------------------------------- streams */
@@ -516,14 +765,57 @@ static wn_media_status mf_streams(void *context, wn_media_session *session,
 
 /* ------------------------------------------------------------ read path */
 
+static void mf_release_decoded(MfSession *state)
+{
+    if (state->decoded != NULL) {
+        mf_pool_release(state->pool, state->decoded);
+        state->decoded = NULL;
+    }
+}
+
 static void mf_drop_pending(MfSession *state)
 {
     if (state->sample != NULL) {
         state->sample->lpVtbl->Release(state->sample);
         state->sample = NULL;
     }
-    free(state->decoded);
-    state->decoded = NULL;
+    mf_release_decoded(state);
+}
+
+/* Rebuilds the reader in software mode and resumes at the current position.
+ * Only used before the first decoded frame, so position 0 is enough. */
+static int mf_fallback_software(MfSession *state)
+{
+    IMFSourceReader *reader = NULL;
+    HRESULT hr;
+    if (!state->hardware || state->fallbacks > 0) {
+        return 0;
+    }
+    state->fallbacks += 1;
+    mf_drop_pending(state);
+    if (state->reader != NULL) {
+        state->reader->lpVtbl->Release(state->reader);
+        state->reader = NULL;
+    }
+    hr = mf_create_reader(state->path, 0, &reader);
+    if (FAILED(hr) || reader == NULL) {
+        return 0;
+    }
+    if (FAILED(mf_select_video(reader))) {
+        reader->lpVtbl->Release(reader);
+        return 0;
+    }
+    state->reader = reader;
+    if (FAILED(mf_set_bgra_output(state))) {
+        return 0;
+    }
+    mf_refresh_current(state);
+    state->eos = 0;
+    state->hardware = 0;
+    InterlockedIncrement(&g_mf_fallbacks);
+    InterlockedExchange(&g_mf_hardware_active, 0);
+    wn_media_diag_set_hardware(0);
+    return 1;
 }
 
 static wn_media_status mf_read(void *context, wn_media_session *session,
@@ -544,12 +836,27 @@ static wn_media_status mf_read(void *context, wn_media_session *session,
         DWORD flags = 0;
         LONGLONG timestamp = 0;
         LONGLONG sample_duration = 0;
+        double t0 = wn_now_ms();
         HRESULT hr = state->reader->lpVtbl->ReadSample(
             state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
             &actual, &flags, &timestamp, &sample);
+        {
+            double read_ms = wn_now_ms() - t0;
+            LONG x1000 = (LONG)(read_ms * 1000.0);
+            InterlockedExchange(&g_mf_read_ms_x1000, x1000);
+            InterlockedIncrement(&g_mf_read_count);
+            if (x1000 > g_mf_read_worst_x1000) {
+                InterlockedExchange(&g_mf_read_worst_x1000, x1000);
+            }
+        }
         if (FAILED(hr)) {
             if (sample != NULL) {
                 sample->lpVtbl->Release(sample);
+            }
+            /* A hardware decoder that fails before producing anything gets one
+             * software retry inside the same session. */
+            if (state->frames_read == 0 && mf_fallback_software(state)) {
+                continue;
             }
             return mf_status(hr);
         }
@@ -563,6 +870,9 @@ static wn_media_status mf_read(void *context, wn_media_session *session,
         if ((flags & MF_SOURCE_READERF_ERROR) != 0) {
             if (sample != NULL) {
                 sample->lpVtbl->Release(sample);
+            }
+            if (state->frames_read == 0 && mf_fallback_software(state)) {
+                continue;
             }
             return WN_MEDIA_CORRUPT;
         }
@@ -587,19 +897,20 @@ static wn_media_status mf_read(void *context, wn_media_session *session,
         state->sample = sample;
         state->pts_us = out->pts_us;
         state->duration_us = out->duration_us;
+        state->last_read_pts_us = out->pts_us;
+        state->frames_read += 1;
         return WN_MEDIA_OK;
     }
     return WN_MEDIA_AGAIN;
 }
 
-/* Converts one RGB32 sample (BGRA, possibly bottom-up) to top-down RGBA8. */
-static unsigned char *mf_convert(MfSession *state, int *out_width,
-                                 int *out_height)
+/* Copies one RGB32/BGRA sample into a pooled top-down BGRA buffer. No channel
+ * swap: MF's 32-bit RGB order in memory is already B,G,R,A. */
+static int mf_convert(MfSession *state, unsigned char *dst)
 {
     IMFMediaBuffer *buffer = NULL;
     BYTE *data = NULL;
     DWORD length = 0;
-    unsigned char *rgba;
     int width = state->width;
     int height = state->height;
     int coded_h = state->coded_height > 0 ? state->coded_height : height;
@@ -608,19 +919,40 @@ static unsigned char *mf_convert(MfSession *state, int *out_width,
     int abs_stride;
     int y;
     HRESULT hr;
+    int release_buffer = 0;
 
-    if (state->sample == NULL || width <= 0 || height <= 0) {
-        return NULL;
+    if (state->sample == NULL || dst == NULL || width <= 0 || height <= 0) {
+        return 0;
     }
-    hr = state->sample->lpVtbl->ConvertToContiguousBuffer(state->sample,
-                                                          &buffer);
-    if (FAILED(hr) || buffer == NULL) {
-        return NULL;
+    /* One-buffer samples are common: avoid ConvertToContiguousBuffer's copy. */
+    {
+        DWORD count = 0;
+        if (SUCCEEDED(state->sample->lpVtbl->GetBufferCount(state->sample,
+                                                            &count)) &&
+            count == 1) {
+            hr = state->sample->lpVtbl->GetBufferByIndex(state->sample, 0,
+                                                         &buffer);
+            if (SUCCEEDED(hr) && buffer != NULL) {
+                release_buffer = 1;
+            } else {
+                buffer = NULL;
+            }
+        }
+        if (buffer == NULL) {
+            hr = state->sample->lpVtbl->ConvertToContiguousBuffer(
+                state->sample, &buffer);
+            release_buffer = 1;
+        }
+    }
+    if (buffer == NULL) {
+        return 0;
     }
     hr = buffer->lpVtbl->Lock(buffer, &data, NULL, &length);
     if (FAILED(hr) || data == NULL) {
-        buffer->lpVtbl->Release(buffer);
-        return NULL;
+        if (release_buffer) {
+            buffer->lpVtbl->Release(buffer);
+        }
+        return 0;
     }
     abs_stride = stride < 0 ? -stride : stride;
     if (abs_stride < row || (DWORD)(abs_stride * coded_h) > length) {
@@ -629,15 +961,11 @@ static unsigned char *mf_convert(MfSession *state, int *out_width,
         coded_h = height;
         if ((DWORD)(row * height) > length) {
             buffer->lpVtbl->Unlock(buffer);
-            buffer->lpVtbl->Release(buffer);
-            return NULL;
+            if (release_buffer) {
+                buffer->lpVtbl->Release(buffer);
+            }
+            return 0;
         }
-    }
-    rgba = (unsigned char *)malloc((size_t)row * (size_t)height);
-    if (rgba == NULL) {
-        buffer->lpVtbl->Unlock(buffer);
-        buffer->lpVtbl->Release(buffer);
-        return NULL;
     }
     for (y = 0; y < height; ++y) {
         /* Positive stride: top-down. Negative: bottom-up, with the aligned
@@ -647,26 +975,20 @@ static unsigned char *mf_convert(MfSession *state, int *out_width,
                                        ? data + (size_t)(coded_h - 1 - y) *
                                                     (size_t)abs_stride
                                        : data + (size_t)y * (size_t)abs_stride;
-        unsigned char *dst = rgba + (size_t)y * (size_t)row;
-        int x;
-        for (x = 0; x < width; ++x) {
-            dst[x * 4 + 0] = src[x * 4 + 2]; /* B G R A -> R G B A */
-            dst[x * 4 + 1] = src[x * 4 + 1];
-            dst[x * 4 + 2] = src[x * 4 + 0];
-            dst[x * 4 + 3] = 0xFF;
-        }
+        memcpy(dst + (size_t)y * (size_t)row, src, (size_t)row);
     }
     buffer->lpVtbl->Unlock(buffer);
-    buffer->lpVtbl->Release(buffer);
-    *out_width = width;
-    *out_height = height;
-    return rgba;
+    if (release_buffer) {
+        buffer->lpVtbl->Release(buffer);
+    }
+    return 1;
 }
 
 static wn_media_status mf_decode(void *context, wn_media_session *session,
                                  const wn_media_packet *packet)
 {
     MfSession *state = (MfSession *)session;
+    size_t bytes;
     (void)context;
     (void)packet;
     if (state == NULL) {
@@ -675,20 +997,39 @@ static wn_media_status mf_decode(void *context, wn_media_session *session,
     if (state->sample == NULL) {
         return WN_MEDIA_AGAIN;
     }
-    free(state->decoded);
-    state->decoded = mf_convert(state, &state->width, &state->height);
-    state->sample->lpVtbl->Release(state->sample);
-    state->sample = NULL;
+    bytes = (size_t)state->width * (size_t)state->height * 4u;
+    /* Return any pending decoded buffer to its CURRENT pool before swapping the
+     * pool on a resolution change, otherwise it would be released into the new
+     * pool (not found) and freed while the old pool still owns it. */
+    mf_release_decoded(state);
+    if (state->pool == NULL || state->pool->bytes != bytes) {
+        MfPool *pool = mf_pool_create(bytes);
+        if (pool == NULL) {
+            return WN_MEDIA_OOM;
+        }
+        mf_pool_unref(state->pool);
+        state->pool = pool;
+    }
+    state->decoded = mf_pool_acquire(state->pool);
     if (state->decoded == NULL) {
+        state->sample->lpVtbl->Release(state->sample);
+        state->sample = NULL;
+        return WN_MEDIA_OOM;
+    }
+    if (!mf_convert(state, state->decoded)) {
+        mf_release_decoded(state);
+        state->sample->lpVtbl->Release(state->sample);
+        state->sample = NULL;
         return WN_MEDIA_CORRUPT;
     }
+    state->sample->lpVtbl->Release(state->sample);
+    state->sample = NULL;
     return WN_MEDIA_OK;
 }
 
 static void mf_frame_release(void *context, void *object)
 {
-    (void)context;
-    free(object);
+    mf_pool_release((MfPool *)context, object);
 }
 
 static wn_media_status mf_receive_video(void *context,
@@ -705,7 +1046,7 @@ static wn_media_status mf_receive_video(void *context,
     }
     memset(out, 0, sizeof(*out));
     out->struct_size = (uint32_t)sizeof(*out);
-    out->format = WN_PIXEL_RGBA8;
+    out->format = WN_PIXEL_BGRA8;
     out->coded_width = state->coded_width > 0 ? state->coded_width
                                               : state->width;
     out->coded_height = state->coded_height > 0 ? state->coded_height
@@ -728,7 +1069,7 @@ static wn_media_status mf_receive_video(void *context,
     out->native_slice = 0;
     out->lease.object = state->decoded;
     out->lease.release = mf_frame_release;
-    out->lease.context = NULL;
+    out->lease.context = state->pool;
     state->decoded = NULL;
     return WN_MEDIA_OK;
 }
@@ -758,6 +1099,31 @@ static wn_media_status mf_seek(void *context, wn_media_session *session,
         pts_us = 0;
     }
     mf_drop_pending(state);
+    /* Forward seek inside the current GOP: keep reading instead of jumping
+     * back to a keyframe. SetCurrentPosition(5 s) on a file whose only
+     * keyframes are 0 and 8.33 s re-decodes 5.7 s; continuing from the current
+     * read position decodes only the remaining distance. Semantics are
+     * unchanged: the core drops every frame below the target. A backward or
+     * very distant seek still repositions. */
+    if (getenv("WN_MEDIA_MF_NO_FORWARD") == NULL && state->frames_read > 0 &&
+        pts_us >= state->last_read_pts_us &&
+        pts_us - state->last_read_pts_us <= 30 * 1000 * 1000) {
+        if (getenv("WN_MEDIA_LOG") != NULL) {
+            printf("mf: seek forward target=%lld last=%lld frames=%d\n",
+                   (long long)pts_us, (long long)state->last_read_pts_us,
+                   state->frames_read);
+        }
+        state->eos = 0;
+        return WN_MEDIA_OK;
+    }
+    if (getenv("WN_MEDIA_LOG") != NULL) {
+        printf("mf: seek reposition target=%lld last=%lld frames=%d\n",
+               (long long)pts_us, (long long)state->last_read_pts_us,
+               state->frames_read);
+    }
+    /* SetCurrentPosition is keyframe based: the source reader seeks to the
+     * closest keyframe at/before the target and decodes forward. The core
+     * measures the whole flush+seek+decode-to-target sequence. */
     memset(&position, 0, sizeof(position));
     position.vt = VT_I8;
     position.hVal.QuadPart = pts_us * 10;
@@ -766,6 +1132,7 @@ static wn_media_status mf_seek(void *context, wn_media_session *session,
     if (FAILED(hr)) {
         return mf_status(hr);
     }
+    state->last_read_pts_us = pts_us;
     state->eos = 0;
     return WN_MEDIA_OK;
 }
@@ -777,9 +1144,12 @@ static wn_media_status mf_flush(void *context, wn_media_session *session)
     if (state == NULL || state->reader == NULL) {
         return WN_MEDIA_INTERNAL;
     }
+    /* Only drop the sample we hold. IMFSourceReader::Flush would discard the
+     * reader's prefetched window and leave the next read at the END of that
+     * window (measured: ~6.1 s after a seek to 0), which breaks the forward
+     * seek path. SetCurrentPosition already discards the queue when a seek
+     * really needs to reposition. */
     mf_drop_pending(state);
-    (void)state->reader->lpVtbl->Flush(
-        state->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS);
     state->eos = 0;
     return WN_MEDIA_OK;
 }
@@ -796,6 +1166,8 @@ static wn_media_status mf_close(void *context, wn_media_session *session)
         state->reader->lpVtbl->Release(state->reader);
         state->reader = NULL;
     }
+    mf_pool_unref(state->pool);
+    state->pool = NULL;
     if (state->mf_started) {
         MFShutdown();
         state->mf_started = 0;
@@ -804,6 +1176,7 @@ static wn_media_status mf_close(void *context, wn_media_session *session)
         CoUninitialize();
         state->com_owned = 0;
     }
+    free(state->path);
     free(state);
     return WN_MEDIA_OK;
 }

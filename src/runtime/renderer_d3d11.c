@@ -56,13 +56,16 @@ typedef struct {
     ID3D11ShaderResourceView *srv;
 } WnD3D11LayerTarget;
 
-/* One uploaded `<video>` frame. The id is the opaque handle copied into
- * wn_video_batch.texture and released through the sink vtable. */
+/* E5a1 video texture ring: 4 reusable DYNAMIC textures. `id` is the opaque
+ * handle copied into wn_video_batch.texture; 0 means the slot is free. */
+#define WN_D3D11_VIDEO_RING 4
+
 typedef struct {
     uint64_t id;
     ID3D11Texture2D *texture;
     ID3D11ShaderResourceView *view;
     int width, height;
+    DXGI_FORMAT format;
 } WnD3D11VideoTexture;
 
 typedef struct {
@@ -137,6 +140,8 @@ typedef struct {
     uint32_t video_uploads;
     uint32_t video_imports;
     uint32_t video_dropped;
+    uint32_t video_textures_created;
+    uint32_t video_textures_reused;
     double video_last_upload_ms;
 
     int uploaded_vertices;
@@ -1107,9 +1112,15 @@ static int capture_backbuffer(WnD3D11 *gpu, const char *path)
 
 /* ------------------------------------------------------- video sink (E4) */
 /*
- * Software-only RGBA8 upload path from docs/media-v1.md §3.3/§4.3. The sink
- * owns the texture and the id; the core only copies the id into a video batch.
- * NV12/P010 shaders and D3D11VA import are later phases (E4b/E5).
+ * Software upload path from docs/media-v1.md §3.3/§4.3, E5a1: a ring of
+ * DYNAMIC textures. Creating a 1920x1080 texture per frame dominated playback,
+ * so the sink allocates WN_D3D11_VIDEO_RING slots once per (size, format) and
+ * streams every frame into one with Map(WRITE_DISCARD). The opaque id is
+ * unique per upload; release_texture() only returns the slot to the free list.
+ * The core holds at most one id at a time, so 4 slots cover the presented
+ * frame, the in-flight upload and a paint that still references the previous
+ * one. RGBA8 and BGRA8 share the path; BGRA8 uses B8G8R8X8 so MF's don't-care
+ * alpha byte cannot make the video transparent.
  */
 
 static void video_texture_release(WnD3D11VideoTexture *entry)
@@ -1134,6 +1145,9 @@ static void video_textures_destroy(WnD3D11 *gpu)
 static WnD3D11VideoTexture *video_texture_find(WnD3D11 *gpu, uint64_t id)
 {
     int i;
+    if (id == 0) {
+        return NULL;
+    }
     for (i = 0; i < gpu->video_count; ++i) {
         if (gpu->videos[i].id == id) {
             return &gpu->videos[i];
@@ -1142,16 +1156,89 @@ static WnD3D11VideoTexture *video_texture_find(WnD3D11 *gpu, uint64_t id)
     return NULL;
 }
 
+static DXGI_FORMAT video_dxgi_format(uint32_t format)
+{
+    switch (format) {
+    case WN_PIXEL_RGBA8:
+        return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case WN_PIXEL_BGRA8:
+        /* MF RGB32 leaves alpha undefined; X8 ignores it so video stays opaque. */
+        return DXGI_FORMAT_B8G8R8X8_UNORM;
+    default:
+        return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+/* (Re)creates the ring for one size/format. All slots are freed first so a
+ * resolution or pixel-format change cannot leave a mismatched texture. */
+static int video_ring_ensure(WnD3D11 *gpu, int width, int height,
+                             DXGI_FORMAT format)
+{
+    D3D11_TEXTURE2D_DESC desc;
+    int i;
+
+    if (gpu->video_count == WN_D3D11_VIDEO_RING && gpu->videos != NULL &&
+        gpu->videos[0].width == width && gpu->videos[0].height == height &&
+        gpu->videos[0].format == format) {
+        return 0;
+    }
+    video_textures_destroy(gpu);
+    gpu->videos = (WnD3D11VideoTexture *)calloc(
+        WN_D3D11_VIDEO_RING, sizeof(*gpu->videos));
+    if (gpu->videos == NULL) {
+        return -1;
+    }
+    gpu->video_capacity = WN_D3D11_VIDEO_RING;
+    /* Set before creating so a mid-ring failure releases the slots built so far. */
+    gpu->video_count = WN_D3D11_VIDEO_RING;
+    memset(&desc, 0, sizeof(desc));
+    desc.Width = (UINT)width;
+    desc.Height = (UINT)height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    for (i = 0; i < WN_D3D11_VIDEO_RING; ++i) {
+        WnD3D11VideoTexture *entry = &gpu->videos[i];
+        HRESULT hr = gpu->device->lpVtbl->CreateTexture2D(gpu->device, &desc,
+                                                          NULL,
+                                                          &entry->texture);
+        if (FAILED(hr) || entry->texture == NULL) {
+            set_error(gpu, "video CreateTexture2D(%dx%d) failed (hr=0x%08lX)",
+                      width, height, (unsigned long)hr);
+            video_textures_destroy(gpu);
+            return -1;
+        }
+        hr = gpu->device->lpVtbl->CreateShaderResourceView(
+            gpu->device, (ID3D11Resource *)entry->texture, NULL, &entry->view);
+        if (FAILED(hr) || entry->view == NULL) {
+            set_error(gpu, "video CreateShaderResourceView failed (hr=0x%08lX)",
+                      (unsigned long)hr);
+            video_textures_destroy(gpu);
+            return -1;
+        }
+        entry->width = width;
+        entry->height = height;
+        entry->format = format;
+        gpu->video_textures_created += 1;
+    }
+    gpu->video_count = WN_D3D11_VIDEO_RING;
+    return 0;
+}
+
 static uint32_t video_sink_formats(void *context)
 {
     (void)context;
-    return WN_MEDIA_BIT(WN_PIXEL_RGBA8);
+    return WN_MEDIA_BIT(WN_PIXEL_RGBA8) | WN_MEDIA_BIT(WN_PIXEL_BGRA8);
 }
 
 static uint32_t video_sink_native_kind(void *context)
 {
     (void)context;
-    return 0; /* software only in E4 */
+    return 0; /* software upload in E5a1 */
 }
 
 static int video_sink_device(void *context, void **out_device)
@@ -1169,78 +1256,57 @@ static wn_media_status video_sink_upload(void *context,
 {
     WnD3D11 *gpu = (WnD3D11 *)context;
     const wn_media_plane *plane;
-    D3D11_TEXTURE2D_DESC desc;
-    D3D11_SUBRESOURCE_DATA initial;
-    WnD3D11VideoTexture *entry;
-    HRESULT hr;
+    WnD3D11VideoTexture *entry = NULL;
+    DXGI_FORMAT format;
     double t0;
+    int i;
 
     if (gpu == NULL || frame == NULL || out_texture == NULL) {
         return WN_MEDIA_INTERNAL;
     }
     *out_texture = 0;
-    if (frame->format != WN_PIXEL_RGBA8 || frame->planes < 1 ||
+    format = video_dxgi_format(frame->format);
+    if (format == DXGI_FORMAT_UNKNOWN || frame->planes < 1 ||
         frame->plane[0].data == NULL) {
-        return WN_MEDIA_UNSUPPORTED_CODEC; /* E4 sink accepts RGBA8 only */
+        return WN_MEDIA_UNSUPPORTED_CODEC;
     }
     plane = &frame->plane[0];
     if (plane->width <= 0 || plane->height <= 0 || plane->stride <= 0 ||
         plane->width > 8192 || plane->height > 8192) {
         return WN_MEDIA_INTERNAL;
     }
-    if (gpu->video_count == gpu->video_capacity) {
-        int capacity = gpu->video_capacity > 0 ? gpu->video_capacity * 2 : 8;
-        WnD3D11VideoTexture *grown = (WnD3D11VideoTexture *)realloc(
-            gpu->videos, (size_t)capacity * sizeof(*grown));
-        if (grown == NULL) {
-            return WN_MEDIA_OOM;
-        }
-        memset(grown + gpu->video_capacity, 0,
-               (size_t)(capacity - gpu->video_capacity) * sizeof(*grown));
-        gpu->videos = grown;
-        gpu->video_capacity = capacity;
+    if (video_ring_ensure(gpu, plane->width, plane->height, format) != 0) {
+        gpu->video_dropped += 1;
+        return WN_MEDIA_GPU;
     }
-    memset(&desc, 0, sizeof(desc));
-    desc.Width = (UINT)plane->width;
-    desc.Height = (UINT)plane->height;
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    desc.CPUAccessFlags = 0;
-    memset(&initial, 0, sizeof(initial));
-    initial.pSysMem = plane->data;
-    initial.SysMemPitch = (UINT)plane->stride;
-    initial.SysMemSlicePitch = (UINT)(plane->stride * plane->height);
-
+    /* Ring creation is a one-time cost; the upload metric is the frame copy. */
     t0 = wn_now_ms();
-    entry = &gpu->videos[gpu->video_count];
-    memset(entry, 0, sizeof(*entry));
-    hr = gpu->device->lpVtbl->CreateTexture2D(gpu->device, &desc, &initial,
-                                              &entry->texture);
-    if (FAILED(hr) || entry->texture == NULL) {
-        set_error(gpu, "video CreateTexture2D(%dx%d) failed (hr=0x%08lX)",
-                  (int)plane->width, (int)plane->height, (unsigned long)hr);
+    for (i = 0; i < gpu->video_count; ++i) {
+        if (gpu->videos[i].id == 0) {
+            entry = &gpu->videos[i];
+            break;
+        }
+    }
+    if (entry == NULL) {
+        /* Every slot is held: the core is holding more ids than the contract
+         * allows, so drop instead of overwriting a texture a paint may use. */
+        gpu->video_dropped += 1;
         return WN_MEDIA_GPU;
     }
-    hr = gpu->device->lpVtbl->CreateShaderResourceView(
-        gpu->device, (ID3D11Resource *)entry->texture, NULL, &entry->view);
-    if (FAILED(hr) || entry->view == NULL) {
-        video_texture_release(entry);
-        set_error(gpu, "video CreateShaderResourceView failed (hr=0x%08lX)",
-                  (unsigned long)hr);
-        return WN_MEDIA_GPU;
-    }
-    entry->width = plane->width;
-    entry->height = plane->height;
+    /* UpdateSubresource copies straight from the provider's pooled BGRA buffer.
+     * A DYNAMIC Map(WRITE_DISCARD) measured the same or worse on this Intel
+     * HD (the driver copy is the cost, not our memcpy), and this path has one
+     * fewer failure mode and no SRV-unbind ordering requirement. E5b's native
+     * D3D11VA surface removes the CPU copy entirely. */
+    gpu->context->lpVtbl->UpdateSubresource(
+        gpu->context, (ID3D11Resource *)entry->texture, 0, NULL, plane->data,
+        (UINT)plane->stride, (UINT)(plane->stride * plane->height));
     entry->id = ++gpu->next_video_id;
     if (entry->id == 0) {
         entry->id = ++gpu->next_video_id;
     }
-    gpu->video_count += 1;
     gpu->video_uploads += 1;
+    gpu->video_textures_reused += 1;
     gpu->video_last_upload_ms = wn_now_ms() - t0;
     *out_texture = entry->id;
     return WN_MEDIA_OK;
@@ -1259,7 +1325,7 @@ static wn_media_status video_sink_import_native(void *context,
     if (out_texture != NULL) {
         *out_texture = 0;
     }
-    return WN_MEDIA_UNSUPPORTED_CODEC; /* D3D11VA import is phase C */
+    return WN_MEDIA_UNSUPPORTED_CODEC; /* D3D11VA import is E5b */
 }
 
 static void video_sink_release_texture(void *context, uint64_t texture)
@@ -1271,11 +1337,8 @@ static void video_sink_release_texture(void *context, uint64_t texture)
     }
     for (i = 0; i < gpu->video_count; ++i) {
         if (gpu->videos[i].id == texture) {
-            video_texture_release(&gpu->videos[i]);
-            gpu->videos[i] = gpu->videos[gpu->video_count - 1];
-            memset(&gpu->videos[gpu->video_count - 1], 0,
-                   sizeof(gpu->videos[0]));
-            gpu->video_count -= 1;
+            /* Return the slot to the free list; the GPU objects stay alive. */
+            gpu->videos[i].id = 0;
             return;
         }
     }
@@ -1296,6 +1359,9 @@ static void video_sink_stats(void *context, wn_media_upload_stats *out)
     out->imports = gpu->video_imports;
     out->dropped = gpu->video_dropped;
     out->last_upload_ms = gpu->video_last_upload_ms;
+    out->textures_created = gpu->video_textures_created;
+    out->textures_reused = gpu->video_textures_reused;
+    out->ring_slots = (uint32_t)gpu->video_capacity;
 }
 
 static const wn_video_sink_ops g_d3d11_video_sink = {

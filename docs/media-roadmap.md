@@ -1,10 +1,11 @@
 # Media roadmap after E4
 
 > **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
-> `media_test`, RGBA sink) and **E5a (per-session worker + Media Foundation
-> H.264, RGB32→RGBA8)** are implemented. This document is the execution plan for
-> the remaining media work. `docs/media-v1.md` remains the contract; this file
-> only sequences it.
+> `media_test`, RGBA sink), **E5a (per-session worker + Media Foundation
+> H.264, RGB32→RGBA8)** and **E5a1 (measured playback performance: texture ring,
+> BGRA path, pooled decode, 6-frame queue, seek metrics)** are implemented. This
+> document is the execution plan for the remaining media work.
+> `docs/media-v1.md` remains the contract; this file only sequences it.
 >
 > **Rule:** a wave is done only with build, tests, real evidence (frame PNG or
 > app screenshot), and review. "Compiles" is not done. No fake playback.
@@ -16,9 +17,9 @@
 | `<video>` element | kind 6, optional media section, source-less host-bound nodes |
 | Blob | v7, single reader, no v6 compatibility |
 | ABI | 8; provider ABI 1; no public change in E4/E5a |
-| Session | one worker thread per session (production), inline mode for tests |
+| Session | one worker thread per session (production), inline mode for tests; 6-frame ring with a 64 MB cap and seek/decode/upload metrics |
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
-| Frames | RGB32→RGBA8 upload + `wn_video_batch` on D3D11; wgpu has no video sink |
+| Frames | BGRA8/RGBA8 upload through a 4-texture ring + `wn_video_batch` on D3D11; wgpu has no video sink |
 | Audio | none (E5b) |
 | Subtitles | none |
 | App player | none; `PlaybackCoordinator` + external fallback only |
@@ -51,6 +52,7 @@ they are not promises.
 | Wave | Scope | Depends on | Wall-clock | Done when |
 |---|---|---|---:|---|
 | **E5a** | Worker thread, queues, Media Foundation video provider, RGB32 frames | E4 | 1.5–3 d | **DONE** — H.264 MP4 plays, seeks and loops in the offscreen harness; MKV is best-effort |
+| **E5a1** | Texture ring, BGRA path, pooled decode, 6-frame queue, seek/queue/decode metrics, real 1080p/720p bench | E5a | 0.5–1 d | **DONE** — 1080p goes from 20.8 to ~28 fps and 720p reaches 30 fps; upload/UI/seek numbers published, remaining limits in §3.1 |
 | **A11** | `<video>` in the gallery document, controls, coordinator binding, states | E4; can run with E5a | 1–2 d | App shows a real player; without a provider it reports unavailable |
 | **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | Video + audio stay within 20 ms over 60 s |
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | 1080p NV12 frame upload < 2 ms CPU; 10-bit path verified |
@@ -115,6 +117,72 @@ Implemented in this wave:
 - E5b: WASAPI, resampler, audio master clock, device change.
 - E5c: NV12/P010, YUV shaders, rotation, D3D11VA import.
 - A11: real player UI in the gallery app (separate repository).
+
+## 3.1 E5a1 — measured playback performance
+
+### Status: DONE (2026-11-27)
+
+What changed:
+
+- **Texture ring:** the D3D11 sink keeps 4 `DEFAULT` textures + SRVs per
+  (size, format) and streams with `UpdateSubresource`; `release_texture`
+  returns the slot to the free list. 92 uploads in the test create exactly 4
+  textures. The id stays unique per upload so the core can hold/release safely.
+- **BGRA path:** `WN_PIXEL_BGRA8` (additive enum, ABI stays 8/provider 1) and
+  `DXGI_FORMAT_B8G8R8X8_UNORM`; MF hands its RGB32/ARGB32 buffer over without a
+  channel swap or per-frame `malloc`. RGBA8 remains for `media_test`.
+- **Pooled decode:** per-session ref-counted pool (max 12 buffers); 134 reuses
+  over 6 allocations in the bench. A lease released after close cannot touch
+  freed memory.
+- **Queue/lead:** 6 frames, 500 ms decode lead, 64 MB byte cap that lowers the
+  effective capacity for huge frames; drop-oldest and serial semantics
+  unchanged. A decoder slower than realtime now reports `BUFFERING` instead of
+  presenting irregular frames.
+- **Seek:** `SEEKING` ends only when the first post-seek frame is actually
+  presented; `seek_ms`, `decode_ms`, `upload_ms`, `queue_depth` and `dropped`
+  are exposed through internal `wn_core_media_metrics` and `WN_MEDIA_LOG=1`.
+- **MF:** hardware (DXVA) first with one automatic software fallback per
+  session; `WN_MEDIA_MF_SOFTWARE=1` forces software for A/B.
+- **Forward seek:** targets ahead of the last read sample (≤30 s) decode only
+  the gap instead of rewinding to a keyframe; `flush()` no longer calls
+  `IMFSourceReader::Flush` because that moves the next read to the end of MF's
+  prefetch window. Backward seeks still use `SetCurrentPosition`.
+
+### Measured (Intel HD Graphics, D3D11 offscreen, 3 s windows)
+
+| | 1080p before | 1080p after | 720p before | 720p after |
+|---|---:|---:|---:|---:|
+| presented FPS | 20.8 | 26.2–28.9 | 28.8 | 29.9–30.2 |
+| worst upload ms | 19.5 | 7.8–11.9 (typical 5–6) | 20.9 | 3.6–4.8 (typical 2.0) |
+| worst UI frame ms | 105.0 | 8.0–12.0 | 44.9 | 3.8–7.7 |
+| seek 0→5 s ms | 5903 | 5159–6123 | 2649 | 2274–2365 |
+| seek 5→2 s ms | 2379 | 2129–2512 | 1052 | 916–952 |
+| forward 2→2.5 s ms | n/a | 456–540 | n/a | 213–234 |
+| forward 2.5→5 s ms | n/a | 2651–2887 | n/a | 1166–1245 |
+
+### Remaining limits (honest)
+
+- 1080p30 is decode-bound on this iGPU: `ReadSample` (decode + RGB32
+  conversion) takes ~33–37 ms. FPS lands at 26-29; DXVA vs software is only a
+  small delta because the CPU download dominates. E5c's NV12/D3D11VA path is
+  the fix, not more queue tuning.
+- A **long** seek `< 1.5 s` is impossible with the generated fixtures: they
+  only have keyframes at 0 and ~8.33 s, so a 5 s seek must decode ~5.7 s. The
+  measured number is GOP + decoder throughput. A 2 s GOP would land in the
+  target; the code does not fake a pre-target frame.
+- **Forward seek** no longer rewinds to a keyframe when the target is ahead of
+  the last read sample (≤30 s): it decodes only the gap and the core drops
+  frames below the target. Measured 2→2.5 s in 456–540 ms (1080p) / 213–234 ms (720p)
+  and 2.5→5 s in 2651–2887 ms / 1166–1245 ms. Backward or crossing seeks still use
+  `SetCurrentPosition`. `flush()` deliberately no longer calls
+  `IMFSourceReader::Flush` because that flush leaves the next read at the end
+  of MF's prefetched window (~6.1 s measured after seeking to 0).
+- `upload < 2 ms` is not reachable for 1080p BGRA on this iGPU (~5–6 ms
+  typical); the raw copy is ~1.2 ms and the driver texture copy is the rest.
+  720p meets ~2 ms. E5c removes the copy.
+- During a seek the decoder saturates the CPU and a UI frame can spike to
+  ~40–50 ms; steady-state playback stays at ~8 ms (1080p) / ~4 ms (720p). The
+  bench reports both numbers separately.
 
 ## 4. A11 — player in the app
 

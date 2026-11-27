@@ -32,10 +32,17 @@
 
 static int g_live_frames = 0;
 static int g_read_delay_ms = 0;
+static uint32_t g_pixel_format = WN_PIXEL_RGBA8;
 
 void wn_media_test_set_read_delay_ms(int delay_ms)
 {
     g_read_delay_ms = delay_ms > 0 ? delay_ms : 0;
+}
+
+void wn_media_test_set_pixel_format(uint32_t format)
+{
+    g_pixel_format = format == WN_PIXEL_BGRA8 ? WN_PIXEL_BGRA8
+                                              : WN_PIXEL_RGBA8;
 }
 
 int64_t wn_media_test_pts_us(int frame_index)
@@ -192,7 +199,7 @@ static wn_media_status test_open(void *context, const wn_media_open_desc *desc,
         return WN_MEDIA_INTERNAL;
     }
     if (desc->allowed_formats != 0 &&
-        (desc->allowed_formats & WN_MEDIA_BIT(WN_PIXEL_RGBA8)) == 0) {
+        (desc->allowed_formats & WN_MEDIA_BIT(g_pixel_format)) == 0) {
         return WN_MEDIA_UNSUPPORTED_CODEC;
     }
     session = (TestSession *)calloc(1, sizeof(*session));
@@ -312,15 +319,20 @@ static wn_media_status test_receive_video(void *context,
         uint32_t *row = (uint32_t *)(pixels +
                                      (size_t)y * WN_MEDIA_TEST_WIDTH * 4u);
         for (x = 0; x < WN_MEDIA_TEST_WIDTH; ++x) {
-            /* Memory order R,G,B,A; the helper returns 0xAARRGGBB. */
+            /* The helper returns 0xAARRGGBB. RGBA memory is R,G,B,A; the E5a1
+             * BGRA path stores B,G,R,A so the same picture exercises both. */
             uint32_t argb = wn_media_test_pixel(state->pending, x, y);
-            row[x] = ((argb >> 16) & 0xFFu) | (argb & 0xFF00u) |
-                     ((argb & 0xFFu) << 16) | (argb & 0xFF000000u);
+            if (g_pixel_format == WN_PIXEL_BGRA8) {
+                row[x] = argb; /* 0xAARRGGBB is B,G,R,A in memory */
+            } else {
+                row[x] = ((argb >> 16) & 0xFFu) | (argb & 0xFF00u) |
+                         ((argb & 0xFFu) << 16) | (argb & 0xFF000000u);
+            }
         }
     }
     memset(out, 0, sizeof(*out));
     out->struct_size = (uint32_t)sizeof(*out);
-    out->format = WN_PIXEL_RGBA8;
+    out->format = g_pixel_format;
     out->coded_width = WN_MEDIA_TEST_WIDTH;
     out->coded_height = WN_MEDIA_TEST_HEIGHT;
     out->display_width = WN_MEDIA_TEST_WIDTH;

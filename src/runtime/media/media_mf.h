@@ -24,6 +24,21 @@ void *wn_media_mf_context(void);
  * Foundation on this thread; does not prove a codec is installed. */
 int wn_media_mf_available(void);
 
+/* E5a1 diagnostics (test/benchmark only, no ABI impact):
+ *   hardware_active: last open negotiated the hardware path (DXVA requested and
+ *                    the reader opened). Media Foundation does not expose the
+ *                    chosen decoder through SourceReader, so the benchmark A/B
+ *                    (WN_MEDIA_MF_SOFTWARE=1) is the authoritative evidence.
+ *   fallback_count:  open-time or first-sample software fallbacks this process.
+ *   pool_stats:      decoded-buffer allocations and reuses in the pool. */
+int wn_media_mf_hardware_active(void);
+int wn_media_mf_fallback_count(void);
+void wn_media_mf_pool_stats(int *allocs, int *reuses);
+/* SourceReader ReadSample blocks for the actual decode+color conversion, so
+ * this is the provider-side decode cost (distinct from the core's convert
+ * step). Wall-clock milliseconds, last sample and worst since process start. */
+void wn_media_mf_timing_stats(double *read_last_ms, double *read_worst_ms);
+
 #if defined(__cplusplus)
 }
 #endif

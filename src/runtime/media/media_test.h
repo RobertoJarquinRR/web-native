@@ -33,6 +33,8 @@ int wn_media_test_live_frames(void);
 /* Test-only: sleeps this long inside read() so close/seek can be exercised
  * while the worker is truly decoding. 0 restores the default. */
 void wn_media_test_set_read_delay_ms(int delay_ms);
+/* Test-only: WN_PIXEL_RGBA8 (default) or WN_PIXEL_BGRA8 output. */
+void wn_media_test_set_pixel_format(uint32_t format);
 
 const wn_media_provider_ops *wn_media_test_ops(void);
 
