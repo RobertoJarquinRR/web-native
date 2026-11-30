@@ -9,6 +9,7 @@
  * Usage:
  *   wnui-dump <file.wnui>            text projection
  *   wnui-dump --json <file.wnui>     JSON projection (stable key order)
+ *   wnui-dump --classes <file.wnui>  class table (id, name, declarations)
  *   wnui-dump --help
  */
 
@@ -21,7 +22,7 @@
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
 
-#define FORMAT_NAME "wnui/7"
+#define FORMAT_NAME "wnui/8"
 
 static const char *kind_name(int kind)
 {
@@ -591,20 +592,51 @@ static void json_node(FILE *out, int index, const UiNode *node, const char *name
 static void usage(FILE *out, const char *program)
 {
     fprintf(out,
-            "usage: %s <file.wnui> [--json]\n"
+            "usage: %s <file.wnui> [--json | --classes]\n"
             "       %s --help\n"
             "\n"
             "Loads a .wnui blob with the runtime loader and prints a debug\n"
             "projection. This output is NOT a contract; it may change with the\n"
             "blob version. Default text format: one line per node. --json: same\n"
-            "data with stable key order.\n",
+            "data with stable key order. --classes: the blob v8 class table\n"
+            "(id, name, declaration count) and the size of the three v8\n"
+            "sections.\n",
             program, program);
+}
+
+/* Blob v8: id -> name -> declaration count, plus the on-disk size of the three
+ * class-model sections. Read-only; the runtime does not apply classes yet. */
+static void dump_classes(const wn_document *document)
+{
+    int index;
+    printf("format=" FORMAT_NAME " classes=%d rules=%d declarations=%d tokens=%d\n",
+           document->class_count, document->class_rule_count, document->class_decl_count,
+           document->token_count);
+    for (index = 0; index < document->class_count; ++index) {
+        uint32_t id = (uint32_t)index + 1u;
+        uint32_t declarations = 0;
+        uint32_t rule;
+        for (rule = 0; rule < (uint32_t)document->class_rule_count; ++rule) {
+            if (document->class_rules[rule].class_id == id) {
+                declarations += document->class_rules[rule].decl_count;
+            }
+        }
+        printf("class id=%u name=", id);
+        quote_text(stdout, wn_document_class_name(document, id));
+        printf(" declarations=%u\n", declarations);
+    }
+    printf("sections classes=%u rules=%u tokens=%u total=%u\n",
+           document->class_section_size, document->rules_section_size,
+           document->token_section_size,
+           document->class_section_size + document->rules_section_size +
+               document->token_section_size);
 }
 
 int main(int argc, char **argv)
 {
     const char *path = NULL;
     int json = 0;
+    int classes = 0;
     int i;
     wn_document *document;
     int index;
@@ -616,6 +648,10 @@ int main(int argc, char **argv)
         }
         if (strcmp(argv[i], "--json") == 0) {
             json = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "--classes") == 0) {
+            classes = 1;
             continue;
         }
         if (argv[i][0] == '-') {
@@ -634,6 +670,10 @@ int main(int argc, char **argv)
         usage(stderr, argv[0]);
         return 2;
     }
+    if (json && classes) {
+        fprintf(stderr, "wnui-dump: --json and --classes are exclusive\n");
+        return 2;
+    }
 
     document = wn_document_load_blob(path);
     if (document == NULL) {
@@ -643,7 +683,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (json) {
+    if (classes) {
+        dump_classes(document);
+    } else if (json) {
         printf("{\n");
         printf("  \"format\": \"" FORMAT_NAME "\",\n");
         printf("  \"viewport\": { \"width\": %d, \"height\": %d },\n",

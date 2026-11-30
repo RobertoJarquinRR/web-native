@@ -23,6 +23,7 @@
       "src/runtime/core/scroll.c",
       "src/runtime/core/wn_core.c",
       "src/runtime/document/wn_blob.c",
+      "src/runtime/document/wn_document_classes.c",
       "src/runtime/media/media_controls.c",
       "src/runtime/media/media_core.c",
       "src/runtime/media/media_null.c",

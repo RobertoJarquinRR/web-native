@@ -21,4 +21,3 @@ src/runtime/text/text_runtime.c 907 text runtime; split in M6 if still over the 
 src/runtime/media/media_controls.c 865 native video controls; split in M3
 src/runtime/host_win32.c 861 Win32 window host; split in M6
 src/runtime/text/text_directwrite.cpp 846 DirectWrite backend; split in M6
-src/frontend/src/emit/ui_tree.rs 830 frontend UI tree emitter; split after the runtime waves

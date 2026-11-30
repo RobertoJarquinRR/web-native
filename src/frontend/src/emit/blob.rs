@@ -1,5 +1,6 @@
-//! `--emit-blob`: the `.wnui` v5 document (same section layout as the
-//! archived Python oracle's `write_blob`).
+//! `--emit-blob`: the `.wnui` v8 document. NODES/NAMES/STRINGS keep the
+//! historical layout (the node record gains the v8 class mask); CLASSES,
+//! RULES and TOKENS are the v8 class model and are always written.
 //!
 //! The tree is already parsed into `NodeOut`; this module only reproduces the
 //! normalizations the emitter applies when reading the pre-layout tree, so the
@@ -12,12 +13,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use crate::emit::class_table::{ClassTable, CLASS_MASK_WORDS, MAX_CLASSES};
 use crate::emit::ui_tree::{NodeOut, KIND_TEXT, KIND_VIDEO};
 use crate::style::color::argb;
 use crate::style::grid::{GridAutoRows, GridTemplateColumns};
 
 const BLOB_MAGIC: u32 = 0x4955_4E57; // "WNUI"
-const BLOB_VERSION: u32 = 7;
+const BLOB_VERSION: u32 = 8;
 
 /// Blob v5: `z-index: auto` sentinel (INT32_MIN). Every other int32 is an
 /// explicit stacking level.
@@ -35,6 +37,14 @@ const SECTION_STATES: u32 = 5;
 const SECTION_TEXT_EXTRAS: u32 = 6;
 /// Blob v7 optional per-video media intent (`WnBlobMediaRecord`, 16 bytes).
 const SECTION_MEDIA: u32 = 7;
+/// Blob v8 class model. A v8 writer always emits the three sections (an empty
+/// document still carries the RULES header).
+const SECTION_CLASSES: u32 = 8;
+const SECTION_RULES: u32 = 9;
+const SECTION_TOKENS: u32 = 10;
+
+/// Property id of `font-family`; its value_a is a string-pool offset.
+const PROP_FONT_FAMILY: u16 = 46;
 
 /// Blob v7 media flags (WnBlobMediaRecord.flags). The individual bits are
 /// produced by `ui_tree`; the writer only masks them to the defined range.
@@ -82,6 +92,10 @@ impl StringPool {
         self.offsets.insert(text.to_string(), offset);
         offset
     }
+}
+
+fn push_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
 }
 
 fn push_u32(out: &mut Vec<u8>, value: u32) {
@@ -298,6 +312,7 @@ fn push_node_record(
     pool: &mut StringPool,
     detailed: bool,
     asset_dir: &Path,
+    class_mask: &[u32; CLASS_MASK_WORDS],
 ) {
     let style = &node.style;
     let is_text = node.kind == KIND_TEXT;
@@ -435,6 +450,10 @@ fn push_node_record(
     // Blob v5: CSS z-index. INT32_MIN is the `auto` sentinel; every other
     // int32 (negative, zero, positive) is an explicit stacking level.
     push_i32(out, style.z_index.unwrap_or(Z_INDEX_AUTO));
+    // Blob v8: compiled class mask, 14 little-endian words.
+    for word in class_mask {
+        push_u32(out, *word);
+    }
 }
 
 /// Writes the v5 `.wnui` document. `asset_dir` is the directory the document's
@@ -446,12 +465,45 @@ pub(crate) fn write_blob(
     viewport: (u32, u32),
     detailed: bool,
     asset_dir: &Path,
+    table: &ClassTable,
 ) -> Result<(), String> {
+    if table.classes.len() > MAX_CLASSES {
+        return Err(format!(
+            "the document declares {} classes; blob v8 carries at most {}",
+            table.classes.len(),
+            MAX_CLASSES
+        ));
+    }
     let mut pool = StringPool::new();
 
-    let mut node_records = Vec::with_capacity(nodes.len() * 220);
+    let id_by_name: HashMap<&str, u32> = table
+        .classes
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.id))
+        .collect();
+    let mut masks: Vec<[u32; CLASS_MASK_WORDS]> = Vec::with_capacity(nodes.len());
     for node in nodes {
-        push_node_record(&mut node_records, node, &mut pool, detailed, asset_dir);
+        let mut mask = [0u32; CLASS_MASK_WORDS];
+        for class in &node.classes {
+            let Some(&id) = id_by_name.get(class.as_str()) else {
+                return Err(format!("internal: class '{class}' missing from the class table"));
+            };
+            let bit = (id - 1) as usize;
+            mask[bit / 32] |= 1u32 << (bit % 32);
+        }
+        masks.push(mask);
+    }
+
+    let mut node_records = Vec::with_capacity(nodes.len() * 276);
+    for (index, node) in nodes.iter().enumerate() {
+        push_node_record(
+            &mut node_records,
+            node,
+            &mut pool,
+            detailed,
+            asset_dir,
+            &masks[index],
+        );
     }
 
     let mut name_records = Vec::with_capacity(nodes.len() * 4);
@@ -551,6 +603,45 @@ pub(crate) fn write_blob(
         media_records.extend_from_slice(&[0, 0]);
     }
 
+    // Blob v8 CLASSES: sorted by name, ids 1..N.
+    let mut class_records = Vec::with_capacity(table.classes.len() * 8);
+    for entry in &table.classes {
+        push_u32(&mut class_records, pool.offset(Some(entry.name.as_str())));
+        push_u32(&mut class_records, entry.id);
+    }
+
+    // Blob v8 RULES: header, rule records, then the shared declaration array.
+    let mut rule_records =
+        Vec::with_capacity(16 + table.rules.len() * 12 + table.decls.len() * 12);
+    push_u32(&mut rule_records, table.rules.len() as u32);
+    push_u32(&mut rule_records, table.decls.len() as u32);
+    push_u32(&mut rule_records, 0);
+    push_u32(&mut rule_records, 0);
+    for rule in &table.rules {
+        push_u32(&mut rule_records, rule.class_id);
+        push_u32(&mut rule_records, rule.decl_offset);
+        push_u16(&mut rule_records, rule.decl_count);
+        push_u16(&mut rule_records, rule.specificity);
+    }
+    for declaration in &table.decls {
+        push_u16(&mut rule_records, declaration.property);
+        push_u16(&mut rule_records, declaration.flags);
+        let value_a = if declaration.property == PROP_FONT_FAMILY {
+            pool.offset(Some(declaration.text.as_str()))
+        } else {
+            declaration.value_a
+        };
+        push_u32(&mut rule_records, value_a);
+        push_u32(&mut rule_records, declaration.value_b);
+    }
+
+    // Blob v8 TOKENS: global custom properties, sorted by name.
+    let mut token_records = Vec::with_capacity(table.tokens.len() * 8);
+    for token in &table.tokens {
+        push_u32(&mut token_records, pool.offset(Some(token.name.as_str())));
+        push_u32(&mut token_records, pool.offset(Some(token.value.as_str())));
+    }
+
     let mut sections: Vec<(u32, Vec<u8>)> = vec![
         (SECTION_NODES, node_records),
         (SECTION_NAMES, name_records),
@@ -568,6 +659,9 @@ pub(crate) fn write_blob(
     if !media_records.is_empty() {
         sections.push((SECTION_MEDIA, media_records));
     }
+    sections.push((SECTION_CLASSES, class_records));
+    sections.push((SECTION_RULES, rule_records));
+    sections.push((SECTION_TOKENS, token_records));
 
     let table_size = BLOB_HEADER_SIZE + sections.len() * BLOB_SECTION_SIZE;
     let mut offset = (table_size + 7) & !7;
@@ -608,6 +702,46 @@ pub(crate) fn write_blob(
 #[cfg(test)]
 mod tests {
     use super::font_weight_code;
+    use std::path::Path;
+
+    #[test]
+    fn class_mask_is_written_for_the_dom_classes() {
+        let tree = crate::build_tree(
+            "<html><body><div class='beta alpha'></div></body></html>",
+            Path::new("."),
+            (200, 100),
+        )
+        .expect("tree");
+        assert_eq!(tree.classes.class_id("alpha"), Some(1));
+        assert_eq!(tree.classes.class_id("beta"), Some(2));
+        let dir = std::env::temp_dir().join(format!("wn-class-mask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blob_path = dir.join("app.wnui");
+        tree.write_blob(&blob_path).unwrap();
+        let bytes = std::fs::read(&blob_path).unwrap();
+        let section_count =
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let mut nodes_offset = None;
+        for index in 0..section_count {
+            let entry = 32 + index * 16;
+            let id = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap());
+            if id == 1 {
+                nodes_offset = Some(
+                    u32::from_le_bytes(bytes[entry + 4..entry + 8].try_into().unwrap()) as usize,
+                );
+            }
+        }
+        let nodes_offset = nodes_offset.expect("node section");
+        let node_record = 308usize;
+        let mask_offset = 252usize;
+        let mask = |node: usize| {
+            let base = nodes_offset + node * node_record + mask_offset;
+            u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap())
+        };
+        assert_eq!(mask(0), 0, "body carries no class");
+        assert_eq!(mask(1), 0b11, "div carries alpha and beta");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn font_weight_code_keeps_every_css_weight() {

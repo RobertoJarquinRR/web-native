@@ -51,7 +51,7 @@ fn pseudo_state(name: &str) -> Option<u8> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Simple {
+pub(crate) enum Simple {
     Type(String),
     Universal,
     Class(String),
@@ -67,13 +67,13 @@ enum Simple {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Compound {
-    simples: Vec<Simple>,
+pub(crate) struct Compound {
+    pub(crate) simples: Vec<Simple>,
     spec: (u32, u32, u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Combinator {
+pub(crate) enum Combinator {
     Descendant,
     Child,
 }
@@ -82,7 +82,7 @@ enum Combinator {
 pub(crate) struct Selector {
     /// `parts[i].0` is the combinator joining `parts[i-1]` to `parts[i]`
     /// (the one in `parts[0]` is unused).
-    parts: Vec<(Combinator, Compound)>,
+    pub(crate) parts: Vec<(Combinator, Compound)>,
     spec: (u32, u32, u32),
 }
 

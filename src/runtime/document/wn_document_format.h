@@ -14,6 +14,14 @@
  * explicit stacking level (negative, zero or positive). */
 #define R2_Z_INDEX_AUTO INT32_MIN
 
+/* Blob v8: compiled class mask capacity. One bit per class id (id - 1); the
+ * document's CLASSES count is the number of valid bits. 448 classes = 14
+ * 32-bit words. A blob with more classes is rejected at load (and the writer
+ * refuses to emit it). Step 1 stores the mask; nothing reads it for rendering
+ * yet. */
+#define WN_MAX_DOC_CLASS_WORDS 14
+#define WN_MAX_DOC_CLASSES (WN_MAX_DOC_CLASS_WORDS * 32)
+
 /* The runtime always carries the E1/CSS style extras. Blob v3 writes every
  * field for every node, so a page that does not use them gets the same
  * defaults the old header-less builds used (text_align 0, line_height 0,
@@ -180,6 +188,10 @@ typedef struct {
     const char *media_poster;
     unsigned char media_flags;   /* WN_MEDIA_FLAG_* */
     unsigned char media_preload; /* WN_MEDIA_PRELOAD_* */
+    /* Blob v8: the classes compiled on this node as a bitset. Bit `c - 1` is
+     * class id `c`; only the first `wn_document_class_count(doc)` bits can be
+     * set. Nothing applies it to rendering yet (step 2). */
+    uint32_t class_mask[WN_MAX_DOC_CLASS_WORDS];
 } UiNode;
 
 typedef struct {

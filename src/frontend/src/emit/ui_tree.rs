@@ -17,12 +17,19 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::parse::dom::{Dom, Node, NodeId};
+use crate::parse::css::Rule;
+use crate::parse::dom::{Dom, NodeId};
 use crate::style::cascade::ComputedStyle;
 use crate::style::color::argb;
 use crate::style::grid::{GridAutoRows, GridTemplateColumns};
 use crate::style::state::StateStyles;
 use crate::style::style_ext::StyleV3;
+
+use super::class_table::ClassTable;
+use super::tree_values::{
+    align_code, input_max_length, input_type_is_text, justify_code, normalize_text,
+    sanitize_input_text, video_flags, video_preload, video_source, wrap_code, INPUT_MAX_BYTES,
+};
 
 /// Node kinds stored in the blob and exposed by the library tree.
 pub const KIND_BLOCK: u32 = 0;
@@ -35,122 +42,11 @@ pub const KIND_INPUT: u32 = 5;
 /// section 7). See docs/media-v1.md.
 pub const KIND_VIDEO: u32 = 6;
 
-/// Hard cap of the edit buffer; the HTML `maxlength` may be lower.
-pub const INPUT_MAX_BYTES: usize = 255;
-
 /// Runtime state bit seeded from HTML (`disabled` on button/input).
 pub const STATE_BIT_DISABLED: u8 = 0x10;
 
 const DEFAULT_FAMILY: &str = "Segoe UI";
 const DEFAULT_SIZE: f64 = 16.0;
-
-fn justify_code(name: &str) -> u32 {
-    match name {
-        "flex-start" | "start" | "normal" => 0,
-        "center" => 1,
-        "flex-end" | "end" => 2,
-        "space-between" => 3,
-        _ => 0,
-    }
-}
-
-fn align_code(name: &str) -> u32 {
-    match name {
-        "flex-start" | "start" | "normal" => 0,
-        "center" => 1,
-        "flex-end" | "end" => 2,
-        "stretch" => 3,
-        // The oracle uses `ALIGN.get(..., 3)`: unknown means stretch.
-        _ => 3,
-    }
-}
-
-fn wrap_code(name: &str) -> u32 {
-    if name == "wrap" || name == "wrap-reverse" {
-        1
-    } else {
-        0
-    }
-}
-
-fn normalize_text(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `<input type="text">` is the only v3 input widget. Without `type` it is
-/// assumed to be `text` (like the browser); any other type is out of scope.
-fn input_type_is_text(node: &Node) -> bool {
-    match node.attr("type") {
-        None => true,
-        Some(value) => {
-            let kind = value.trim();
-            kind.is_empty() || kind.eq_ignore_ascii_case("text")
-        }
-    }
-}
-
-/// `maxlength` -> 0 (no limit) or 1..=255. Invalid values are ignored.
-fn input_max_length(value: Option<&str>) -> u32 {
-    value
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .map(|limit| limit.min(INPUT_MAX_BYTES as u32))
-        .unwrap_or(0)
-}
-
-/// Printable ASCII only (32..126), without trimming words or normalizing
-/// spaces. `limit == 0` does not truncate; the rest is dropped.
-fn sanitize_input_text(text: &str, limit: u32) -> String {
-    let max = if limit == 0 {
-        INPUT_MAX_BYTES
-    } else {
-        (limit as usize).min(INPUT_MAX_BYTES)
-    };
-    text.chars()
-        .filter(|ch| ch.is_ascii() && (32..=126).contains(&(*ch as u32)))
-        .take(max)
-        .collect()
-}
-
-/// Blob v7 media flags from the boolean HTML attributes. Presence (even an
-/// empty value) is what matters, like a browser boolean attribute.
-fn video_flags(node: &Node) -> u8 {
-    let mut flags = 0u8;
-    if node.attr("controls").is_some() {
-        flags |= 0x01;
-    }
-    if node.attr("autoplay").is_some() {
-        flags |= 0x02;
-    }
-    if node.attr("loop").is_some() {
-        flags |= 0x04;
-    }
-    if node.attr("muted").is_some() {
-        flags |= 0x08;
-    }
-    flags
-}
-
-/// `preload`: none=0, metadata=1 (default), auto=2. Unknown values fall back to
-/// metadata; the subset diagnostic reports them.
-fn video_preload(node: &Node) -> u8 {
-    match node.attr("preload") {
-        Some(value) if value.trim().eq_ignore_ascii_case("none") => 0,
-        Some(value) if value.trim().eq_ignore_ascii_case("auto") => 2,
-        _ => 1,
-    }
-}
-
-/// A `<video>` is always a replaced element (kind 6). It may omit `src`: the
-/// blob then carries `src = 0`, the host-bound player node documented in
-/// docs/media-v1.md §2.2. A non-empty local `src` is still resolved here.
-fn video_source(node: &Node) -> Option<&str> {
-    if node.tag != "video" {
-        return None;
-    }
-    node.attr("src")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
 
 #[derive(Debug, Clone)]
 pub struct StyleOut {
@@ -770,6 +666,9 @@ pub struct Tree {
     pub asset_dir: PathBuf,
     pub rule_count: usize,
     pub text_run_count: usize,
+    /// Blob v8 class model (CLASSES/RULES/TOKENS). Data only: step 1 does not
+    /// apply it to rendering.
+    pub(crate) classes: ClassTable,
     /// `true` when the blob carries the v2 sections (grid, scroll, images and
     /// the CSS v3 fields). This is the historical schema `/2` decision, kept
     /// because the blob layout depends on it.
@@ -786,6 +685,7 @@ impl Tree {
             self.viewport,
             self.detailed,
             &self.asset_dir,
+            &self.classes,
         )
     }
 }
@@ -796,7 +696,7 @@ pub(crate) fn emit_tree(
     styles: &[Option<ComputedStyle>],
     viewport: (u32, u32),
     asset_dir: &Path,
-    rule_count: usize,
+    rules: &[Rule],
 ) -> Result<Tree, String> {
     let body = dom
         .preorder()
@@ -818,6 +718,8 @@ pub(crate) fn emit_tree(
     } = builder;
 
     let detailed = nodes_use_v2(&nodes) || nodes.iter().any(|node| node.input.is_some());
+    let classes = super::class_table::build(dom, rules)?;
+    let rule_count = rules.len();
 
     Ok(Tree {
         nodes,
@@ -825,6 +727,7 @@ pub(crate) fn emit_tree(
         asset_dir: asset_dir.to_path_buf(),
         rule_count,
         text_run_count: run_count,
+        classes,
         detailed,
     })
 }

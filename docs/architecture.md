@@ -8,7 +8,7 @@
 │    Rust (canónico) · Python (oráculo) · C++/C# (frozen)      │
 ├──────────────────────────────────────────────────────────────┤
 │ 2. Documento (contrato runtime)                              │
-│    app.wnui (blob v7) · builtin embebido                     │
+│    app.wnui (blob v8) · builtin embebido                     │
 │    wnui-dump: proyección de debug, no contrato                │
 ├──────────────────────────────────────────────────────────────┤
 │ 3. Serializador (build time)                                 │
@@ -87,7 +87,7 @@ el mismo loader (`wn_document_load_blob_memory`).
 
 ### Documento compilado (`.wnui`)
 
-El árbol se serializa a un blob v7: cabecera de 32 bytes (`WNUI`, versión 7) y
+El árbol se serializa a un blob v8: cabecera de 32 bytes (`WNUI`, versión 8) y
 secciones de nodos, nombres, strings, inputs, states, text_extras y media. Cada nodo mide 252 bytes e
 incluye `position` + `inset[4]`/`inset_mask` (relative/absolute) y `z_index`
 (sentinel INT32_MIN = auto). No hay glifos,

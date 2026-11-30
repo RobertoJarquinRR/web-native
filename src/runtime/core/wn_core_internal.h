@@ -19,7 +19,8 @@
 
 /* The on-disk node record is a fixed contract shared with the Rust writer and
  * the blob loader. A field added without bumping both sides must fail here. */
-_Static_assert(sizeof(WnBlobNode) == 252, "WnBlobNode must stay 252 bytes (v5)");
+/* Blob v8 appends the per-node class mask: 14 * 4 = 56 bytes (252 + 56). */
+_Static_assert(sizeof(WnBlobNode) == 308, "WnBlobNode must stay 308 bytes (v8)");
 
 #define WN_MAX_CLASSES 8
 

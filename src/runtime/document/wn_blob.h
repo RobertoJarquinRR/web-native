@@ -9,8 +9,18 @@ extern "C" {
 #endif
 
 #define WN_BLOB_MAGIC 0x49554E57u /* "WNUI" */
-#define WN_BLOB_VERSION 7u
+/* Blob v8: adds the class model (CLASSES, RULES, TOKENS) and the per-node
+ * class mask. One reader: a v7 document fails with WN_BLOB_ERROR_VERSION_V7. */
+#define WN_BLOB_VERSION 8u
+#define WN_BLOB_VERSION_V7 7u
 #define WN_BLOB_HEADER_SIZE 32u
+
+/* Blob v8: fixed class capacity of a document. The per-node mask carries one
+ * bit per class id (id - 1); a document with more classes than this is
+ * rejected by both the writer and the loader instead of truncating. 448 bits
+ * keep the on-disk mask a multiple of 32-bit words (14) with no padding. */
+#define WN_BLOB_MAX_CLASSES 448u
+#define WN_BLOB_CLASS_MASK_WORDS 14u
 
 /* Blob v7: `<video>` is a first-class node kind. A video node carries box and
  * style like any other node; the media-specific intent travels in the optional
@@ -46,7 +56,14 @@ typedef enum {
     WN_BLOB_SECTION_TEXT_EXTRAS = 6,
     /* Blob v7: optional per-video media intent. Absent when the document has
      * no kind==video node. */
-    WN_BLOB_SECTION_MEDIA = 7
+    WN_BLOB_SECTION_MEDIA = 7,
+    /* Blob v8: class model. CLASSES is sorted by name; RULES holds the
+     * interpreted declarations per class; TOKENS holds the global custom
+     * properties. A v8 writer always emits the three; the loader accepts them
+     * absent (a class-free document) but validates any that is present. */
+    WN_BLOB_SECTION_CLASSES = 8,
+    WN_BLOB_SECTION_RULES = 9,
+    WN_BLOB_SECTION_TOKENS = 10
 } wn_blob_section_id;
 
 typedef struct {
@@ -135,6 +152,11 @@ typedef struct {
      * other than auto creates a stacking context; z-index on any other static
      * node is ignored by the runtime, matching CSS. */
     int32_t z_index;
+    /* Blob v8: compiled class mask. Class id `c` owns bit `c - 1`; word
+     * `w` holds classes `32w + 1 .. 32w + 32` (little-endian words, bit 0
+     * first). Bits at or above the CLASSES count are rejected by the loader.
+     * 14 words = WN_BLOB_MAX_CLASSES (448) with no implicit padding. */
+    uint32_t class_mask[WN_BLOB_CLASS_MASK_WORDS];
 } WnBlobNode;
 
 typedef struct {
@@ -222,6 +244,152 @@ typedef struct {
     uint8_t  preload;    /* 0 none, 1 metadata, 2 auto */
     uint8_t  reserved[2];/* 0 */
 } WnBlobMediaRecord;
+
+/* ---- Blob v8 class model ------------------------------------------------ */
+
+/* Typed load failure. The loader records the first failure in a thread-local
+ * slot; wn_last_error() keeps the detailed message. The codes cover the v8
+ * rules (version rule, class sections, node masks). Older failure paths keep
+ * their message-only contract and leave WN_BLOB_ERROR_NONE. */
+typedef enum {
+    WN_BLOB_ERROR_NONE = 0,
+    WN_BLOB_ERROR_MAGIC,
+    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v8 reader */
+    WN_BLOB_ERROR_VERSION,
+    WN_BLOB_ERROR_CLASSES,
+    WN_BLOB_ERROR_RULES,
+    WN_BLOB_ERROR_TOKENS,
+    WN_BLOB_ERROR_NODE_MASK
+} WnBlobError;
+
+WnBlobError wn_blob_last_error(void);
+
+/* CLASSES section (id 8): one 8-byte record per class, sorted by name
+ * (byte-wise strcmp), class ids 1..N in that order. `name` is a strings
+ * offset; it must be non-empty and NUL-terminated inside the pool. */
+typedef struct {
+    uint32_t name;
+    uint32_t class_id;
+} WnBlobClass;
+
+/* RULES section (id 9): a 16-byte header followed by fixed-size records:
+ *
+ *   WnBlobRulesHeader (16 bytes)
+ *   WnBlobRule rules[rule_count]      (12 bytes each, class_id ascending)
+ *   WnBlobRuleDecl decls[decl_count]  (12 bytes each, shared by the rules)
+ *
+ * A rule attaches a run of interpreted declarations to one class. Records are
+ * in ascending class_id; rules of the same class keep source order, so a
+ * runtime cascade can apply them sequentially. `specificity` packs the
+ * selector specificity as (ids << 8) | (classes << 4) | (types), each nibble
+ * clamped to 15; v8 only emits single-class subjects (0x010). */
+typedef struct {
+    uint32_t class_id;
+    uint32_t decl_offset;   /* index into the decl array */
+    uint16_t decl_count;    /* >= 1 */
+    uint16_t specificity;
+} WnBlobRule;
+
+/* One interpreted declaration. `property` is a WN_BLOB_PROP_* id; the
+ * meaning of value_a/value_b and the allowed flags depend on it (documented
+ * in docs/blob-v8.md). No pointers: strings are pool offsets. */
+typedef struct {
+    uint16_t property;
+    uint16_t flags;
+    uint32_t value_a;
+    uint32_t value_b;
+} WnBlobRuleDecl;
+
+typedef struct {
+    uint32_t rule_count;
+    uint32_t decl_count;
+    uint32_t reserved[2];
+} WnBlobRulesHeader;
+
+/* Declaration flags. Unit bits are meaningful for length properties only. */
+#define WN_BLOB_DECL_UNIT_MASK    0x0007u
+#define WN_BLOB_DECL_UNIT_PX      0x0000u
+#define WN_BLOB_DECL_UNIT_EM      0x0001u
+#define WN_BLOB_DECL_UNIT_REM     0x0002u
+#define WN_BLOB_DECL_UNIT_VH      0x0003u
+#define WN_BLOB_DECL_UNIT_VW      0x0004u
+#define WN_BLOB_DECL_UNIT_PCT     0x0005u
+#define WN_BLOB_DECL_UNIT_NUMBER  0x0006u
+#define WN_BLOB_DECL_AUTO         0x0008u  /* auto / normal keyword value */
+#define WN_BLOB_DECL_NORMAL       0x0010u  /* line-height: normal */
+#define WN_BLOB_DECL_CURRENT_COLOR 0x0020u /* currentColor / unresolved */
+#define WN_BLOB_DECL_IMPORTANT    0x0040u
+#define WN_BLOB_DECL_FLAG_MASK    0x007Fu
+
+/* Property ids. Append only: the numbers are a format contract. */
+enum {
+    WN_BLOB_PROP_NONE = 0,
+    WN_BLOB_PROP_BACKGROUND = 1,        /* ARGB                        */
+    WN_BLOB_PROP_COLOR = 2,             /* ARGB                        */
+    WN_BLOB_PROP_BORDER_TOP_COLOR = 3,  /* ARGB | CURRENT              */
+    WN_BLOB_PROP_BORDER_RIGHT_COLOR = 4,
+    WN_BLOB_PROP_BORDER_BOTTOM_COLOR = 5,
+    WN_BLOB_PROP_BORDER_LEFT_COLOR = 6,
+    WN_BLOB_PROP_BORDER_TOP_WIDTH = 7,  /* length                      */
+    WN_BLOB_PROP_BORDER_RIGHT_WIDTH = 8,
+    WN_BLOB_PROP_BORDER_BOTTOM_WIDTH = 9,
+    WN_BLOB_PROP_BORDER_LEFT_WIDTH = 10,
+    WN_BLOB_PROP_BORDER_TOP_STYLE = 11, /* enum 0 none, 1 solid        */
+    WN_BLOB_PROP_BORDER_RIGHT_STYLE = 12,
+    WN_BLOB_PROP_BORDER_BOTTOM_STYLE = 13,
+    WN_BLOB_PROP_BORDER_LEFT_STYLE = 14,
+    WN_BLOB_PROP_BORDER_RADIUS = 15,    /* length (uniform)            */
+    WN_BLOB_PROP_MARGIN_TOP = 16,       /* length | AUTO               */
+    WN_BLOB_PROP_MARGIN_RIGHT = 17,
+    WN_BLOB_PROP_MARGIN_BOTTOM = 18,
+    WN_BLOB_PROP_MARGIN_LEFT = 19,
+    WN_BLOB_PROP_PADDING_TOP = 20,      /* length                      */
+    WN_BLOB_PROP_PADDING_RIGHT = 21,
+    WN_BLOB_PROP_PADDING_BOTTOM = 22,
+    WN_BLOB_PROP_PADDING_LEFT = 23,
+    WN_BLOB_PROP_WIDTH = 24,            /* length | AUTO               */
+    WN_BLOB_PROP_HEIGHT = 25,
+    WN_BLOB_PROP_GAP = 26,              /* length                      */
+    WN_BLOB_PROP_ROW_GAP = 27,
+    WN_BLOB_PROP_COLUMN_GAP = 28,
+    WN_BLOB_PROP_DISPLAY = 29,          /* enum 0 block .. 4 inline    */
+    WN_BLOB_PROP_FLEX_DIRECTION = 30,   /* enum 0 row, 1 column        */
+    WN_BLOB_PROP_JUSTIFY_CONTENT = 31,  /* enum 0 start .. 3 between   */
+    WN_BLOB_PROP_ALIGN_ITEMS = 32,      /* enum 0 start .. 3 stretch   */
+    WN_BLOB_PROP_FLEX_WRAP = 33,        /* enum 0 nowrap, 1 wrap       */
+    WN_BLOB_PROP_OVERFLOW = 34,         /* enum 0 visible .. 3 auto    */
+    WN_BLOB_PROP_TEXT_OVERFLOW = 35,    /* enum 0 clip, 1 ellipsis     */
+    WN_BLOB_PROP_OBJECT_FIT = 36,       /* enum 0 fill, 1 cover, 2 contain */
+    WN_BLOB_PROP_TEXT_ALIGN = 37,       /* enum 0 left, 1 center, 2 right */
+    WN_BLOB_PROP_LINE_HEIGHT = 38,      /* length | NUMBER | NORMAL    */
+    WN_BLOB_PROP_BOX_SIZING = 39,       /* enum 0 content, 1 border    */
+    WN_BLOB_PROP_OPACITY = 40,          /* NUMBER 0..1                 */
+    WN_BLOB_PROP_FLEX_GROW = 41,        /* NUMBER >= 0                 */
+    WN_BLOB_PROP_FLEX_SHRINK = 42,      /* NUMBER >= 0                 */
+    WN_BLOB_PROP_FLEX_BASIS = 43,       /* length | AUTO               */
+    WN_BLOB_PROP_FONT_SIZE = 44,        /* length                      */
+    WN_BLOB_PROP_FONT_WEIGHT = 45,      /* integer 100..900            */
+    WN_BLOB_PROP_FONT_FAMILY = 46,      /* strings offset              */
+    WN_BLOB_PROP_Z_INDEX = 47,          /* integer | AUTO              */
+    WN_BLOB_PROP_TOP = 48,              /* length | AUTO               */
+    WN_BLOB_PROP_RIGHT = 49,
+    WN_BLOB_PROP_BOTTOM = 50,
+    WN_BLOB_PROP_LEFT = 51,
+    WN_BLOB_PROP_GRID_COLUMNS = 52,     /* value_a mode 1, value_b px  */
+    WN_BLOB_PROP_GRID_AUTO_ROWS = 53,   /* length | AUTO               */
+    WN_BLOB_PROP_SHADOW_OFFSET = 54,    /* value_a x, value_b y (px)   */
+    WN_BLOB_PROP_SHADOW_SHAPE = 55,     /* value_a blur, value_b spread */
+    WN_BLOB_PROP_SHADOW_COLOR = 56,     /* ARGB | CURRENT              */
+    WN_BLOB_PROP_COUNT = 57
+};
+
+/* TOKENS section (id 10): one 8-byte record per global custom property, sorted
+ * by name. Both offsets point into the strings pool; names start with "--"
+ * and the values are already var()-substituted. */
+typedef struct {
+    uint32_t name;
+    uint32_t value;
+} WnBlobToken;
 
 struct wn_document;
 
