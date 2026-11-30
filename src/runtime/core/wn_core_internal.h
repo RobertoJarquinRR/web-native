@@ -63,7 +63,8 @@ typedef struct {
  *   - transform: applied to solid/shadow/glyph/image vertex positions in pixel
  *     space before the clip-space projection.
  * Synthetic passes (input decorations, scrollbars) are not nodes and stay
- * post-passes in paint.c; they borrow the owning item's clip and attrs. */
+ * post-passes in paint.c and paint/overlay.c; they borrow the owning item's
+ * clip and attrs. */
 typedef struct {
     int node;
     wn_rect clip;
@@ -370,7 +371,7 @@ void set_solid_clip(wn_core *c, const wn_rect *clip);
 void set_glyph_clip(wn_core *c, const wn_rect *clip);
 /* E8 controls overlay: switch the solid batch target to the overlay list (so
  * the quads draw after the video frame) and push one rounded box into the
- * shared solid vertex stream. Defined in paint.c. */
+ * shared solid vertex stream. Defined in paint/clip.c. */
 void set_overlay_clip(wn_core *c, const wn_rect *clip);
 void wn_paint_box(wn_core *c, float x, float y, float w, float h,
                   float radius, unsigned int argb);

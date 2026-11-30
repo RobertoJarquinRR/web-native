@@ -243,6 +243,7 @@ en cuatro unidades bajo `media/session/`, que solo comparten
   `media_to_core_internal` de `media_core.c` sigue siendo la única deuda
   media→core y no se añadió ninguna línea nueva.
 
+
 ## Fronteras de M4a: proveedor Media Foundation
 
 `media_mf.c` era 2.435 líneas y mezclaba registro, ciclo de vida,
@@ -276,7 +277,67 @@ header privado; ninguna pasa el cap blando de 800 líneas.
   los PNG deterministas byte a byte idénticos (solo `bench_sustain.png`
   cambia, y también cambia entre dos ejecuciones de la base).
 
-## Ratchet y fronteras tras M2-M4a
+## Fronteras de M4b: paint y hit testing
+
+`core/paint.c` era 1.655 líneas y `core/hit_test.c` 376. La construcción del
+display list y la máquina de estados del puntero quedan en esos dos archivos;
+la geometría, los colores de estado, los glifos, los batches y las scrollbars
+viven en `core/paint/`, y la resolución de nodos y las consultas de geometría
+en `core/hit/`. Los módulos de pintura solo comparten
+`paint/paint_internal.h`.
+
+| Módulo | Líneas | Responsabilidad |
+|---|---:|---|
+| `core/paint.c` | 288 | Orden de las pasadas, modelo de capas/comandos (`paint_draws`), overlay E8 de controles y publicación de `wn_display_list`. Único TU de pintura que incluye `media/media_controls.h`. |
+| `paint/paint_internal.h` | 43 | Superficie privada: las once funciones que cruzan un TU (primitivas, glifos, scrollbars y cierre de batches). |
+| `paint/state.c` | 244 | Colores y peso efectivos por estado (CSS > data-* > override del host) y herencia del texto generado. |
+| `paint/primitives.c` | 745 | Crecimiento de los streams, transform/opacidad, quads y anillos redondeados, sombra, glifos, imágenes y póster/frame/placeholder de vídeo. |
+| `paint/glyphs.c` | 167 | Una pasada de texto: shaping, `text-align` por línea, `text-overflow: ellipsis` y un quad por glifo del atlas. |
+| `paint/clip.c` | 159 | Scissor por batch: abre o reutiliza batches por clip, crece las listas y cierra el span de vértices. |
+| `paint/overlay.c` | 109 | Scrollbars sintéticas de `overflow:auto|scroll`: no son nodos y no participan del hit testing. |
+| `core/hit_test.c` | 186 | Máquina de estados del puntero (move/down/up/leave) y prioridad de los controles nativos; único TU de hit que incluye `media/media_controls.h`. |
+| `hit/nodes.c` | 57 | Nodo pintado superior (orden inverso del paint list) y burbujeo al ancestro accionable. |
+| `hit/geometry.c` | 155 | Frescura de layout, rect y clip por nodo, rueda y offsets de scroll, `scroll_node_into_view`. |
+
+- No hay `paint/display.c`: el builder se queda en `paint.c` porque la pasada
+  del overlay E8 está dentro de `wn_core_build_display_list` y es el único
+  punto de pintura que llama a `wn_media_controls_available/paint`. Moverla a
+  un TU nuevo habría creado una arista `core_to_media` nueva (el gate solo
+  conoce la de `paint.c`) y extraerla habría reescrito el cuerpo del builder.
+  Por la misma razón `hit_test.c` conserva el puntero: las llamadas media-first
+  están intercaladas en las cuatro funciones, así que un `hit/media.c` habría
+  exigido extraer bloques de sentencias en vez de mover cuerpos literales.
+- No hay `hit_internal.h`: los tres TUs de hit solo intercambian funciones ya
+  declaradas en `wn_core.h` (`wn_core_node_at`, `wn_core_hit_test`) y en
+  `wn_core_internal.h` (`ensure_layout_for_hit`), así que un header privado
+  habría quedado vacío.
+- Auditoría de definiciones: 50 funciones en `paint.c` y 15 en `hit_test.c`;
+  las 65 siguen existiendo exactamente una vez y su cuerpo es byte a byte el
+  mismo. Once pasan de `static` a externas por la costura
+  (`push_rounded_quad`, `push_box_shape`, `push_box_shadow`,
+  `push_image_quad`, `push_video_poster`, `push_video_frame`,
+  `video_has_frame`, `push_video_placeholder`, `build_text_geometry`,
+  `build_scrollbars`, `finalize_draw_batches`). No hay renombres.
+- `tools/sources.json` suma siete `.c` al grupo `core`; CMake y
+  `tools/wn_cli/suites.py` no cambian.
+- Ratchet: `paint.c` sale de `file-size-exceptions.txt` (1.655 → 288); no se
+  sube ningún techo ni se añade ninguna excepción. `hit_test.c` nunca estuvo
+  listado. Todos los módulos nuevos están por debajo del cap blando (el mayor
+  es `primitives.c`, 745).
+- Fronteras: las doce aristas conocidas siguen igual. La deuda `core_to_media`
+  de `paint.c` y `hit_test.c` se queda en esos dos archivos, que es justo lo
+  que la separación layout/hit de los controles debe resolver.
+- Evidencia: los 73 PNG y los 19 JSON del gate de renderer/media/fidelidad son
+  byte a byte idénticos a los del build base (los JSON ignorando campos de
+  tiempo); no cambia ningún vértice, batch, orden de pasada ni resultado de
+  hit.
+- Esto desbloquea dos costuras: la pasada de subtítulos puede entrar como un
+  pass de overlay en `paint/overlay.c` sin tocar el builder ni las primitivas,
+  y la geometría/hit de `media_controls.c` puede separarse detrás de la
+  arista `core_to_media` ya registrada sin añadir una nueva.
+
+## Ratchet y fronteras tras M2-M4b
+
 
 - Se borró la excepción de tamaño de `renderer_d3d11.c` (3.348 líneas): el
   archivo ya no existe y sus once módulos están por debajo del cap blando. No
