@@ -1460,9 +1460,15 @@ def run_input() -> int:
             ["input: stage=9 action=escape blurs"], "runtime_input")
 
     log_step("input: window demo")
-    window_text = _run_logged(runtime_exe, ["--frames", "16", "--input-demo", "--width", "480",
-                                            "--height", "240", "--clipboard=memory"], page,
-                              out / "window_input.log")
+    # A real Win32 window competes for the one desktop foreground/focus, so two
+    # gates running this demo at the same time make each other fail (frames=0
+    # when the window cannot paint, and no blur when the other window holds the
+    # focus). Artifact paths cannot isolate an OS-wide resource, so this demo is
+    # serialized across the machine.
+    with _machine_wide("wn-test-window"):
+        window_text = _run_logged(runtime_exe, ["--frames", "16", "--input-demo", "--width", "480",
+                                                "--height", "240", "--clipboard=memory"], page,
+                                  out / "window_input.log")
     _expect(window_text, [
         "input-demo: WM_CHAR 'a'",
         "input-demo: WM_CHAR 'b'",
