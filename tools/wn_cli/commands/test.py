@@ -8,10 +8,10 @@ from wn_cli.core import log_info, log_step
 
 def cmd_all(args: argparse.Namespace) -> int:
     suites.set_wgpu_enabled(not args.no_wgpu)
-    log_step("suite 1/11: frontend-rust tests")
+    log_step("suite 1/12: frontend-rust tests")
     frontend.cmd_test(argparse.Namespace())
 
-    log_step("suite 2/11: runtime ABI and verification")
+    log_step("suite 2/12: runtime ABI and verification")
     runtime.cmd_verify(
         argparse.Namespace(
             config=args.config,
@@ -21,32 +21,35 @@ def cmd_all(args: argparse.Namespace) -> int:
         )
     )
 
-    log_step("suite 3/11: css core v1")
+    log_step("suite 3/12: css core v1")
     suites.run_suite("css")
 
-    log_step("suite 4/11: e1 fidelity")
+    log_step("suite 4/12: e1 fidelity")
     suites.run_suite("fidelity")
 
-    log_step("suite 5/11: dynamic UI")
+    log_step("suite 5/12: dynamic UI")
     suites.run_suite("dynamic")
 
-    log_step("suite 6/11: text input")
+    log_step("suite 6/12: text input")
     suites.run_suite("input")
 
-    log_step("suite 7/11: offscreen vtable")
+    log_step("suite 7/12: offscreen vtable")
     suites.run_suite("offscreen")
 
-    log_step("suite 8/11: runtime text")
+    log_step("suite 8/12: runtime text")
     suites.run_suite("text")
 
-    log_step("suite 9/11: blob v7")
+    log_step("suite 9/12: blob v7")
     suites.run_suite("blob")
 
-    log_step("suite 10/11: media v1 phase A")
+    log_step("suite 10/12: media v1 phase A")
     suites.run_suite("media")
 
-    log_step("suite 11/11: wnui-dump")
+    log_step("suite 11/12: wnui-dump")
     suites.run_suite("dump")
+
+    log_step("suite 12/12: layout conformance")
+    suites.run_suite("layout_conformance")
 
     log_info("all test suites passed")
     return 0

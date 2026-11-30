@@ -26,3 +26,5 @@ CMakeLists.txt text eol=lf
 *.ttf binary
 *.otf binary
 *.woff2 binary
+# Vendored Taffy XML is scored byte-identically; its Ahem text nodes end in spaces.
+src/runtime/tests/layout_conformance/fixtures/** -whitespace
