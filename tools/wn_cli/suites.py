@@ -2399,7 +2399,7 @@ def run_layout_conformance() -> int:
     # the same commit as the layout fix; a drop fails the gate.
     _expect(
         text,
-        ["layout conformance: 164/180 passed, 1102 skipped, 16 failed"],
+        ["layout conformance: 174/180 passed, 1102 skipped, 6 failed"],
         "layout conformance score",
     )
     log_info(f"layout conformance: report written to {out / 'report.md'}")
