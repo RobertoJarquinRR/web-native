@@ -1,7 +1,7 @@
 from __future__ import annotations
 import argparse
 
-from wn_cli import suites, testout
+from wn_cli import objcache, suites, testout
 from wn_cli.commands import frontend, runtime
 from wn_cli.core import log_info, log_step
 
@@ -11,6 +11,7 @@ def cmd_all(args: argparse.Namespace) -> int:
     try:
         return _run_all_suites(args)
     finally:
+        log_info(objcache.summary())
         log_info(f"test artifacts: {testout.root()}")
 
 
@@ -69,6 +70,7 @@ def cmd_suite(args: argparse.Namespace) -> int:
     try:
         return suites.run_suite(args.name)
     finally:
+        log_info(objcache.summary())
         log_info(f"test artifacts: {testout.root()}")
 
 

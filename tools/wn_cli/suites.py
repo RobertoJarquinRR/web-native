@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Sequence
 
-from . import testout
+from . import objcache, testout
 from .core import CliError, check_binary, get_build_env, get_paths, get_python_exe, log_info, log_step, log_warn, run_cmd
 from .sources import load_manifest, manifest_group, manifest_set
 
@@ -205,27 +205,16 @@ def _compile(
     if not cl:
         raise CliError("cl.exe not found; run wn-cli setup to provision the MSVC toolchain")
 
-    objects_dir = exe.parent / "obj"
-    objects_dir.mkdir(parents=True, exist_ok=True)
-    include_flags = [f"/I{path}" for path in includes]
     cflags = list(CFLAGS)
     cflags.append(f"/DWN_WGPU={1 if wgpu_available() else 0}")
     cflags.extend(f"/D{define}" for define in defines)
-    objects: list[str] = []
-    stems = [Path(source).stem for source in sources]
-    for source in sources:
-        source = Path(source)
-        stem = source.stem
-        if stems.count(stem) > 1:
-            stem = f"{source.parent.name}_{stem}"
-        object_file = objects_dir / f"{stem}.obj"
-        run_cmd(
-            [cl, *cflags, *_language_flags(source), *include_flags, "/c",
-             f"/Fo{object_file}", str(source)],
-            cwd=exe.parent,
-            use_build_env=True,
-        )
-        objects.append(str(object_file))
+    # Objects are shared by every suite: a content-addressed cache (objcache.py)
+    # compiles each TU once per effective input set instead of once per suite.
+    objects = [
+        str(objcache.object_file(
+            cl, Path(source), [*cflags, *_language_flags(Path(source))], includes))
+        for source in sources
+    ]
 
     command = [cl, *cflags, *objects, f"/Fe{exe}"]
     if libs:
