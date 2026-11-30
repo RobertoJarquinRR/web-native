@@ -11,6 +11,7 @@
       "src/runtime/core/layout.c",
       "src/runtime/core/model/arena.c",
       "src/runtime/core/model/dirty.c",
+      "src/runtime/core/model/geom.c",
       "src/runtime/core/model/handles.c",
       "src/runtime/core/model/state.c",
       "src/runtime/core/model/text.c",
