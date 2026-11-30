@@ -11,6 +11,102 @@
 #include "core/kind_ops.h"
 #include "core/layout_internal.h"
 #include "wn_internal.h"
+/* Blob v9: resolve one min/max box against its basis. Relative units use the
+ * same bases as the cascade: em = the node font-size, rem = the root
+ * font-size, vh/vw = the viewport. A percentage with an indefinite (-1)
+ * basis is inert. */
+static float box_constraint(const wn_core *c, int node, const UiBoxLength *box,
+                            float basis)
+{
+    if (!box->declared) {
+        return -1.0f;
+    }
+    if (box->rel_unit != WN_BLOB_BOX_UNIT_NONE) {
+        switch (box->rel_unit) {
+        case WN_BLOB_BOX_UNIT_EM:
+            return box->rel_value * wn_core_node_font_size(c, node);
+        case WN_BLOB_BOX_UNIT_REM:
+            return box->rel_value * wn_core_node_font_size(c, 0);
+        case WN_BLOB_BOX_UNIT_VH:
+            return c->height > 0 ? box->rel_value * (float)c->height * 0.01f
+                                 : box->value;
+        case WN_BLOB_BOX_UNIT_VW:
+            return c->width > 0 ? box->rel_value * (float)c->width * 0.01f
+                                : box->value;
+        default:
+            return box->value;
+        }
+    }
+    if (box->pct != 0.0f) {
+        if (basis < 0.0f) {
+            return -1.0f;
+        }
+        return basis * box->pct * 0.01f;
+    }
+    return box->value;
+}
+
+float wn_layout_min_width(const wn_core *c, int node, float basis)
+{
+    return box_constraint(c, node, &c->nodes[node].min_width, basis);
+}
+
+float wn_layout_max_width(const wn_core *c, int node, float basis)
+{
+    return box_constraint(c, node, &c->nodes[node].max_width, basis);
+}
+
+float wn_layout_min_height(const wn_core *c, int node, float basis)
+{
+    return box_constraint(c, node, &c->nodes[node].min_height, basis);
+}
+
+float wn_layout_max_height(const wn_core *c, int node, float basis)
+{
+    return box_constraint(c, node, &c->nodes[node].max_height, basis);
+}
+
+/* Min wins over max when both are declared and min > max. Applying max first
+ * and min second gives CSS' resolution without a special case. */
+float wn_layout_clamp_width(const wn_core *c, int node, float width, float basis)
+{
+    const UiNode *n = &c->nodes[node];
+    float max = wn_layout_max_width(c, node, basis);
+    float min = wn_layout_min_width(c, node, basis);
+    if (max >= 0.0f) {
+        float limit = max + WN_DECL_W(n);
+        if (width > limit) {
+            width = limit;
+        }
+    }
+    if (min >= 0.0f) {
+        float limit = min + WN_DECL_W(n);
+        if (width < limit) {
+            width = limit;
+        }
+    }
+    return fmaxf(width, 0.0f);
+}
+
+float wn_layout_clamp_height(const wn_core *c, int node, float height, float basis)
+{
+    const UiNode *n = &c->nodes[node];
+    float max = wn_layout_max_height(c, node, basis);
+    float min = wn_layout_min_height(c, node, basis);
+    if (max >= 0.0f) {
+        float limit = max + WN_DECL_H(n);
+        if (height > limit) {
+            height = limit;
+        }
+    }
+    if (min >= 0.0f) {
+        float limit = min + WN_DECL_H(n);
+        if (height < limit) {
+            height = limit;
+        }
+    }
+    return fmaxf(height, 0.0f);
+}
 
 float layout_node(wn_core *c, int node, float origin_x, float origin_y,
                  float available_w, float parent_content_h,
@@ -48,6 +144,12 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
     } else {
         /* No kind-specific rule: fill the parent minus the margins. */
         w = fmaxf(available_w - n->margin[1] - n->margin[3], 0.0f);
+    }
+    /* Blob v9: the used border-box width is clamped after every sizing path
+     * (declared, percentage, stretch, flex/grid forced), before children see
+     * the content width. Flex measurement suspends this to read the base. */
+    if (!c->layout_no_bounds) {
+        w = wn_layout_clamp_width(c, node, w, available_w);
     }
 
     const float pad_l = n->padding[3], pad_r = n->padding[1];
@@ -90,6 +192,9 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         } else {
             h = ops->auto_height(c, node, w, content_h);
         }
+        if (!c->layout_no_bounds) {
+            h = wn_layout_clamp_height(c, node, h, parent_content_h);
+        }
         c->rects[node].x = origin_x + n->margin[3];
         c->rects[node].y = origin_y + n->margin[0];
         if (is_root) {
@@ -100,6 +205,45 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         c->rects[node].h = h;
         apply_relative_offset(c, node, available_w, parent_content_h);
         return h + n->margin[2];
+    }
+
+    /* Blob v9: containers. A declared/forced/percentage inner height is
+     * clamped by min/max. An auto height takes the min-height floor (all
+     * directions) and, for a column flex main axis, the max-height bound so
+     * flexible children can shrink. A row max-height only clamps the final
+     * box: it does not turn an auto cross size into the maximum. */
+    if (!c->layout_no_bounds) {
+        float min_h = wn_layout_min_height(c, node, parent_content_h);
+        float max_h = wn_layout_max_height(c, node, parent_content_h);
+        float min_c = -1.0f;
+        float max_c = -1.0f;
+        if (min_h >= 0.0f) {
+            min_c = min_h + WN_DECL_H(n) - (pad_t + pad_b);
+        }
+        if (max_h >= 0.0f) {
+            max_c = max_h + WN_DECL_H(n) - (pad_t + pad_b);
+        }
+        if (min_c >= 0.0f && max_c >= 0.0f && min_c > max_c) {
+            max_c = min_c;
+        }
+        if (content_h >= 0.0f) {
+            if (min_c >= 0.0f && content_h < min_c) {
+                content_h = min_c;
+            }
+            if (max_c >= 0.0f && content_h > max_c) {
+                content_h = max_c;
+            }
+        } else {
+            if (min_c >= 0.0f) {
+                content_h = min_c;
+            }
+            if (n->direction != 0 && max_c >= 0.0f && max_c > content_h) {
+                content_h = max_c;
+            }
+        }
+        if (content_h >= 0.0f) {
+            definite_h = 1;
+        }
     }
 
     float x = origin_x + n->margin[3];
@@ -125,6 +269,9 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         h = parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
     } else {
         h = content_used + pad_t + pad_b;
+    }
+    if (!c->layout_no_bounds) {
+        h = wn_layout_clamp_height(c, node, h, parent_content_h);
     }
     c->rects[node].x = x;
     c->rects[node].y = y;

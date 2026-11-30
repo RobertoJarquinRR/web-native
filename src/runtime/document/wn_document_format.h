@@ -110,6 +110,16 @@ typedef struct {
     unsigned int border_color; /* uniform recolor of the visible border */
 } UiStateStyle;
 
+/* Blob v9: one min/max box constraint, mirroring WnBlobBoxLength. */
+typedef struct {
+    float value;                /* resolved px fallback */
+    float pct;                  /* percentage number, 0 none */
+    float rel_value;            /* numeric value in rel_unit */
+    unsigned char rel_unit;     /* 0 none, 1 em, 2 rem, 3 vh, 4 vw */
+    unsigned char declared;     /* 1 when the property was declared */
+    unsigned short reserved;    /* 0 */
+} UiBoxLength;
+
 typedef struct {
     int parent;                 /* -1 root */
     int kind;
@@ -192,6 +202,14 @@ typedef struct {
      * class id `c`; only the first `wn_document_class_count(doc)` bits can be
      * set. Nothing applies it to rendering yet (step 2). */
     uint32_t class_mask[WN_MAX_DOC_CLASS_WORDS];
+    /* Blob v9: CSS min/max box constraints. Percentages resolve against the
+     * containing block content box; em/rem/vh/vw against the node/root font
+     * size and the viewport; value is the compile-time px fallback. An
+     * undeclared box means "no bound" (CSS auto/none). */
+    UiBoxLength min_width;
+    UiBoxLength max_width;
+    UiBoxLength min_height;
+    UiBoxLength max_height;
 } UiNode;
 
 typedef struct {

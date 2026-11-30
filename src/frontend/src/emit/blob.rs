@@ -14,12 +14,13 @@ use std::fs;
 use std::path::Path;
 
 use crate::emit::class_table::{ClassTable, CLASS_MASK_WORDS, MAX_CLASSES};
+use crate::emit::blob_box::push_box_length;
 use crate::emit::ui_tree::{NodeOut, KIND_TEXT, KIND_VIDEO};
 use crate::style::color::argb;
 use crate::style::grid::{GridAutoRows, GridTemplateColumns};
 
 const BLOB_MAGIC: u32 = 0x4955_4E57; // "WNUI"
-const BLOB_VERSION: u32 = 8;
+const BLOB_VERSION: u32 = 9;
 
 /// Blob v5: `z-index: auto` sentinel (INT32_MIN). Every other int32 is an
 /// explicit stacking level.
@@ -29,13 +30,14 @@ const BLOB_SECTION_SIZE: usize = 16;
 
 const SECTION_NODES: u32 = 1;
 
-/// Size of one `WnBlobNode` record in the v8 NODES section (252 bytes in v7
-/// plus the 56-byte class mask). Tests must import this instead of copying the
-/// number, or a format change silently mis-reads every record.
-pub const NODE_RECORD_SIZE: usize = 308;
+/// Size of one `WnBlobNode` record in the v9 NODES section (252 bytes in v7
+/// plus the 56-byte v8 class mask plus four 16-byte v9 min/max boxes). Tests
+/// must import this instead of copying the number, or a format change silently
+/// mis-reads every record.
+pub const NODE_RECORD_SIZE: usize = 372;
 
-/// Offset of the ARGB `background` field inside a node record. The v8 mask is
-/// appended at the end, so this offset is unchanged from v7.
+/// Offset of the ARGB `background` field inside a node record. The v8 mask and
+/// the v9 boxes are appended at the end, so this offset is unchanged from v7.
 pub const NODE_BACKGROUND_OFFSET: usize = 72;
 const SECTION_NAMES: u32 = 2;
 const SECTION_STRINGS: u32 = 3;
@@ -463,6 +465,14 @@ fn push_node_record(
     for word in class_mask {
         push_u32(out, *word);
     }
+    // Blob v9: min/max box constraints, in record order min-width, max-width,
+    // min-height, max-height. Relative units keep their declared value/kind;
+    // the px lane is the compile-time resolution used as a fallback.
+    let css3 = &style.css3;
+    push_box_length(out, css3.min_width, css3.min_width_pct, css3.min_width_rel);
+    push_box_length(out, css3.max_width, css3.max_width_pct, css3.max_width_rel);
+    push_box_length(out, css3.min_height, css3.min_height_pct, css3.min_height_rel);
+    push_box_length(out, css3.max_height, css3.max_height_pct, css3.max_height_rel);
 }
 
 /// Writes the v5 `.wnui` document. `asset_dir` is the directory the document's
@@ -741,7 +751,7 @@ mod tests {
             }
         }
         let nodes_offset = nodes_offset.expect("node section");
-        let node_record = 308usize;
+        let node_record = super::NODE_RECORD_SIZE;
         let mask_offset = 252usize;
         let mask = |node: usize| {
             let base = nodes_offset + node * node_record + mask_offset;

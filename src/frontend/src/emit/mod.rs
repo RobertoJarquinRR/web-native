@@ -1,6 +1,7 @@
 //! Emission of the pre-layout tree and the `.wnui` blob.
 
 pub(crate) mod blob;
+pub(crate) mod blob_box;
 pub(crate) mod class_table;
 pub(crate) mod class_values;
 pub(crate) mod emit;

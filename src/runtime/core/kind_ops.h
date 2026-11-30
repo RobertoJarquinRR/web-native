@@ -72,7 +72,16 @@ static inline float wn_intrinsic_width(wn_core *c, int node, float available)
     if (ops == NULL) {
         ops = wn_kind_ops(R2_NODE_BLOCK);
     }
-    return ops->intrinsic_width(c, node, available);
+    {
+        float width = ops->intrinsic_width(c, node, available);
+        /* Blob v9: intrinsic contributions include the node's own min/max.
+         * Flex base measurement suspends it (layout_no_bounds) so the base is
+         * the content size and the flex algorithm clamps the hypothetical. */
+        if (!c->layout_no_bounds) {
+            width = wn_layout_clamp_width(c, node, width, available);
+        }
+        return width;
+    }
 }
 
 /* Children algorithms exposed for the table. All return the y cursor after the

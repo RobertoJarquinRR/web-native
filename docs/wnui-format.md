@@ -1,6 +1,6 @@
 # Formato `.wnui` y `wnui-dump`
 
-> **No es un contrato.** El documento `.wnui` v8 es el contrato *runtime* entre
+> **No es un contrato.** El documento `.wnui` v9 es el contrato *runtime* entre
 > el frontend y el loader. `wnui-dump` es una **proyección de debug** de ese
 > blob: su texto y su JSON pueden cambiar cuando cambia la versión del blob.
 > La invariante estable es el hash SHA-256 del blob canónico y la comparación
@@ -30,7 +30,7 @@ Las secciones empiezan alineadas a 8 bytes:
 
 | id | Sección | Contenido |
 |---|---|---|
-| 1 | nodos | `node_count` registros fijos de 308 bytes (`WnBlobNode`) |
+| 1 | nodos | `node_count` registros fijos de 372 bytes (`WnBlobNode`) |
 | 2 | nombres | `node_count` offsets `u32` al pool de strings |
 | 3 | strings | pool NUL-terminado; offset 0 = NULL |
 | 4 | inputs | registros `WnBlobInput` (20 bytes); ausente si no hay inputs |
@@ -40,6 +40,9 @@ Las secciones empiezan alineadas a 8 bytes:
 | 8 | classes | tabla `name_offset -> class_id` ordenada por nombre (v8) |
 | 9 | rules | cabecera de 16 B + reglas de 12 B + declaraciones interpretadas de 12 B (v8) |
 | 10 | tokens | `name_offset -> value_offset` de custom properties de `:root` (v8) |
+
+v9 no añade secciones: sólo cuatro cajas `min/max` al final del registro de nodo
+(ver [`blob-v9.md`](blob-v9.md)).
 
 El registro de nodo guarda `parent`, `kind`, dirección/justify/align/wrap,
 geometría declarada, márgenes/padding, colores ARGB resueltos, offsets de
@@ -61,8 +64,10 @@ añade `kind = 6` (`video`) y la sección opcional 7 con 16 bytes por nodo víde
 Un nodo vídeo debe dejar `image_src`, `image_alt`, `image_width` e
 `image_height` a 0; el loader lo valida. **v8 lo amplía a 308 bytes**: añade
 `uint32_t class_mask[14]` al final (bit `c-1` = clase `c`), y añade las
-secciones 8-10. El formato completo y la regla de versión (un lector v8 no lee
-v7) están en [`blob-v8.md`](blob-v8.md).
+secciones 8-10 ([`blob-v8.md`](blob-v8.md)). **v9 lo amplía a 372 bytes**: añade
+cuatro cajas `WnBlobBoxLength` de 16 bytes (`min/max-width/height`) después de
+la máscara. Un lector v9 no lee v8 ni v7; el formato exacto está en
+[`blob-v9.md`](blob-v9.md).
 
 ### Sección `media` (v7)
 
@@ -392,7 +397,7 @@ stderr y sale con código distinto de cero.
 Primera línea:
 
 ```
-format=wnui/8 viewport=960x640 nodes=28 inputs=0
+format=wnui/9 viewport=960x640 nodes=28 inputs=0
 ```
 
 Una línea por nodo, con nombres simbólicos estables para `kind` (`block`,
@@ -434,7 +439,7 @@ Mismas claves y valores, orden fijo:
 
 ```json
 {
-  "format": "wnui/8",
+  "format": "wnui/9",
   "viewport": { "width": 960, "height": 640 },
   "node_count": 28,
   "input_count": 0,

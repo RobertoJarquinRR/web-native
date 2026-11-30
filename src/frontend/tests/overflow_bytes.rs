@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use frontend_rust::build_tree;
 
-// Blob v8 `WnBlobNode`: 308 bytes (v5 record + v8 class mask); `overflow` is
+// Blob v9 `WnBlobNode`: 372 bytes (v5 record + v8 class mask + v9 boxes); `overflow` is
 // the i32 right after the four grid/gap fields, at byte 128 of the record.
 const NODE_RECORD_SIZE: usize = frontend_rust::NODE_RECORD_SIZE;
 const OVERFLOW_OFFSET: usize = 128;
@@ -73,7 +73,7 @@ fn overflow_hidden_reaches_a_page_without_v2_or_v3_fields() {
     tree.write_blob(&blob).unwrap();
     let bytes = fs::read(&blob).unwrap();
     assert_eq!(&bytes[0..4], b"WNUI");
-    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 8);
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 9);
 
     // Node 0 is the body root; the field is not inherited by the box.
     assert_eq!(overflow_of_node(&bytes, 0), OVERFLOW_HIDDEN);

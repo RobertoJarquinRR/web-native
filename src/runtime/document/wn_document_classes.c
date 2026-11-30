@@ -1,7 +1,7 @@
 /*
  * wn_document_classes.c - blob v8 class model.
  *
- * The v8 reader accepts only version 8 (a v7 file gets a typed error) and
+ * The v9 reader accepts only version 9 (v8/v7 files get typed errors) and
  * validates CLASSES, RULES and TOKENS before a document exists, so a
  * malformed section can never be partially applied. The per-node mask is
  * stored on UiNode by the loader as part of the compiled base; the runtime
@@ -29,6 +29,7 @@ _Static_assert(sizeof(WnBlobRule) == 12, "WnBlobRule must stay 12 bytes");
 _Static_assert(sizeof(WnBlobRuleDecl) == 12, "WnBlobRuleDecl must stay 12 bytes");
 _Static_assert(sizeof(WnBlobRulesHeader) == 16, "WnBlobRulesHeader must stay 16 bytes");
 _Static_assert(sizeof(WnBlobToken) == 8, "WnBlobToken must stay 8 bytes");
+_Static_assert(sizeof(WnBlobBoxLength) == 16, "WnBlobBoxLength must stay 16 bytes");
 _Static_assert(WN_BLOB_CLASS_MASK_WORDS * 32u == WN_BLOB_MAX_CLASSES,
                "class mask words must cover exactly the class cap");
 _Static_assert(WN_MAX_DOC_CLASSES == WN_BLOB_MAX_CLASSES,
@@ -65,6 +66,88 @@ static int blob_fail(WnBlobError code, const char *origin, const char *format, .
     return 0;
 }
 
+/* Blob v9: one min/max box. Exactly one value lane (relative, percentage or
+ * px) may be set, every number must be finite and non-negative, and an
+ * undeclared box must be all zero. A corrupt box rejects the document before
+ * layout can divide by a NaN or clamp to a negative size. */
+int wn_blob_box_valid(const WnBlobBoxLength *box, const char *what,
+                          uint32_t node, const char *origin)
+{
+    int declared = (box->flags & WN_BLOB_BOX_DECLARED) != 0u;
+    if ((box->flags & (uint8_t)(0xFFu ^ WN_BLOB_BOX_DECLARED)) != 0u ||
+        box->reserved != 0u) {
+        wn_set_error("wn_document_load_blob: %s: node %u %s has invalid flags "
+                     "0x%x/reserved %u", origin, node, what,
+                     (unsigned)box->flags, (unsigned)box->reserved);
+        return 0;
+    }
+    if (!declared) {
+        if (box->value != 0.0f || box->pct != 0.0f || box->rel_value != 0.0f ||
+            box->rel_unit != WN_BLOB_BOX_UNIT_NONE) {
+            wn_set_error("wn_document_load_blob: %s: node %u %s is not "
+                         "declared but carries a value", origin, node, what);
+            return 0;
+        }
+        return 1;
+    }
+    if (box->rel_unit > WN_BLOB_BOX_UNIT_VW) {
+        wn_set_error("wn_document_load_blob: %s: node %u %s has unit %u",
+                     origin, node, what, (unsigned)box->rel_unit);
+        return 0;
+    }
+    if (box->rel_unit != WN_BLOB_BOX_UNIT_NONE && box->pct != 0.0f) {
+        wn_set_error("wn_document_load_blob: %s: node %u %s mixes percentage "
+                     "and relative lanes", origin, node, what);
+        return 0;
+    }
+    if (!isfinite(box->value) || box->value < 0.0f) {
+        wn_set_error("wn_document_load_blob: %s: node %u %s has invalid px %.4f",
+                     origin, node, what, (double)box->value);
+        return 0;
+    }
+    if (box->pct != 0.0f && (!isfinite(box->pct) || box->pct < 0.0f)) {
+        wn_set_error("wn_document_load_blob: %s: node %u %s has invalid "
+                     "percentage %.4f", origin, node, what, (double)box->pct);
+        return 0;
+    }
+    if (box->rel_unit != WN_BLOB_BOX_UNIT_NONE &&
+        (!isfinite(box->rel_value) || box->rel_value < 0.0f)) {
+        wn_set_error("wn_document_load_blob: %s: node %u %s has invalid "
+                     "relative value %.4f", origin, node, what,
+                     (double)box->rel_value);
+        return 0;
+    }
+    return 1;
+}
+
+/* Blob v9: validate then materialise the four min/max boxes of one node. The
+ * loader calls this before any box value can reach layout. */
+static void copy_box(UiBoxLength *dst, const WnBlobBoxLength *src)
+{
+    dst->value = src->value;
+    dst->pct = src->pct;
+    dst->rel_value = src->rel_value;
+    dst->rel_unit = src->rel_unit;
+    dst->declared = src->flags & WN_BLOB_BOX_DECLARED;
+    dst->reserved = 0u;
+}
+
+int wn_blob_node_boxes(const WnBlobNode *src, UiNode *dst, uint32_t node,
+                       const char *origin)
+{
+    if (!wn_blob_box_valid(&src->min_width, "min-width", node, origin) ||
+        !wn_blob_box_valid(&src->max_width, "max-width", node, origin) ||
+        !wn_blob_box_valid(&src->min_height, "min-height", node, origin) ||
+        !wn_blob_box_valid(&src->max_height, "max-height", node, origin)) {
+        return 0;
+    }
+    copy_box(&dst->min_width, &src->min_width);
+    copy_box(&dst->max_width, &src->max_width);
+    copy_box(&dst->min_height, &src->min_height);
+    copy_box(&dst->max_height, &src->max_height);
+    return 1;
+}
+
 int wn_blob_check_header(const WnBlobHeader *header, const char *origin)
 {
     g_blob_error = WN_BLOB_ERROR_NONE;
@@ -75,9 +158,14 @@ int wn_blob_check_header(const WnBlobHeader *header, const char *origin)
     if (header->version == WN_BLOB_VERSION) {
         return 1;
     }
+    if (header->version == WN_BLOB_VERSION_V8) {
+        return blob_fail(WN_BLOB_ERROR_VERSION_V8, origin,
+                         "blob version 8 is not supported by the version 9 reader; "
+                         "recompile the document");
+    }
     if (header->version == WN_BLOB_VERSION_V7) {
         return blob_fail(WN_BLOB_ERROR_VERSION_V7, origin,
-                         "blob version 7 is not supported by the version 8 reader; "
+                         "blob version 7 is not supported by the version 9 reader; "
                          "recompile the document");
     }
     return blob_fail(WN_BLOB_ERROR_VERSION, origin,

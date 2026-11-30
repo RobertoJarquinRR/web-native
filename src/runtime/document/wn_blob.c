@@ -23,7 +23,6 @@ _Static_assert(sizeof(WnBlobStateRecord) == 8, "WnBlobStateRecord must stay 8 by
 _Static_assert(sizeof(WnBlobStateStyle) == 16, "WnBlobStateStyle must stay 16 bytes");
 _Static_assert(sizeof(WnBlobTextExtras) == 8, "WnBlobTextExtras must stay 8 bytes");
 _Static_assert(sizeof(WnBlobMediaRecord) == 16, "WnBlobMediaRecord must stay 16 bytes");
-
 static int blob_map_open(WnBlobMap *map, const char *path)
 {
     memset(map, 0, sizeof(*map));
@@ -752,6 +751,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
                 }
             }
         }
+        if (!wn_blob_node_boxes(src, dst, i, origin)) goto fail;
         if (src->kind == WN_BLOB_NODE_VIDEO) {
             ++video_count;
             if (media_records == NULL ||

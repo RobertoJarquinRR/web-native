@@ -1,5 +1,10 @@
 # Blob v8: modelo de clases
 
+> **v9 sustituye la cabecera de versión.** El formato de clases de este
+> documento sigue vigente, pero un lector v9 rechaza un blob v8 con
+> `WN_BLOB_ERROR_VERSION_V8`. v9 añade las cajas `min/max` al registro de nodo
+> (308 -> 372 bytes): ver [`blob-v9.md`](blob-v9.md).
+>
 > **Estado: paso 2 (cascada aplicada).** El compilador emite las tres secciones,
 > el runtime las valida y las guarda, y ahora **aplica las reglas cuando el host
 > alterna una clase**. La capa de runtime arranca vacía: un documento que no
@@ -138,7 +143,8 @@ Se queda fuera de `RULES` (documentado, no silencioso):
 - selectores que no son exactamente una clase (`.a .b`, `#id`, `div.a`,
   `.a.b`, estados): la cascada ya los resolvió por nodo;
 - reglas de estado (`:hover` etc.): siguen viajando en la sección 5;
-- `min/max-width/height` (el blob de nodo no las tiene);
+- `min/max-width/height` en `RULES` (v8 no las tenía en el nodo; v9 las
+  lleva como campos fijos del registro, no como declaraciones de clase);
 - sombras con unidades relativas o múltiples sombras no-inset (sólo la
   primera);
 - radios por esquina distintos;

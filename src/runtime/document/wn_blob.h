@@ -9,9 +9,12 @@ extern "C" {
 #endif
 
 #define WN_BLOB_MAGIC 0x49554E57u /* "WNUI" */
-/* Blob v8: adds the class model (CLASSES, RULES, TOKENS) and the per-node
- * class mask. One reader: a v7 document fails with WN_BLOB_ERROR_VERSION_V7. */
-#define WN_BLOB_VERSION 8u
+/* Blob v9: adds the per-node min/max box constraints. The v8 class model
+ * (CLASSES, RULES, TOKENS) and the per-node class mask are unchanged. One
+ * reader: a v8 document fails with WN_BLOB_ERROR_VERSION_V8 and a v7 document
+ * with WN_BLOB_ERROR_VERSION_V7. */
+#define WN_BLOB_VERSION 9u
+#define WN_BLOB_VERSION_V8 8u
 #define WN_BLOB_VERSION_V7 7u
 #define WN_BLOB_HEADER_SIZE 32u
 
@@ -83,6 +86,35 @@ typedef struct {
     uint32_t viewport_height;
     uint32_t reserved;
 } WnBlobHeader;
+
+/* Blob v9 box constraint (min-width/min-height/max-width/max-height).
+ *
+ * 16 bytes, 4-byte aligned, no pointers:
+ *   value      resolved px at compile time (the fallback lane)
+ *   pct        percentage number (0..100); 0 means no percentage
+ *   rel_value  numeric value in the relative unit (em/rem/vh/vw)
+ *   rel_unit   0 none, 1 em, 2 rem, 3 vh, 4 vw
+ *   flags      bit 0 = the property was declared; bits 1..7 reserved (0)
+ *   reserved   0
+ *
+ * At most one of pct/rel_unit is non-zero. The runtime prefers the relative
+ * lane, then the percentage lane, then value. An undeclared box is all zero.
+ * min and max keep their CSS no-bound meaning through flags == 0. */
+typedef struct {
+    float value;
+    float pct;
+    float rel_value;
+    uint8_t rel_unit;
+    uint8_t flags;
+    uint16_t reserved;
+} WnBlobBoxLength;
+
+#define WN_BLOB_BOX_DECLARED 0x01u
+#define WN_BLOB_BOX_UNIT_NONE 0u
+#define WN_BLOB_BOX_UNIT_EM   1u
+#define WN_BLOB_BOX_UNIT_REM  2u
+#define WN_BLOB_BOX_UNIT_VH   3u
+#define WN_BLOB_BOX_UNIT_VW   4u
 
 /* Fixed-width on-disk projection of UiNode: every string becomes a byte
  * offset into the strings section (0 means NULL). The field order and width
@@ -157,6 +189,13 @@ typedef struct {
      * first). Bits at or above the CLASSES count are rejected by the loader.
      * 14 words = WN_BLOB_MAX_CLASSES (448) with no implicit padding. */
     uint32_t class_mask[WN_BLOB_CLASS_MASK_WORDS];
+    /* Blob v9: min/max box constraints. Order: min-width, max-width,
+     * min-height, max-height; 4 * 16 = 64 bytes appended after the mask, so
+     * the v8 field offsets (and NODE_BACKGROUND_OFFSET) are unchanged. */
+    WnBlobBoxLength min_width;
+    WnBlobBoxLength max_width;
+    WnBlobBoxLength min_height;
+    WnBlobBoxLength max_height;
 } WnBlobNode;
 
 typedef struct {
@@ -254,12 +293,14 @@ typedef struct {
 typedef enum {
     WN_BLOB_ERROR_NONE = 0,
     WN_BLOB_ERROR_MAGIC,
-    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v8 reader */
+    WN_BLOB_ERROR_VERSION_V8,   /* a v8 document in the v9 reader */
+    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v9 reader */
     WN_BLOB_ERROR_VERSION,
     WN_BLOB_ERROR_CLASSES,
     WN_BLOB_ERROR_RULES,
     WN_BLOB_ERROR_TOKENS,
-    WN_BLOB_ERROR_NODE_MASK
+    WN_BLOB_ERROR_NODE_MASK,
+    WN_BLOB_ERROR_NODE_BOX      /* corrupt v9 min/max box */
 } WnBlobError;
 
 WnBlobError wn_blob_last_error(void);

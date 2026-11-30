@@ -57,6 +57,11 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
     int *line_count;
     float *line_cross;
     float *line_main;
+    float *base_main;
+    float *target_main;
+    float *min_main;
+    float *max_main;
+    char *frozen;
     char *block;
     int count = 0;
     int child;
@@ -71,7 +76,8 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
     if (count == 0) {
         return 0.0f;
     }
-    block = (char *)malloc((size_t)count * (3u * sizeof(int) + 4u * sizeof(float)));
+    block = (char *)malloc((size_t)count *
+                           (3u * sizeof(int) + 8u * sizeof(float) + 1u));
     if (block == NULL) {
         return 0.0f;
     }
@@ -82,6 +88,11 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
     item_h = item_w + count;
     line_cross = item_h + count;
     line_main = line_cross + count;
+    base_main = line_main + count;
+    target_main = base_main + count;
+    min_main = target_main + count;
+    max_main = min_main + count;
+    frozen = (char *)(max_main + count);
 
     count = 0;
     for (child = c->first_child[parent]; child >= 0; child = c->next_sibling[child]) {
@@ -98,7 +109,10 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
     const float gap = p->gap > 0.0f ? p->gap : 0.0f;
     int k;
 
-    /* 1. Measure every item at (0,0). */
+    /* 1. Measure every item at (0,0). Blob v9 keeps this pass free of
+     * min/max clamping: the flex base size is the content size, and the
+     * hypothetical main size is clamped in step 2b. */
+    c->layout_no_bounds = 1;
     for (k = 0; k < count; ++k) {
         int id = items[k];
         const UiNode *n = &c->nodes[id];
@@ -130,6 +144,7 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
         item_w[k] = c->rects[id].w;
         item_h[k] = c->rects[id].h;
     }
+    c->layout_no_bounds = 0;
 
     /* 2. Break into lines (wrap) or use one line with up-to-20% shrink. */
     int lines = 0;
@@ -233,7 +248,13 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                 base_sum += row ? item_w[j] : item_h[j];
             }
             float scale = (limit - gap * (float)(count - 1)) / base_sum;
-            if (scale < 1.0f && scale >= 0.80f) {
+            /* A lone overflowing item shrinks when flex-shrink allows it: the
+             * 20% heuristic only exists for multi-item lines (wave 1 keeps
+             * that rule). flex-shrink: 0 still overflows. */
+            if (scale < 1.0f &&
+                (scale >= 0.80f ||
+                 (count == 1 &&
+                  WN_FLEX_SHRINK(&c->nodes[items[0]]) > 0.0f))) {
                 for (j = 0; j < count; ++j) {
                     if (row) {
                         item_w[j] *= scale;
@@ -246,8 +267,48 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
         }
     }
 
-    /* 2b. Grow: distribute free main-axis space among flex-grow items and
-     * re-layout them so their children reflow. */
+    /* 2a-bis. Blob v9: clamp every item's cross size before the single-line
+     * cross-size override. This makes an auto-height row account for a child
+     * min-height in the line cross size (intrinsic contribution). */
+    {
+        int li;
+        for (li = 0; li < lines; ++li) {
+            int start = line_start[li];
+            int take = line_count[li];
+            int j;
+            for (j = start; j < start + take; ++j) {
+                int id = items[j];
+                float value;
+                if (row) {
+                    float clamped = wn_layout_clamp_height(c, id, item_h[j], content_h);
+                    if (fabsf(clamped - item_h[j]) > 0.0001f) {
+                        item_h[j] = clamped;
+                        layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
+                                    item_w[j], clamped);
+                        item_w[j] = c->rects[id].w;
+                    }
+                    value = item_h[j];
+                } else {
+                    float clamped = wn_layout_clamp_width(c, id, item_w[j], content_w);
+                    if (fabsf(clamped - item_w[j]) > 0.0001f) {
+                        item_w[j] = clamped;
+                        layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
+                                    clamped, -1.0f);
+                        item_h[j] = c->rects[id].h;
+                    }
+                    value = item_w[j];
+                }
+                if (value > line_cross[li]) {
+                    line_cross[li] = value;
+                }
+            }
+        }
+    }
+
+    /* 2b. Blob v9 main-axis sizing. Grow distributes free space from the
+     * content base, clamps each hypothetical size to min/max and freezes a
+     * violated item so the remaining free space goes to the others (CSS
+     * Flexbox 9.7). Items that do not grow are clamped directly. */
     {
         int li;
         for (li = 0; li < lines; ++li) {
@@ -257,49 +318,132 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
             float free;
             float grow_sum = 0.0f;
             int j;
-            if (limit < 0.0f || take <= 0) {
-                continue;
-            }
-            free = limit - line_main[li];
-            if (free <= 0.01f) {
-                continue;
-            }
-            for (j = start; j < start + take; ++j) {
-                grow_sum += WN_FLEX_GROW(&c->nodes[items[j]]);
-            }
-            if (grow_sum <= 0.0f) {
+            int guard = 0;
+            if (take <= 0) {
                 continue;
             }
             for (j = start; j < start + take; ++j) {
                 int id = items[j];
                 const UiNode *n = &c->nodes[id];
-                float g = WN_FLEX_GROW(n);
-                float extra;
-                if (g <= 0.0f) {
+                float decl = row ? WN_DECL_W(n) : WN_DECL_H(n);
+                float min_prop = row ? wn_layout_min_width(c, id, content_w)
+                                     : wn_layout_min_height(c, id, content_h);
+                float max_prop = row ? wn_layout_max_width(c, id, content_w)
+                                     : wn_layout_max_height(c, id, content_h);
+                base_main[j] = row ? item_w[j] : item_h[j];
+                target_main[j] = base_main[j];
+                frozen[j] = 0;
+                min_main[j] = min_prop >= 0.0f ? min_prop + decl : 0.0f;
+                max_main[j] = max_prop >= 0.0f ? max_prop + decl : 1.0e30f;
+                if (min_prop >= 0.0f && max_prop >= 0.0f && min_prop > max_prop) {
+                    max_main[j] = min_main[j];
+                }
+                grow_sum += WN_FLEX_GROW(n);
+            }
+            free = limit >= 0.0f ? limit - line_main[li] : 0.0f;
+            if (limit >= 0.0f && free > 0.01f && grow_sum > 0.0f) {
+                for (;;) {
+                    float active_grow = 0.0f;
+                    float frozen_sum = 0.0f;
+                    float base_unfrozen = 0.0f;
+                    int changed = 0;
+                    for (j = start; j < start + take; ++j) {
+                        if (frozen[j]) {
+                            frozen_sum += target_main[j];
+                        } else {
+                            active_grow += WN_FLEX_GROW(&c->nodes[items[j]]);
+                            base_unfrozen += base_main[j];
+                        }
+                    }
+                    if (active_grow <= 0.0f) {
+                        for (j = start; j < start + take; ++j) {
+                            if (!frozen[j]) {
+                                float value = base_main[j];
+                                if (value < min_main[j]) value = min_main[j];
+                                if (value > max_main[j]) value = max_main[j];
+                                target_main[j] = value;
+                                frozen[j] = 1;
+                            }
+                        }
+                        break;
+                    }
+                    {
+                        float remaining = limit - gap * (float)(take - 1) -
+                                          frozen_sum - base_unfrozen;
+                        for (j = start; j < start + take; ++j) {
+                            float value;
+                            float clamped;
+                            if (frozen[j]) {
+                                continue;
+                            }
+                            value = base_main[j] +
+                                    remaining * WN_FLEX_GROW(&c->nodes[items[j]]) /
+                                    active_grow;
+                            clamped = value;
+                            if (clamped < min_main[j]) clamped = min_main[j];
+                            if (clamped > max_main[j]) clamped = max_main[j];
+                            if (fabsf(clamped - value) > 0.0001f) {
+                                target_main[j] = clamped;
+                                frozen[j] = 1;
+                                changed = 1;
+                            }
+                        }
+                        if (!changed) {
+                            for (j = start; j < start + take; ++j) {
+                                if (!frozen[j]) {
+                                    target_main[j] = base_main[j] +
+                                        remaining * WN_FLEX_GROW(&c->nodes[items[j]]) /
+                                        active_grow;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (++guard > take + 2) {
+                        break;
+                    }
+                }
+            } else {
+                for (j = start; j < start + take; ++j) {
+                    float value = base_main[j];
+                    if (value < min_main[j]) value = min_main[j];
+                    if (value > max_main[j]) value = max_main[j];
+                    target_main[j] = value;
+                }
+            }
+            for (j = start; j < start + take; ++j) {
+                int id = items[j];
+                const UiNode *n = &c->nodes[id];
+                float previous = row ? item_w[j] : item_h[j];
+                if (fabsf(target_main[j] - previous) <= 0.0001f) {
                     continue;
                 }
-                extra = free * g / grow_sum;
                 if (row) {
-                    item_w[j] += extra;
-                    layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0, item_w[j], -1.0f);
+                    item_w[j] = target_main[j];
+                    layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
+                                item_w[j], -1.0f);
                     item_h[j] = c->rects[id].h;
                 } else {
-                    float outer = item_h[j] + extra;
                     float saved = c->nodes[id].height;
-                    c->nodes[id].height = outer - WN_DECL_H(n);
-                    layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0, -1.0f, -1.0f);
+                    c->nodes[id].height = target_main[j] - WN_DECL_H(n);
+                    layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
+                                -1.0f, -1.0f);
                     c->nodes[id].height = saved;
-                    item_h[j] = outer;
+                    item_h[j] = target_main[j];
                     item_w[j] = c->rects[id].w;
                 }
             }
-            line_main[li] = limit;
+            line_main[li] = 0.0f;
+            line_cross[li] = 0.0f;
             for (j = start; j < start + take; ++j) {
-                float value = row ? item_h[j] : item_w[j];
-                if (value > line_cross[li]) {
-                    line_cross[li] = value;
+                float main_value = row ? item_w[j] : item_h[j];
+                float cross_value = row ? item_h[j] : item_w[j];
+                line_main[li] += main_value;
+                if (cross_value > line_cross[li]) {
+                    line_cross[li] = cross_value;
                 }
             }
+            line_main[li] += gap * (float)(take - 1);
         }
     }
 
@@ -364,6 +508,7 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                 if (p->align == ALIGN_STRETCH && n->height < 0.0f && n->height_pct == 0.0f) {
                     h = cross_extent;
                 }
+                h = wn_layout_clamp_height(c, id, h, content_h);
                 float off = align_offset(p->align, cross_extent, h);
                 if (WN_MARGIN_AUTO(n, 0) && WN_MARGIN_AUTO(n, 2)) {
                     off = (cross_extent - h) * 0.5f;
@@ -387,6 +532,7 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                 if (p->align == ALIGN_STRETCH && n->width < 0.0f && n->width_pct == 0.0f) {
                     w = cross_extent;
                 }
+                w = wn_layout_clamp_width(c, id, w, content_w);
                 float off = align_offset(p->align, cross_extent, w);
                 if (WN_MARGIN_AUTO(n, 3) && WN_MARGIN_AUTO(n, 1)) {
                     off = (cross_extent - w) * 0.5f;
