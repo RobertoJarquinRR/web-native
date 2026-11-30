@@ -47,6 +47,17 @@ void layout_fixed_children(wn_core *c, int node, float viewport_w,
                            float viewport_h);
 void apply_sticky_positions(wn_core *c, int node);
 
+/* flex.c: static position of an absolutely positioned child of a flex
+ * container (CSS Flexbox 4.1: it is placed as if it were the sole flex item).
+ * `content_*` is the parent's content box and `outer_w/outer_h` the child's
+ * used border-box size. Writes the child's margin-box origin inside that
+ * content box. Only call when `parent` is a flex container. */
+void wn_layout_flex_static_position(wn_core *c, int parent, int node,
+                                    float content_x, float content_y,
+                                    float content_w, float content_h,
+                                    float outer_w, float outer_h,
+                                    float *out_x, float *out_y);
+
 /* clip.c */
 void compute_clips(wn_core *c, int node, wn_rect inherited_clip,
                    wn_rect cb_child_clip, wn_rect viewport_clip);

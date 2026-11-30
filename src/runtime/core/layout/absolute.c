@@ -120,6 +120,58 @@ static void absolute_scroll_offset(const wn_core *c, int node, int cb_node,
     }
 }
 
+/* Scroll translation already baked into `node`'s rect by the scrollers
+ * above it, up to and including the containing block. A static position read
+ * from that rect carries it, so it must be undone before
+ * absolute_scroll_offset applies the same translation again. */
+static void absolute_baked_scroll(const wn_core *c, int node, int cb_node,
+                                  float *dx, float *dy)
+{
+    int walk;
+    *dx = 0.0f;
+    *dy = 0.0f;
+    if (node == cb_node) {
+        return;
+    }
+    for (walk = c->parent[node]; walk >= 0; walk = c->parent[walk]) {
+        if (c->nodes[walk].overflow == R2_OVERFLOW_SCROLL) {
+            *dx -= c->scroll_x[walk];
+            *dy -= c->scroll_y[walk];
+        }
+        if (walk == cb_node) {
+            break;
+        }
+    }
+}
+
+/* CSS Flexbox 4.1: the static position of an absolutely positioned child of a
+ * flex container is the position it would have as the sole flex item, so the
+ * parent's justify-content and align-items decide it. Every other parent keeps
+ * the historical content-origin rule. The used border-box size is already in
+ * the node's rect when this runs. */
+static int absolute_static_position(wn_core *c, int node,
+                                    float *out_x, float *out_y)
+{
+    int parent = c->parent[node];
+    const UiNode *p;
+    const wn_rect *r;
+    float pad_l;
+    float pad_t;
+    if (parent < 0 || c->nodes[parent].kind != R2_NODE_FLEX) {
+        return 0;
+    }
+    p = &c->nodes[parent];
+    r = &c->rects[parent];
+    pad_l = p->padding[3];
+    pad_t = p->padding[0];
+    wn_layout_flex_static_position(
+        c, parent, node, r->x + pad_l, r->y + pad_t,
+        fmaxf(r->w - pad_l - p->padding[1], 0.0f),
+        fmaxf(r->h - pad_t - p->padding[2], 0.0f),
+        c->rects[node].w, c->rects[node].h, out_x, out_y);
+    return 1;
+}
+
 static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *cb,
                                  int apply_scroll)
 {
@@ -191,6 +243,31 @@ static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *
         float target_y = cb->padding.y + cb_h - bottom - n->margin[2] -
                          c->rects[node].h;
         translate_subtree(c, node, 0.0f, target_y - c->rects[node].y);
+    }
+    /* No inset on an axis: an out-of-flow child of a flex container takes its
+     * static position there; other parents keep the content origin. The size
+     * is final now, so both axes can be resolved together. */
+    if (WN_IS_ABSOLUTE(n) &&
+        ((!has_left && !has_right) || (!has_top && !has_bottom))) {
+        float sx = 0.0f;
+        float sy = 0.0f;
+        if (absolute_static_position(c, node, &sx, &sy)) {
+            int parent = c->parent[node];
+            float baked_dx = 0.0f;
+            float baked_dy = 0.0f;
+            float tx;
+            float ty;
+            absolute_baked_scroll(c, parent, cb->node, &baked_dx, &baked_dy);
+            tx = (!has_left && !has_right)
+                     ? sx + n->margin[3] - baked_dx - c->rects[node].x
+                     : 0.0f;
+            ty = (!has_top && !has_bottom)
+                     ? sy + n->margin[0] - baked_dy - c->rects[node].y
+                     : 0.0f;
+            if (tx != 0.0f || ty != 0.0f) {
+                translate_subtree(c, node, tx, ty);
+            }
+        }
     }
     if (scroll_dx != 0.0f || scroll_dy != 0.0f) {
         translate_subtree(c, node, scroll_dx, scroll_dy);

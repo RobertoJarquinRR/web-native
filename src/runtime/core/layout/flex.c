@@ -74,12 +74,15 @@ static void justify_offsets(int justify, float free, int count, float gap,
 }
 
 /* Cross-axis offset of an item's border box inside its line, margins and
- * margin:auto included (CSS 9.6). extent is the line's outer cross size. */
+ * margin:auto included (CSS 9.6). extent is the line's outer cross size.
+ * `auto_margins` is 0 for the static position of an out-of-flow box, where
+ * CSS 10.3.7 resolves auto margins to zero. */
 static float cross_offset(int align, const UiNode *n, int row, float extent,
-                          float size, float m_start, float m_end)
+                          float size, float m_start, float m_end,
+                          int auto_margins)
 {
-    int start_auto = WN_MARGIN_AUTO(n, cross_start_side(row));
-    int end_auto = WN_MARGIN_AUTO(n, cross_end_side(row));
+    int start_auto = auto_margins && WN_MARGIN_AUTO(n, cross_start_side(row));
+    int end_auto = auto_margins && WN_MARGIN_AUTO(n, cross_end_side(row));
     if (start_auto || end_auto) {
         float slack = extent - size - m_start - m_end;
         if (slack < 0.0f) {
@@ -100,6 +103,48 @@ static float cross_offset(int align, const UiNode *n, int row, float extent,
         }
     }
     return m_start;
+}
+
+/* CSS Flexbox 4.1: the static position of an absolutely positioned child of
+ * a flex container is the position its margin box would have as the sole flex
+ * item. Reuses the line placement rules above (justify offsets and
+ * cross-alignment) instead of a second copy of the flex algorithm. Auto
+ * margins contribute zero, as CSS 10.3.7 resolves them for an out-of-flow box
+ * without definite opposite insets. `content_*` is the flex container's
+ * content box and `outer_w/outer_h` the child's used border-box size; the
+ * result is the child's margin-box origin inside that content box. */
+void wn_layout_flex_static_position(wn_core *c, int parent, int node,
+                                    float content_x, float content_y,
+                                    float content_w, float content_h,
+                                    float outer_w, float outer_h,
+                                    float *out_x, float *out_y)
+{
+    const UiNode *p = &c->nodes[parent];
+    const UiNode *n = &c->nodes[node];
+    const int row = (p->direction == 0);
+    const float main_size = row ? outer_w : outer_h;
+    const float cross_size = row ? outer_h : outer_w;
+    const float main_limit = row ? content_w : content_h;
+    const float cross_extent = row ? content_h : content_w;
+    const float main_start = margin_len(n, main_start_side(row));
+    const float main_end = margin_len(n, main_end_side(row));
+    const float cross_start = margin_len(n, cross_start_side(row));
+    const float cross_end = margin_len(n, cross_end_side(row));
+    const float free = main_limit - main_size - main_start - main_end;
+    float start;
+    float spacing;
+    float cross;
+
+    justify_offsets(p->justify, free, 1, 0.0f, &start, &spacing);
+    cross = cross_offset(p->align, n, row, cross_extent, cross_size,
+                         cross_start, cross_end, 0);
+    if (row) {
+        *out_x = content_x + start;
+        *out_y = content_y + cross - cross_start;
+    } else {
+        *out_x = content_x + cross - cross_start;
+        *out_y = content_y + start;
+    }
 }
 
 /* Min-content width of a node's contents, ignoring the node's own width. Used
@@ -673,7 +718,7 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                                    (c->rects[id].x - n->margin[3]);
                         target_y = content_y + cross_origin +
                                    cross_offset(p->align, n, row,
-                                                line_cross[l], h, m_cs, m_ce) +
+                                                line_cross[l], h, m_cs, m_ce, 1) +
                                    (c->rects[id].y - n->margin[0]);
                         translate_subtree(c, id,
                                           target_x - c->rects[id].x,
@@ -703,7 +748,7 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                         w = c->rects[id].w;
                         target_x = content_x + cross_origin +
                                    cross_offset(p->align, n, row,
-                                                line_cross[l], w, m_cs, m_ce) +
+                                                line_cross[l], w, m_cs, m_ce, 1) +
                                    (c->rects[id].x - n->margin[3]);
                         target_y = content_y + cursor + m_start +
                                    (c->rects[id].y - n->margin[0]);
