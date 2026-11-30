@@ -8,23 +8,28 @@ solid-fill regression is still visible if one is ever added.
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
-POSTER = HERE / "page" / "posters" / "poster.png"
+PAGE = HERE / "page"
 COLOR = "#c0392b"
 MARK = "#f5f5f5"
 
 
 def main() -> int:
-    POSTER.parent.mkdir(parents=True, exist_ok=True)
+    # suites.py passes the staged page inside the run directory; the default
+    # stays the fixture page for a manual run.
+    page = Path(sys.argv[1]) if len(sys.argv) > 1 else PAGE
+    poster = page / "posters" / "poster.png"
+    poster.parent.mkdir(parents=True, exist_ok=True)
     image = Image.new("RGB", (300, 150), COLOR)
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, 9, 9), fill=MARK)
-    image.save(POSTER)
-    print(f"wrote {POSTER} (300x150)")
+    image.save(poster)
+    print(f"wrote {poster} (300x150)")
     return 0
 
 

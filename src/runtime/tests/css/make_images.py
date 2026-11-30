@@ -7,6 +7,7 @@ verifier can prove the rounded textured tessellation preserves object-fit UVs
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image
@@ -22,13 +23,16 @@ QUADRANTS = (
 
 
 def main() -> int:
-    PAGE.mkdir(parents=True, exist_ok=True)
+    # suites.py passes the staged page inside the run directory; the default
+    # stays the fixture page for a manual run.
+    page = Path(sys.argv[1]) if len(sys.argv) > 1 else PAGE
+    page.mkdir(parents=True, exist_ok=True)
     image = Image.new("RGB", (2, 2))
     image.putpixel((0, 0), QUADRANTS[0])
     image.putpixel((1, 0), QUADRANTS[1])
     image.putpixel((0, 1), QUADRANTS[2])
     image.putpixel((1, 1), QUADRANTS[3])
-    out = PAGE / "poster.png"
+    out = page / "poster.png"
     image.save(out)
     print(f"wrote {out} (2x2, q1={QUADRANTS[0]} q2={QUADRANTS[1]} "
           f"q3={QUADRANTS[2]} q4={QUADRANTS[3]})")

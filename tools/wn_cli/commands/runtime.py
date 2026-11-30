@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 
+from wn_cli import testout
 from wn_cli.core import (
     CliError,
     exe_name,
@@ -195,8 +196,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if args.pilot:
             log_step("verifying pilot media library benchmark")
             pilot_verify = paths.root / "benchmarks" / "pilot-media-library" / "verify.py"
-            verify_out = build_dir / "verify_pilot"
-            verify_out.mkdir(parents=True, exist_ok=True)
+            # Scratch, not build/: two runs must not read each other's renders.
+            verify_out = testout.suite_dir("runtime-verify-pilot")
             run_cmd(
                 [py_exe, pilot_verify, "--runtime", runtime_exe, "--out", verify_out],
                 cwd=paths.root,
@@ -208,32 +209,37 @@ def cmd_verify(args: argparse.Namespace) -> int:
                     raise CliError("pilot verification reported FAIL")
         else:
             log_step("generating runtime artifacts for visual verification")
+            # Renders, state frames and the report are per-run artifacts; keep
+            # them out of build/ so a concurrent gate cannot overwrite them.
+            verify_out = testout.suite_dir("runtime-verify")
             run_cmd(
                 [runtime_exe, "--report", "layout_report.json", "--sizes", "960x640,720x640,560x640"],
-                cwd=build_dir,
+                cwd=verify_out,
             )
             for width in (960, 720, 560):
                 run_cmd(
                     [runtime_exe, "--render", str(width), "640", f"out_{width}.png"],
-                    cwd=build_dir,
+                    cwd=verify_out,
                 )
-            (build_dir / "states").mkdir(parents=True, exist_ok=True)
-            run_cmd([runtime_exe, "--states", "states/state"], cwd=build_dir)
+            (verify_out / "states").mkdir(parents=True, exist_ok=True)
+            run_cmd([runtime_exe, "--states", "states/state"], cwd=verify_out)
             run_cmd(
                 [runtime_exe, "--frames", "30", "--resize-demo", "--input-demo"],
-                cwd=build_dir,
+                cwd=verify_out,
             )
 
             log_step("verifying runtime layout, pixels, and states")
             verify_py = paths.runtime / "verify.py"
-            run_cmd([py_exe, verify_py, "--dir", build_dir], cwd=paths.root)
-            report_file = build_dir / "verify_report.json"
+            run_cmd([py_exe, verify_py, "--dir", verify_out], cwd=paths.root)
+            report_file = verify_out / "verify_report.json"
             if report_file.is_file():
                 data = json.loads(report_file.read_text(encoding="utf-8"))
                 if not data.get("ok", False):
                     raise CliError(
                         f"verify.py failed ({data.get('failed_checks')}/{data.get('total_checks')} failed)"
                     )
+
+        log_info(f"runtime verification artifacts: {verify_out}")
 
     log_info("runtime verification passed")
     return 0
