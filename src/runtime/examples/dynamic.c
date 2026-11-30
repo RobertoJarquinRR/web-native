@@ -108,6 +108,7 @@ int main(int argc, char **argv)
     wn_node_id clone;
     wn_rect card_before;
     wn_rect card_sized;
+    wn_rect card_pct;
     wn_rect card_restored;
     int32_t count_initial;
     int32_t count_cloned;
@@ -173,6 +174,7 @@ int main(int argc, char **argv)
      * without waiting for a frame. */
     memset(&card_before, 0, sizeof(card_before));
     memset(&card_sized, 0, sizeof(card_sized));
+    memset(&card_pct, 0, sizeof(card_pct));
     memset(&card_restored, 0, sizeof(card_restored));
     (void)wn_node_get_rect(app, card0, &card_before);
     expect_status("set_size(card,160,140)",
@@ -192,6 +194,27 @@ int main(int argc, char **argv)
             ++g_failures;
         }
     }
+    /* ABI v8 (additive): the same override as a percentage. Layout resolves it
+     * against the flex container's content box (380 px here: 400 - 2*10), so
+     * 50 % is 190 px, and WN_AUTO restores the compiled 120 px. */
+    memset(&card_pct, 0, sizeof(card_pct));
+    expect_status("set_size_pct(card,50)",
+                  wn_node_set_size_pct(app, card0, 50.0f, WN_AUTO), WN_OK);
+    (void)wn_node_get_rect(app, card0, &card_pct);
+    expect_status("set_size_pct(card,auto)",
+                  wn_node_set_size(app, card0, WN_AUTO, WN_AUTO), WN_OK);
+    (void)wn_node_get_rect(app, card0, &card_restored);
+    {
+        int pct_ok = card_pct.w == 190.0f && card_pct.h == 120.0f &&
+                     card_restored.w == 120.0f && card_restored.h == 120.0f;
+        printf("dynamic: layout pct 50%% -> %.0fx%.0f -> auto %.0fx%.0f -> %s\n",
+               card_pct.w, card_pct.h, card_restored.w, card_restored.h,
+               pct_ok ? "restored" : "FAIL");
+        if (!pct_ok) {
+            ++g_failures;
+        }
+    }
+
     /* A static card has no positioned containing block to override. */
     expect_status("set_position(static)",
                   wn_node_set_position(app, card0, 5.0f, 5.0f),
