@@ -525,8 +525,8 @@ impl<'a> Builder<'a> {
             },
             text_flags: 0,
             argb: ArgbOut {
-                // `background`/`color` are already normalized to `#rrggbb`;
-                // `data-*` travel raw so alpha and every tinycss2 form survive.
+                // `background` is `#rrggbb[aa]` (alpha kept), `color` opaque; `data-*`
+                // travel raw so every tinycss2 form survives. `argb()` reads both.
                 background: argb(style.background.as_deref()),
                 text: text_color(style),
                 hover: argb(style.data_hover.as_deref()),

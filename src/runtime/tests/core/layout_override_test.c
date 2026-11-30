@@ -11,6 +11,10 @@
  *     left/right or top/bottom pair (including a right/bottom-only box);
  *   - cloned nodes keep their own base geometry, so "auto" restores the clone
  *     template values;
+ *   - wn_core_set_size_pct (ABI v8, additive) resolves a runtime percentage
+ *     against the same 400 px track a compiled percentage uses, keeps 0 legal,
+ *     restores the compiled pair with WN_AUTO and rejects negative/NaN/inf
+ *     values without touching the current geometry;
  *   - static nodes, dead handles, NaN and infinity are rejected without
  *     touching the current geometry.
  *
@@ -168,7 +172,9 @@ int main(void)
         kPct = 4,
         kAbsRight = 5,
         kStatic = 6,
-        kCount = 7
+        kTrack = 7,
+        kFill = 8,
+        kCount = 9
     };
     NodeSpec spec[kCount];
     unsigned char *data;
@@ -180,6 +186,7 @@ int main(void)
     wn_rect initial_rel;
     wn_rect initial_pct;
     wn_rect initial_abs_right;
+    wn_rect initial_fill;
     wn_rect rect;
     unsigned int initial_hash;
     unsigned int hash;
@@ -228,6 +235,15 @@ int main(void)
     spec[kStatic].parent = kRoot;
     spec[kStatic].width = 30.0f;
     spec[kStatic].height = 10.0f;
+    /* 7: 400 px track. Its content box is the basis a compiled width: % uses. */
+    spec[kTrack].parent = kRoot;
+    spec[kTrack].width = 400.0f;
+    spec[kTrack].height = 100.0f;
+    /* 8: compiled 100% width of the track (400 px) and 20 px height. */
+    spec[kFill].parent = kTrack;
+    spec[kFill].width = -1.0f;
+    spec[kFill].width_pct = 100.0f;
+    spec[kFill].height = 20.0f;
 
     data = build_blob(spec, kCount, 300, 200, &size);
     if (data == NULL) {
@@ -260,6 +276,7 @@ int main(void)
     initial_rel = rect_of(core, kRel);
     initial_pct = rect_of(core, kPct);
     initial_abs_right = rect_of(core, kAbsRight);
+    initial_fill = rect_of(core, kFill);
     initial_hash = list_hash(wn_core_display_list(core));
     printf("override: initial box=%.0fx%.0f abs=%.0f,%.0f rel=%.0f,%.0f "
            "pct=%.0f right=%.0f,%.0f\n",
@@ -425,6 +442,87 @@ int main(void)
           "fixture cleaned up");
     wn_core_relayout(core);
 
+    /* ---------------------------------- percentage size override (v8) */
+    check("compiled percentage basis",
+          initial_fill.w == 400.0f && initial_fill.h == 20.0f,
+          "the compiled 100% width resolves against the 400 px track");
+    check("set_size_pct accepted",
+          wn_core_set_size_pct(core, kFill, 50.0f, WN_AUTO) == 0,
+          "50% of the track");
+    check("set_size_pct dirties",
+          wn_core_dirty(core) != 0 && wn_core_needs_layout(core) != 0,
+          "layout and paint are marked dirty");
+    wn_core_relayout(core);
+    wn_core_build_display_list(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct geometry", rect.w == 200.0f && rect.h == 20.0f,
+          "half of 400 px, compiled height kept");
+    check("set_size_pct repaints",
+          list_hash(wn_core_display_list(core)) != initial_hash,
+          "the rebuilt display list reflects the fractional box");
+    check("set_size_pct zero legal",
+          wn_core_set_size_pct(core, kFill, 0.0f, WN_AUTO) == 0,
+          "0% is a legal percentage");
+    wn_core_relayout(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct zero geometry", rect.w == 0.0f && rect.h == 20.0f,
+          "0% collapses the axis instead of auto-sizing it");
+    check("set_size_pct above 100 legal",
+          wn_core_set_size_pct(core, kFill, 150.0f, WN_AUTO) == 0,
+          "CSS does not clamp percentages");
+    wn_core_relayout(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct above 100 geometry", rect.w == 600.0f,
+          "150% of the 400 px track");
+    check("set_size_pct overrides px",
+          wn_core_set_size(core, kFill, 120.0f, WN_AUTO) == 0 &&
+              wn_core_set_size_pct(core, kFill, 25.0f, WN_AUTO) == 0,
+          "a percentage override replaces an explicit px width");
+    wn_core_relayout(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct overrides px geometry", rect.w == 100.0f,
+          "25% of 400 wins over the 120 px override");
+    check("set_size_pct two axes",
+          wn_core_set_size_pct(core, kFill, 50.0f, 50.0f) == 0,
+          "both axes take a percentage");
+    wn_core_relayout(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct two axes geometry",
+          rect.w == 200.0f && rect.h == 50.0f,
+          "50% of the 400x100 track");
+    check("set_size_pct auto restores both",
+          wn_core_set_size_pct(core, kFill, WN_AUTO, WN_AUTO) == 0,
+          "WN_AUTO restores the compiled pair");
+    wn_core_relayout(core);
+    wn_core_build_display_list(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct auto geometry",
+          rect.w == 400.0f && rect.h == 20.0f &&
+              list_hash(wn_core_display_list(core)) == initial_hash,
+          "the compiled 100% width and 20 px height are back");
+    check("set_size_pct then set_size auto",
+          wn_core_set_size_pct(core, kFill, 75.0f, 25.0f) == 0 &&
+              wn_core_set_size(core, kFill, WN_AUTO, WN_AUTO) == 0,
+          "wn_node_set_size(WN_AUTO) drops a percentage override");
+    wn_core_relayout(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct then set_size geometry",
+          rect.w == 400.0f && rect.h == 20.0f,
+          "the compiled size is restored from the percentage override");
+    check("set_size_pct one axis auto",
+          wn_core_set_size_pct(core, kFill, 25.0f, 50.0f) == 0 &&
+              wn_core_set_size_pct(core, kFill, WN_AUTO, 50.0f) == 0,
+          "WN_AUTO restores only the named axis");
+    wn_core_relayout(core);
+    rect = rect_of(core, kFill);
+    check("set_size_pct one axis auto geometry",
+          rect.w == 400.0f && rect.h == 50.0f,
+          "width back to the compiled 100%, height still 50%");
+    check("set_size_pct cleanup",
+          wn_core_set_size(core, kFill, WN_AUTO, WN_AUTO) == 0,
+          "fixture restored before the rejection stage");
+    wn_core_relayout(core);
+
     /* --------------------------------------------------------- invalid */
     rect = rect_of(core, kAbs);
     check("invalid handles and values",
@@ -432,13 +530,25 @@ int main(void)
               wn_core_set_size(core, 100000, 10.0f, 10.0f) == -1 &&
               wn_core_set_size(core, kBox, NAN, 10.0f) == -1 &&
               wn_core_set_size(core, kBox, 10.0f, INFINITY) == -1 &&
+              wn_core_set_size_pct(core, -1, 10.0f, 10.0f) == -1 &&
+              wn_core_set_size_pct(core, 100000, 10.0f, 10.0f) == -1 &&
+              wn_core_set_size_pct(core, kBox, NAN, 10.0f) == -1 &&
+              wn_core_set_size_pct(core, kBox, 10.0f, INFINITY) == -1 &&
+              wn_core_set_size_pct(core, kBox, -5.0f, 10.0f) == -1 &&
+              wn_core_set_size_pct(core, kBox, 10.0f, -0.5f) == -1 &&
               wn_core_set_position(core, -1, 1.0f, 1.0f) == -1 &&
               wn_core_set_position(core, kAbs, NAN, 1.0f) == -1 &&
               wn_core_set_position(core, kAbs, 1.0f, INFINITY) == -1,
-          "dead handles, NaN and infinity are rejected");
+          "dead handles, negative percentages, NaN and infinity are rejected");
     check("static position rejected",
           wn_core_set_position(core, kStatic, 5.0f, 5.0f) == 1,
           "a static node has no containing-block offset to override");
+    rect = rect_of(core, kFill);
+    check("invalid percentage changes nothing",
+          wn_core_set_size_pct(core, kFill, -5.0f, NAN) == -1 &&
+              rects_equal(rect, rect_of(core, kFill)),
+          "a rejected percentage leaves the compiled box untouched");
+    rect = rect_of(core, kAbs);
     wn_core_relayout(core);
     check("invalid changes nothing", rects_equal(rect, rect_of(core, kAbs)),
           "the last valid geometry survived every rejected call");

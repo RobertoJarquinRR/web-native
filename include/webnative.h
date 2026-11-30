@@ -54,6 +54,9 @@
  *        wn_node_reset_style, wn_app_set_font_family). They are a per-node
  *        override layer over the compiled document, with no runtime CSS and no
  *        blob change. Still v7: no struct or event layout changed.
+ *  - v8 additive (style lane): wn_node_set_size_pct() sets a compiled
+ *        percentage width/height at runtime (the same basis layout already
+ *        resolves, WN_AUTO restores). Additive: no struct, event or blob change.
  *  - v8: `<video>` and the optional media provider seam (docs/media-v1.md).
  *        Adds include/webnative_media.h (WN_MEDIA_ABI_VERSION 1), provider
  *        registration, wn_node_media_* controls and the wn_media_event family.
@@ -127,10 +130,11 @@ extern "C" {
 
 /* ABI v7: layout override sentinel.
  *
- * Pass WN_AUTO to wn_node_set_size()/wn_node_set_position() to restore the
- * compiled value for that axis. The value sits far outside any real UI
- * coordinate, so ordinary negative insets (for example left: -1px) remain
- * representable. Any negative width/height also restores the compiled size;
+ * Pass WN_AUTO to wn_node_set_size()/wn_node_set_size_pct()/
+ * wn_node_set_position() to restore the compiled value for that axis. The value
+ * sits far outside any real UI coordinate, so ordinary negative insets (for
+ * example left: -1px) remain representable. Any negative width/height also
+ * restores the compiled size and any other negative percentage is rejected;
  * positions only reserve this exact sentinel. */
 #define WN_AUTO (-1.0e6f)
 
@@ -560,6 +564,17 @@ WN_API wn_status wn_node_set_image_size(wn_app *app, wn_node_id node,
  * including WN_AUTO, restores the compiled value for that axis, including a
  * compiled percentage. Explicit sizes must be finite and >= 0.
  *
+ * wn_node_set_size_pct is the same override in percentages (100 = the whole
+ * basis), added in v8 without changing the blob or any struct. Layout resolves
+ * the value against the same basis a compiled `width: %`/`height: %` uses: the
+ * containing block's content box, re-resolved on every layout pass, so a window
+ * resize needs no host call. 0 is legal and means a zero-sized axis; values
+ * above 100 are legal too (CSS does not clamp percentages). WN_AUTO restores
+ * the compiled px/percentage pair for that axis, exactly like
+ * wn_node_set_size(WN_AUTO, …); any other negative, NaN or infinite value is
+ * rejected. The two axes are independent: WN_AUTO on one of them restores only
+ * that axis.
+ *
  * wn_node_set_position sets the horizontal and vertical offset of a positioned
  * node (relative/absolute/fixed/sticky). x/y become `left`/`top` pixels against
  * the node's existing containing block, and the opposite side on each axis
@@ -575,6 +590,8 @@ WN_API wn_status wn_node_set_image_size(wn_app *app, wn_node_id node,
  */
 WN_API wn_status wn_node_set_size(wn_app *app, wn_node_id node,
                                   float width, float height);
+WN_API wn_status wn_node_set_size_pct(wn_app *app, wn_node_id node,
+                                      float width_pct, float height_pct);
 WN_API wn_status wn_node_set_position(wn_app *app, wn_node_id node,
                                       float x, float y);
 

@@ -10,6 +10,7 @@ use crate::parse::css::{
     STATE_FOCUS_WITHIN, STATE_HOVER,
 };
 use crate::parse::dom::{ua_display, Dom, NodeId};
+use crate::style::background::{parse_color_alpha, ColorParser};
 use crate::style::color::{length, parse_color, percentage};
 use crate::style::grid::{
     parse_grid_auto_rows, parse_grid_template_columns, GridAutoRows, GridTemplateColumns,
@@ -373,12 +374,12 @@ fn compute_state(
         resolve_state_vars(collect_winners(dom, id, rules, state_mask), &base.custom_props);
     let parent_text = parent.and_then(|style| parent_state_text(style, state_mask));
     let parent_weight = parent.and_then(|style| parent_state_weight(style, state_mask));
-    let background = state_color(&winners, "background-color")
-        .or_else(|| state_color(&winners, "background"));
+    let background = state_color(&winners, "background-color", parse_color_alpha)
+        .or_else(|| state_color(&winners, "background", parse_color_alpha));
     // `color` is inherited. A node with no own color declaration follows the
     // parent's effective color for the same state; a node with its own base
     // color keeps it (no override is needed).
-    let text = if let Some(value) = state_color(&winners, "color") {
+    let text = if let Some(value) = state_color(&winners, "color", parse_color) {
         Some(value)
     } else if !winners.contains_key("color") {
         parent_text.map(str::to_string)
@@ -442,14 +443,13 @@ fn state_font_weight(winners: &Winners) -> Option<i32> {
     parse_font_weight(value)
 }
 
-/// Color override declared by an *active state rule*; `None` for base/inline
-/// winners (those are already part of the base style).
-fn state_color(winners: &Winners, name: &str) -> Option<String> {
+/// Color override from an *active state rule* (`None` for base/inline winners).
+fn state_color(winners: &Winners, name: &str, parse: ColorParser) -> Option<String> {
     let (_, value, from_state) = winners.get(name)?;
     if !from_state {
         return None;
     }
-    parse_color(Some(value))
+    parse(Some(value))
 }
 
 fn parent_state_text(style: &ComputedStyle, state_mask: u8) -> Option<&str> {
@@ -605,7 +605,7 @@ fn resolve(
         Some(value) if !value.is_empty() => Some(value.as_str()),
         _ => raw.get("background").map(String::as_str),
     };
-    let background = parse_color(background_value);
+    let background = parse_color_alpha(background_value);
 
     let color =
         parse_color(raw.get("color").map(String::as_str)).unwrap_or_else(|| "#000000".to_string());

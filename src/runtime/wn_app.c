@@ -608,6 +608,37 @@ wn_status wn_node_set_size(wn_app *app, wn_node_id node,
     return wn_view_set_size(app->view, node, width, height);
 }
 
+/* The view owns the live core; wn_view_core() hands it out as const because a
+ * caller must never destroy or replace it. A layout override mutates that same
+ * core in place (exactly like wn_view_set_size does inside the view), and the
+ * view picks the change up through wn_core_dirty() on the next frame, so the
+ * const cast is contained to this ABI-layer call. */
+wn_status wn_node_set_size_pct(wn_app *app, wn_node_id node,
+                               float width_pct, float height_pct)
+{
+    wn_core *core;
+    int index;
+    wn_clear_error();
+    if (app == NULL || app->view == NULL) {
+        wn_set_error("wn_node_set_size_pct: app is NULL");
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    index = app_node_index(app, node);
+    if (index < 0) {
+        wn_set_error("wn_node_set_size_pct: invalid node handle %llu",
+                     (unsigned long long)node);
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    core = (wn_core *)wn_view_core(app->view);
+    if (core == NULL ||
+        wn_core_set_size_pct(core, index, width_pct, height_pct) != 0) {
+        wn_set_error("wn_node_set_size_pct: invalid percentage %.2f%%x%.2f%%",
+                     (double)width_pct, (double)height_pct);
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    return WN_OK;
+}
+
 wn_status wn_node_set_position(wn_app *app, wn_node_id node, float x, float y)
 {
     wn_clear_error();

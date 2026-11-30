@@ -5,7 +5,13 @@
  * frame and writes it to a PNG through the backend readback. Run with
  * WN_RENDERER=d3d11 and WN_RENDERER=wgpu to compare both backends.
  */
+#include "document/wn_blob.h"
+#include "document/wn_document_format.h"
 #include "wn_view.h"
+
+#include <windows.h>
+#include <objbase.h>
+#include <wincodec.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -492,6 +498,271 @@ static int test_pointer_events(void)
 
 
 
+
+/* ------------------------------------------- background alpha (ABI v8) */
+
+/* Blob-level pixel contract for background alpha. The frontend writes the
+ * eight-digit colour as ARGB (rgba(0, 0, 0, .5) -> 0x80000000); the renderer
+ * must blend it over the parent instead of painting opaque black. The document
+ * below is built in memory so the geometry is exact:
+ *
+ *   root  100x100 opaque white
+ *   child 50x50  0x80000000 (50 % black)  -> samples to mid grey
+ *   child 50x50  0xFF000000 (opaque)      -> samples to black
+ *
+ * The PNG written by the backend is decoded with WIC (the same codec the image
+ * loader uses) so the check reads real pixels, not the display list. */
+
+typedef struct {
+    int width;
+    int height;
+    unsigned char *rgba;
+} WnTestImage;
+
+static void test_image_free(WnTestImage *image)
+{
+    free(image->rgba);
+    image->rgba = NULL;
+}
+
+static int test_image_load(const char *path, WnTestImage *out)
+{
+    wchar_t wide[1024];
+    IWICImagingFactory *factory = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *converter = NULL;
+    UINT width = 0u;
+    UINT height = 0u;
+    unsigned char *pixels = NULL;
+    HRESULT hr;
+    int ok = 0;
+
+    memset(out, 0, sizeof(*out));
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide,
+                            (int)(sizeof(wide) / sizeof(wide[0]))) <= 0) {
+        return 0;
+    }
+    hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                          &IID_IWICImagingFactory, (void **)&factory);
+    if (FAILED(hr) || factory == NULL) {
+        goto done;
+    }
+    hr = factory->lpVtbl->CreateDecoderFromFilename(
+        factory, wide, NULL, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (FAILED(hr)) {
+        goto done;
+    }
+    hr = decoder->lpVtbl->GetFrame(decoder, 0u, &frame);
+    if (FAILED(hr)) {
+        goto done;
+    }
+    hr = frame->lpVtbl->GetSize(frame, &width, &height);
+    if (FAILED(hr) || width == 0u || height == 0u || width > 8192u ||
+        height > 8192u) {
+        goto done;
+    }
+    pixels = (unsigned char *)calloc((size_t)width * (size_t)height * 4u, 1u);
+    if (pixels == NULL) {
+        goto done;
+    }
+    hr = factory->lpVtbl->CreateFormatConverter(factory, &converter);
+    if (FAILED(hr)) {
+        goto done;
+    }
+    hr = converter->lpVtbl->Initialize(
+        converter, (IWICBitmapSource *)frame, &GUID_WICPixelFormat32bppRGBA,
+        WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) {
+        goto done;
+    }
+    hr = converter->lpVtbl->CopyPixels(converter, NULL, width * 4u,
+                                       width * height * 4u, pixels);
+    if (FAILED(hr)) {
+        goto done;
+    }
+    out->width = (int)width;
+    out->height = (int)height;
+    out->rgba = pixels;
+    pixels = NULL;
+    ok = 1;
+
+done:
+    free(pixels);
+    if (converter != NULL) converter->lpVtbl->Release(converter);
+    if (frame != NULL) frame->lpVtbl->Release(frame);
+    if (decoder != NULL) decoder->lpVtbl->Release(decoder);
+    if (factory != NULL) factory->lpVtbl->Release(factory);
+    return ok;
+}
+
+static int test_image_pixel(const WnTestImage *image, int x, int y, int rgb[3])
+{
+    const unsigned char *pixel;
+    if (image->rgba == NULL || x < 0 || y < 0 || x >= image->width ||
+        y >= image->height) {
+        return 0;
+    }
+    pixel = image->rgba + ((size_t)y * (size_t)image->width + (size_t)x) * 4u;
+    rgb[0] = pixel[0];
+    rgb[1] = pixel[1];
+    rgb[2] = pixel[2];
+    return 1;
+}
+
+static uint32_t alpha_blob_align8(uint32_t value)
+{
+    return (value + 7u) & ~7u;
+}
+
+static unsigned char *alpha_blob_build(size_t *out_size)
+{
+    enum { kNodeCount = 3 };
+    const uint32_t section_bytes = 3u * (uint32_t)sizeof(WnBlobSection);
+    const uint32_t nodes_offset =
+        alpha_blob_align8(WN_BLOB_HEADER_SIZE + section_bytes);
+    const uint32_t nodes_bytes = (uint32_t)(kNodeCount * sizeof(WnBlobNode));
+    const uint32_t names_offset = alpha_blob_align8(nodes_offset + nodes_bytes);
+    const uint32_t names_bytes = (uint32_t)(kNodeCount * sizeof(uint32_t));
+    const uint32_t strings_offset = alpha_blob_align8(names_offset + names_bytes);
+    const uint32_t strings_bytes = 1u;
+    const uint32_t total = alpha_blob_align8(strings_offset + strings_bytes);
+    unsigned char *data;
+    WnBlobHeader *header;
+    WnBlobSection *sections;
+    WnBlobNode *nodes;
+    int index;
+
+    data = (unsigned char *)calloc(1u, total);
+    if (data == NULL) {
+        return NULL;
+    }
+    header = (WnBlobHeader *)data;
+    header->magic = WN_BLOB_MAGIC;
+    header->version = WN_BLOB_VERSION;
+    header->section_count = 3u;
+    header->file_size = total;
+    header->node_count = (uint32_t)kNodeCount;
+    header->viewport_width = 100u;
+    header->viewport_height = 100u;
+
+    sections = (WnBlobSection *)(data + WN_BLOB_HEADER_SIZE);
+    sections[0].id = WN_BLOB_SECTION_NODES;
+    sections[0].offset = nodes_offset;
+    sections[0].size = nodes_bytes;
+    sections[1].id = WN_BLOB_SECTION_NAMES;
+    sections[1].offset = names_offset;
+    sections[1].size = names_bytes;
+    sections[2].id = WN_BLOB_SECTION_STRINGS;
+    sections[2].offset = strings_offset;
+    sections[2].size = strings_bytes;
+
+    nodes = (WnBlobNode *)(data + nodes_offset);
+    for (index = 0; index < kNodeCount; ++index) {
+        nodes[index].parent = index == 0 ? -1 : 0;
+        nodes[index].kind = R2_NODE_BLOCK;
+        nodes[index].width = index == 0 ? 100.0f : 50.0f;
+        nodes[index].height = index == 0 ? 100.0f : 50.0f;
+        nodes[index].width_pct = 0.0f;
+        nodes[index].height_pct = 0.0f;
+        nodes[index].font_size = 16.0f;
+        nodes[index].flex_shrink = 1.0f;
+        nodes[index].flex_basis = -1.0f;
+        nodes[index].opacity = 1.0f;
+        nodes[index].z_index = WN_BLOB_Z_INDEX_AUTO;
+        /* box-sizing stays content-box; the boxes have no padding. */
+        nodes[index].border_width = 0.0f;
+        nodes[index].border_color = 0u;
+    }
+    nodes[0].background = 0xFFFFFFFFu; /* white page */
+    /* The exact ARGB the frontend emits for background: rgba(0, 0, 0, .5). */
+    nodes[1].background = 0x80000000u;
+    /* Opaque black: the colour the defect used to paint for both boxes. */
+    nodes[2].background = 0xFF000000u;
+    *out_size = total;
+    return data;
+}
+
+static int channel_near(int actual, int expected, int tolerance)
+{
+    return actual >= expected - tolerance && actual <= expected + tolerance;
+}
+
+static int test_background_alpha_pixels(void)
+{
+    const char *path = "offscreen_alpha.png";
+    unsigned char *data;
+    size_t size = 0;
+    wn_document *document = NULL;
+    wn_core *core = NULL;
+    wn_view *view = NULL;
+    WnTestImage image;
+    HRESULT com;
+    int com_ready = 0;
+    int blended[3] = { 0, 0, 0 };
+    int opaque[3] = { 0, 0, 0 };
+    int page[3] = { 0, 0, 0 };
+    int ok = 0;
+
+    memset(&image, 0, sizeof(image));
+    com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    com_ready = SUCCEEDED(com);
+    data = alpha_blob_build(&size);
+    if (data == NULL) {
+        goto done;
+    }
+    document = wn_document_load_blob_memory(data, size);
+    if (document == NULL) {
+        goto done;
+    }
+    core = wn_core_create(document);
+    if (core == NULL) {
+        goto done;
+    }
+    view = wn_view_create_offscreen_with_core(core, 100, 100);
+    if (view == NULL || wn_view_load(view, "", NULL, NULL) != WN_OK ||
+        wn_view_render(view) != WN_OK) {
+        goto done;
+    }
+    if (wn_view_readback(view, path) != WN_OK) {
+        goto done;
+    }
+    if (!test_image_load(path, &image) || image.width != 100 ||
+        image.height != 100) {
+        goto done;
+    }
+    ok = test_image_pixel(&image, 25, 25, blended) &&
+         test_image_pixel(&image, 25, 75, opaque) &&
+         test_image_pixel(&image, 90, 90, page);
+    printf("offscreen: background alpha blend: 50%%=%d,%d,%d opaque=%d,%d,%d "
+           "page=%d,%d,%d\n",
+           blended[0], blended[1], blended[2], opaque[0], opaque[1],
+           opaque[2], page[0], page[1], page[2]);
+    /* 0x80 black over 1.0 white is 255 * (1 - 128/255) = 127 (+-2 rounding).
+     * Before the alpha fix the same declaration painted 0,0,0 here. */
+    ok = ok && channel_near(blended[0], 127, 2) &&
+         channel_near(blended[1], 127, 2) && channel_near(blended[2], 127, 2);
+    /* The neighbouring opaque box proves the difference is the alpha. */
+    ok = ok && channel_near(opaque[0], 0, 1) && channel_near(opaque[1], 0, 1) &&
+         channel_near(opaque[2], 0, 1);
+    ok = ok && channel_near(page[0], 255, 1) && channel_near(page[1], 255, 1) &&
+         channel_near(page[2], 255, 1);
+
+done:
+    test_image_free(&image);
+    if (view != NULL) {
+        wn_view_destroy(view);
+    }
+    wn_core_destroy(core);
+    wn_document_release(document);
+    free(data);
+    if (com_ready) {
+        CoUninitialize();
+    }
+    printf("offscreen: background alpha pixels%s\n", ok ? " PASS" : " FAIL");
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     wn_view *view;
@@ -533,6 +804,11 @@ int main(int argc, char **argv)
     }
     wn_view_destroy(view);
     printf("offscreen: ok %dx%d -> %s\n", width, height, path);
+
+    if (!test_background_alpha_pixels()) {
+        fprintf(stderr, "offscreen: background alpha pixel test failed\n");
+        return 1;
+    }
 
     {
         int abi6 = test_view_reads();

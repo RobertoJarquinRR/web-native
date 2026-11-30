@@ -413,6 +413,57 @@ int wn_core_set_size(wn_core *core, int node, float width, float height)
     return 0;
 }
 
+/* ABI v8 (additive): runtime percentage size override. The percentage is
+ * resolved by layout against the same basis a compiled `width: %` uses (the
+ * containing block's content box), so a window resize re-resolves it with no
+ * host call. WN_AUTO restores the compiled px/percentage pair of that axis;
+ * any other negative value and every non-finite value are rejected.
+ *
+ * Zero is legal and means a zero-sized axis. The blob/layout contract uses
+ * width_pct == 0 as "no percentage" (a compiled `0%` behaves that way too), so
+ * an explicit 0% is stored as the 0 px size it resolves to: the geometry is
+ * identical and no blob or layout rule has to change. */
+int wn_core_set_size_pct(wn_core *core, int node, float width_pct,
+                         float height_pct)
+{
+    UiNode *n;
+    const WnNodeBase *base;
+    if (core == NULL || !wn_core_node_is_alive(core, node)) {
+        return -1;
+    }
+    if (!isfinite(width_pct) || !isfinite(height_pct)) {
+        return -1;
+    }
+    if ((width_pct < 0.0f && width_pct != WN_AUTO) ||
+        (height_pct < 0.0f && height_pct != WN_AUTO)) {
+        return -1;
+    }
+    n = &core->nodes[node];
+    base = &core->base[node];
+    if (width_pct == WN_AUTO) {
+        n->width = base->width;
+        n->width_pct = base->width_pct;
+    } else if (width_pct == 0.0f) {
+        n->width = 0.0f;
+        n->width_pct = 0.0f;
+    } else {
+        n->width = -1.0f;
+        n->width_pct = width_pct;
+    }
+    if (height_pct == WN_AUTO) {
+        n->height = base->height;
+        n->height_pct = base->height_pct;
+    } else if (height_pct == 0.0f) {
+        n->height = 0.0f;
+        n->height_pct = 0.0f;
+    } else {
+        n->height = -1.0f;
+        n->height_pct = height_pct;
+    }
+    wn_model_mark_dirty(core);
+    return 0;
+}
+
 /* ABI v7: runtime left/top override for a positioned node. WN_AUTO restores
  * the compiled left/right pair on the horizontal axis and top/bottom on the
  * vertical one; an explicit value clears the opposite side and its percentage

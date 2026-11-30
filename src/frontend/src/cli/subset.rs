@@ -1312,9 +1312,9 @@ fn is_border_shorthand(name: &str) -> bool {
     )
 }
 
-/// A state color with alpha 0 normalizes to "no override" in the cascade, so
-/// the declaration would silently do nothing. Uses the same `parse_color` path
-/// the cascade uses (alpha is dropped; only alpha <= 0 becomes `None`).
+/// A zero-alpha state color means "no override", so it would do nothing.
+/// Uses the cascade parsers (alpha kept for backgrounds), which accept exactly
+/// what `is_declared_color` accepts: nothing supported is ever reported.
 fn state_color_has_zero_alpha(value: &str) -> bool {
     let components = split_components(value);
     if components.len() != 1 {

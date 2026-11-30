@@ -170,13 +170,16 @@ pero no fija), y un hijo `fixed` del sticky no se traslada. Los hijos
 
 `wn_node_set_size` y `wn_node_set_position` cambian la geometría de un nodo vivo
 sin tocar el `.wnui`: el primero fija `width`/`height` y el segundo `left`/`top`
-de un nodo ya posicionado, siempre contra su containing block actual. En cada
+de un nodo ya posicionado, siempre contra su containing block actual.
+`wn_node_set_size_pct` (aditivo v8) hace lo mismo en porcentaje, contra la misma
+base que un `width: %` compilado, y layout la re-resuelve en cada pase. En cada
 eje, `set_position` limpia el lado opuesto (`right`/`bottom`) como una
 declaración CSS. `WN_AUTO` (o un tamaño negativo) restaura el valor compilado
-del eje; los clones guardan su propia base, copiada del template. Ambas llamadas
-marcan `dirty`/`needs_layout` y la siguiente pasada re-layouta y repinta; el
-archivo compilado permanece inmutable y los overrides desaparecen al reemplazar
-el documento o eliminar el nodo.
+del eje; en `set_size_pct` un `0` deja el eje a tamaño cero y cualquier otro
+negativo se rechaza. Los clones guardan su propia base, copiada del template.
+Todas marcan `dirty`/`needs_layout` y la siguiente pasada re-layouta y repinta;
+el archivo compilado permanece inmutable y los overrides desaparecen al
+reemplazar el documento o eliminar el nodo.
 
 ### Overrides de estilo (ABI v7)
 
