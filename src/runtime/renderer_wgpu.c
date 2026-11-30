@@ -1975,6 +1975,32 @@ static void wgpu_draw_item(WGPURenderPassEncoder pass, WnWgpu *gpu,
                                       (uint32_t)draw->image.first, 0);
         }
     }
+    if (draw->control.count > 0 && gpu->uploaded_vertices > 0) {
+        if (set_scissor(pass, draw->control.clip.x, draw->control.clip.y,
+                        draw->control.clip.w, draw->control.clip.h,
+                        gpu->width, gpu->height)) {
+            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
+            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
+                                                 WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->control.count, 1,
+                                      (uint32_t)draw->control.first, 0);
+        }
+    }
+    if (draw->control_glyph.count > 0 && gpu->text_pipeline != NULL &&
+        gpu->text_bg != NULL && gpu->uploaded_glyphs > 0) {
+        if (set_scissor(pass, draw->control_glyph.clip.x,
+                        draw->control_glyph.clip.y,
+                        draw->control_glyph.clip.w,
+                        draw->control_glyph.clip.h, gpu->width,
+                        gpu->height)) {
+            wgpuRenderPassEncoderSetPipeline(pass, gpu->text_pipeline);
+            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->glyph_buffer, 0,
+                                                 WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetBindGroup(pass, 0, gpu->text_bg, 0, NULL);
+            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->control_glyph.count,
+                                      1, (uint32_t)draw->control_glyph.first, 0);
+        }
+    }
     if (draw->glyph.count > 0 && gpu->text_pipeline != NULL &&
         gpu->text_bg != NULL && gpu->uploaded_glyphs > 0) {
         if (set_scissor(pass, draw->glyph.clip.x, draw->glyph.clip.y,
@@ -2298,6 +2324,22 @@ static int renderer_render(void *context, const wn_display_list *list)
                 wgpuRenderPassEncoderSetBindGroup(pass, 0, texture->bind, 0, NULL);
                 wgpuRenderPassEncoderDraw(pass, (uint32_t)batch->count, 1,
                                           (uint32_t)batch->first, 0);
+            }
+        }
+        if (gpu->uploaded_vertices > 0 && list != NULL &&
+            list->overlay_batch_count > 0) {
+            int b;
+            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
+            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
+                                                 WGPU_WHOLE_SIZE);
+            for (b = 0; b < list->overlay_batch_count; ++b) {
+                const wn_draw_batch *batch = &list->overlay_batches[b];
+                if (set_scissor(pass, batch->clip_x, batch->clip_y,
+                                batch->clip_w, batch->clip_h,
+                                gpu->width, gpu->height)) {
+                    wgpuRenderPassEncoderDraw(pass, (uint32_t)batch->count, 1,
+                                              (uint32_t)batch->first, 0);
+                }
             }
         }
         if (gpu->uploaded_glyphs > 0 && gpu->text_pipeline != NULL &&

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "media/media_controls.h"
 #include "wn_core_internal.h"
 
 static void ensure_vertex_capacity(wn_core *c, int needed)
@@ -108,6 +109,23 @@ static void ensure_image_batch_capacity(wn_core *c, int needed)
     if (grown != NULL) {
         c->image_batches = grown;
         c->image_batch_capacity = capacity;
+    }
+}
+
+static void ensure_overlay_batch_capacity(wn_core *c, int needed)
+{
+    if (needed <= c->overlay_batch_capacity) {
+        return;
+    }
+    int capacity = c->overlay_batch_capacity > 0 ? c->overlay_batch_capacity : 8;
+    while (capacity < needed) {
+        capacity *= 2;
+    }
+    wn_draw_batch *grown = (wn_draw_batch *)realloc(
+        c->overlay_batches, (size_t)capacity * sizeof(wn_draw_batch));
+    if (grown != NULL) {
+        c->overlay_batches = grown;
+        c->overlay_batch_capacity = capacity;
     }
 }
 
@@ -773,6 +791,37 @@ void set_glyph_clip(wn_core *c, const wn_rect *clip)
     b->clip_h = clip->h;
 }
 
+/* E8: native controls geometry targets its own batch list so the flat
+ * renderer can replay it after the video frames (solids normally go first). */
+void set_overlay_clip(wn_core *c, const wn_rect *clip)
+{
+    wn_draw_batch *b;
+    if (c->overlay_batch_count > 0) {
+        b = &c->overlay_batches[c->overlay_batch_count - 1];
+        if (same_clip(b, clip)) {
+            b->count = c->vertex_count - b->first;
+            return;
+        }
+    }
+    ensure_overlay_batch_capacity(c, c->overlay_batch_count + 1);
+    if (c->overlay_batch_count >= c->overlay_batch_capacity) {
+        return;
+    }
+    b = &c->overlay_batches[c->overlay_batch_count++];
+    b->first = c->vertex_count;
+    b->count = 0;
+    b->clip_x = clip->x;
+    b->clip_y = clip->y;
+    b->clip_w = clip->w;
+    b->clip_h = clip->h;
+}
+
+void wn_paint_box(wn_core *c, float x, float y, float w, float h,
+                  float radius, unsigned int argb)
+{
+    push_box_shape(c, x, y, w, h, radius, argb);
+}
+
 static void finalize_draw_batches(wn_draw_batch *batches, int *count, int vertex_count)
 {
     int input = *count;
@@ -1392,6 +1441,8 @@ void wn_core_build_display_list(wn_core *core)
                 draw->scrollbar.clip = core->paint_items[i].clip;
                 draw->image.clip = core->paint_items[i].clip;
                 draw->video.clip = core->paint_items[i].clip;
+                draw->control.clip = core->paint_items[i].clip;
+                draw->control_glyph.clip = core->paint_items[i].clip;
                 draw->glyph.clip = core->paint_items[i].clip;
                 draw->image_src = wn_core_node_image_src(core, draw->node);
             }
@@ -1404,6 +1455,7 @@ void wn_core_build_display_list(wn_core *core)
     core->image_vertex_count = 0;
     core->image_batch_count = 0;
     core->video_batch_count = 0;
+    core->overlay_batch_count = 0;
 
     for (i = 0; i < core->paint_item_count; ++i) {
         const WnPaintItem *item = &core->paint_items[i];
@@ -1499,11 +1551,47 @@ void wn_core_build_display_list(wn_core *core)
             }
         }
     }
+
+    /* E8: native <video controls> overlay. It is built after the frame pass
+     * and before text so the bar sits on the picture; the quads go to the
+     * overlay batch list, which the renderers replay after video frames. The
+     * regular solid batches end before these vertices so the bar is never
+     * drawn twice (once in the solid pass, once as overlay). */
+    int solid_vertex_end = core->vertex_count;
+    for (i = 0; i < core->paint_item_count; ++i) {
+        const WnPaintItem *item = &core->paint_items[i];
+        int node = item->node;
+        int control_first;
+        wn_paint_draw *draw;
+        if (core->nodes[node].kind != R2_NODE_VIDEO ||
+            !wn_media_controls_available(core, node)) {
+            continue;
+        }
+        draw = wn_core_draw_for_item(core, i);
+        wn_paint_use_item(core, item);
+        control_first = core->vertex_count;
+        if (draw != NULL) {
+            draw->control_glyph.first = core->glyph_vertex_count;
+        }
+        set_overlay_clip(core, &item->clip);
+        wn_media_controls_paint(core, node, &item->clip);
+        if (draw != NULL) {
+            draw->control.first = control_first;
+            draw->control.count = core->vertex_count - control_first;
+            draw->control.clip = item->clip;
+            draw->control_glyph.count = core->glyph_vertex_count -
+                                        draw->control_glyph.first;
+            draw->control_glyph.clip = item->clip;
+        }
+    }
+    wn_paint_use_item(core, NULL);
     build_text_geometry(core, (float)core->width, (float)core->height);
     build_input_text_geometry(core, (float)core->width, (float)core->height);
     wn_paint_use_item(core, NULL);
 
     finalize_draw_batches(core->solid_batches, &core->solid_batch_count,
+                          solid_vertex_end);
+    finalize_draw_batches(core->overlay_batches, &core->overlay_batch_count,
                           core->vertex_count);
     finalize_draw_batches(core->glyph_batches, &core->glyph_batch_count,
                           core->glyph_vertex_count);
@@ -1535,6 +1623,8 @@ void wn_core_build_display_list(wn_core *core)
     core->list.image_batch_count = core->image_batch_count;
     core->list.video_batches = core->video_batches;
     core->list.video_batch_count = core->video_batch_count;
+    core->list.overlay_batches = core->overlay_batches;
+    core->list.overlay_batch_count = core->overlay_batch_count;
     if (layered) {
         core->list.layers = core->paint_layers;
         core->list.layer_count = core->paint_layer_count;

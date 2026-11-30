@@ -2828,7 +2828,7 @@ static void draw_video_range(WnD3D11 *gpu, const wn_paint_draw *draw)
 
 /* One paint item in the layered replay, in the same pass order the flat
  * renderer uses: solids (background, shadow, input decorations, scrollbars),
- * then the video frame or image, then text. */
+ * then the video frame or image, then the native controls overlay, then text. */
 static void draw_paint_item(WnD3D11 *gpu, const wn_paint_draw *draw)
 {
     draw_solid_range(gpu, &draw->solid);
@@ -2837,6 +2837,8 @@ static void draw_paint_item(WnD3D11 *gpu, const wn_paint_draw *draw)
     draw_solid_range(gpu, &draw->scrollbar);
     draw_video_range(gpu, draw);
     draw_image_range(gpu, draw);
+    draw_solid_range(gpu, &draw->control);
+    draw_glyph_range(gpu, &draw->control_glyph);
     draw_glyph_range(gpu, &draw->glyph);
     draw_glyph_range(gpu, &draw->input_glyph);
 }
@@ -3118,6 +3120,28 @@ static int renderer_render(void *context, const wn_display_list *list)
             ID3D11ShaderResourceView *none[2] = { NULL, NULL };
             gpu->context->lpVtbl->PSSetShaderResources(gpu->context, 0, 2,
                                                        none);
+        }
+    }
+
+    /* E8: native <video controls> overlay. Solid quads that must land after
+     * the frame, so they are a separate batch list replayed here. */
+    if (gpu->uploaded_vertices > 0 && list != NULL &&
+        list->overlay_batch_count > 0) {
+        int b;
+        stride = (UINT)sizeof(wn_vertex);
+        gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->solid_layout);
+        gpu->context->lpVtbl->IASetVertexBuffers(gpu->context, 0, 1,
+                                                 &gpu->solid_buffer, &stride,
+                                                 &offset);
+        gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->solid_vs, NULL, 0);
+        gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->solid_ps, NULL, 0);
+        for (b = 0; b < list->overlay_batch_count; ++b) {
+            const wn_draw_batch *batch = &list->overlay_batches[b];
+            if (set_scissor(gpu, batch->clip_x, batch->clip_y, batch->clip_w,
+                            batch->clip_h)) {
+                gpu->context->lpVtbl->Draw(gpu->context, (UINT)batch->count,
+                                           (UINT)batch->first);
+            }
         }
     }
 

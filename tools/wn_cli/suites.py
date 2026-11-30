@@ -24,6 +24,7 @@ RUNTIME_SOURCES = (
     "media/media_registry.c",
     "media/media_null.c",
     "media/media_core.c",
+    "media/media_controls.c",
     "media/media_subtitles.c",
     "wn_view.c",
     "wn_app.c",
@@ -42,7 +43,8 @@ RUNTIME_SOURCES_NO_WGPU = tuple(
 CORE_SOURCES = ("core/wn_core.c", "core/layout.c", "core/kind_ops.c", "core/paint.c",
                 "core/input.c", "core/hit_test.c", "core/scroll.c", "wn_common.c",
                 "document/wn_blob.c", "media/media_registry.c", "media/media_null.c",
-                "media/media_core.c", "text/text_runtime.c", "text/text_atlas.c",
+                "media/media_core.c", "media/media_controls.c",
+                "text/text_runtime.c", "text/text_atlas.c",
                 "text/text_directwrite.cpp")
 CORE_LIBS = ("dwrite.lib",)
 RUNTIME_LIBS = (
@@ -75,6 +77,8 @@ PINNED_BLOBS = {
     "css_card": "32a1404eddf8a9914757b2e91088b8eb1c9eaab893f9d653826a7b24a9a334cd",
     "css_control": "f96eb1f06f42593d3b95937ef3e0afd4bc8224694388cf138eeca36ad524e309",
     "css_none": "71011fbc09890966e624e7d2eeb454f1697261eafdc3f395c274c1fda4e81ef9",
+    # E8 native <video controls> fixture (HTML/CSS -> blob, 1280x720).
+    "media_controls": "0e82742b4b465b2f67980dda973524afca1b3c651519dde5d70c87abdb0560e7",
     # Group-opacity pixel fixtures (emitted by the css suite, verified there).
     "opacity": "b28fd9579a018d98d3f16a075e953f11a4e3a693f44a3901cc8591d6d54c3427",
     "opacity_deep": "d9db23445b426b1ad500efc261b2ed503567beee7917eeac1c3e1162923eeb27",
@@ -1975,7 +1979,7 @@ def run_media() -> int:
         "media frames (d3d11)", 30,
     )
 
-    log_step("media: E5c NV12/P010 color bars, range and rotation")
+    log_step("media: E5c color bars NV12/P010")
     color_exe = out / "media_color_test.exe"
     _compile(
         color_exe,
@@ -1991,6 +1995,30 @@ def run_media() -> int:
         _python(suite / "verify_media_color.py",
                 ["--dir", str(out)], cwd=suite),
         "media color", 100,
+    )
+
+    log_step("media: E8 native video controls")
+    controls_page = suite / "page-controls"
+    controls_blob = _blob_emit(controls_page, out / "fixture-controls",
+                              1280, 720, True)
+    _assert_pinned_blob("media_controls", controls_blob)
+    controls_exe = out / "media_controls_test.exe"
+    _compile(
+        controls_exe,
+        [suite / "media_controls_test.c", runtime / "media" / "media_test.c",
+         *runtime_sources(skip_main=True)],
+        includes,
+        libs,
+    )
+    copy_wgpu_dll(out)
+    controls_text = _run(controls_exe, [str(controls_blob), str(out)], out,
+                         {"WN_RENDERER": "d3d11"})
+    _expect(controls_text, ["media_controls_test: PASS"], "media controls test")
+    _expect_checks(controls_text, "media_controls_test", 93)
+    _expect_reported_checks(
+        _python(suite / "verify_media_controls.py", ["--dir", str(out)],
+                cwd=suite),
+        "media controls", 18,
     )
 
     log_step("media: wnui-dump projection (kind=video + media line)")

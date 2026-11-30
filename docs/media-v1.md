@@ -1,17 +1,6 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** **Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2
-> (snapshot/thumbnail one-shot) y E5c (NV12/P010, shaders YUV y D3D11VA)
-> implementadas.** El elemento `<video>`, el blob v7, la sección `media`,
-> el registro de proveedores, `media_null`, la superficie `wn_node_media_*`,
-> el **driver de sesión con la máquina de estados y el hilo de media por
-> sesión**, el proveedor sintético **`media_test` (solo tests)**, el **sink
-> D3D11** (RGBA/BGRA, dos planos NV12/P010 y shaders YUV BT.601/709/2020 con
-> rango limitado/completo) y el **proveedor real `media_mf` (Media
-> Foundation, H.264/HEVC, D3D11VA)** están en el árbol. **No** hay audio
-> (WASAPI), subtítulos, UI de reproducción ni HDR/tonemap: eso es E5b, E7 y E8.
-> Cualquier implementación que contradiga este documento es un bug, no una
-> variante.
+> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT) y E8a (controles nativos de video) implementadas. El elemento video, el blob v7, la seccion media, el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, y el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) estan en el arbol. No hay audio WASAPI, overlay de subtitulos, HDR ni el resto de la fase E8b. Cualquier implementacion que contradiga este documento es un bug, no una variante.
 >
 > **Plan de ejecución:** `docs/media-roadmap.md` secuencia las olas E5–E8,
 > sus gates y las estimaciones con agentes. Este documento sigue siendo el
@@ -28,6 +17,12 @@
 > **Backend (decisión 2026-11-27):** Windows + D3D11 únicamente. Media
 > Foundation es el primer decodificador real; wgpu queda aparcado y FFmpeg es un
 > proveedor opcional futuro (E6), nunca una dependencia del core.
+>
+> **Controles nativos (E8):** un `<video controls>` ya no depende de un overlay
+> del host. `src/runtime/media/media_controls.c` dibuja y enruta la barra
+> (play/pause, tiempo/duración, seek, mute y volumen) desde el estado real de la
+> sesión, sin ABI ni blob nuevos. Siempre visible, sin auto-hide; fullscreen,
+> PiP, velocidad y menús de pista quedan fuera de esta ola (§4.7).
 >
 > **Regla de oro:** `<video>` es un **elemento del runtime** (nodo, layout,
 > pintado, eventos, estado). El **códec, el demuxer y el sink de audio son
@@ -75,8 +70,10 @@ porque la compilan terceros.
   pausa; no se vuelve al póster (comportamiento HTML).
 - `loop` reinicia en `duration_us` sin pasar por `ENDED`.
 - `muted` arranca con ganancia 0 y **sin sink de audio** (ver §5.4).
-- `controls` es **intención del documento**; quién dibuja los controles es una
-  pregunta abierta (§10.4). En la fase A el host dibuja su overlay.
+- `controls` es **intención del documento**. Con el flag puesto, el motor
+  dibuja y enruta su propia barra nativa (§4.7): no hay overlay del host, ni
+  controles falsos, ni progreso inventado. Sin el flag el nodo no pinta barra y
+  el host conserva la libertad de superponer la suya si lo desea.
 - `autoplay` se honra siempre, también sin `muted`: esto es una app de
   escritorio, no un navegador, así que no hay política de gesto de usuario.
   Se documenta como desviación deliberada de la web.
@@ -196,8 +193,8 @@ typedef struct {
 | 1 | `metadata` | se abre y se hace `probe` (duración/streams) al cargar; sin decode |
 | 2 | `auto` | se abre, `probe` y se decodifica el primer frame (queda en pausa) |
 
-El default es `1`: el póster se ve y la duración está disponible para el
-overlay del host sin gastar decode.
+El default es `1`: el póster se ve y la duración está disponible para la barra
+nativa (§4.7) sin gastar decode.
 
 **Nodo reproductor sin fuente (`src = 0`).** Un `<video>` puede declararse sin
 `src` para que el host lo use como reproductor: el documento reserva la caja, el
@@ -1296,6 +1293,113 @@ sink import_native -- VideoProcessorBlt --> BGRA ring texture
 4. El renderer no guarda `wn_media_session *`; solo ids de textura. Cuando la
    sesión muere, el `wn_media_host` llama `release_texture` de todos sus ids.
 
+### 4.7 Controles nativos (E8)
+
+Un nodo `video` con `WN_MEDIA_FLAG_CONTROLS` pinta y enruta su propia barra.
+El módulo es **interno** (`src/runtime/media/media_controls.c/.h`): no añade
+funciones públicas, no toca el blob y no guarda estado en el documento. La barra
+lee posición, duración, volumen, mute y estado de la **sesión viva**; no tiene
+reloj, progreso ni animación propios.
+
+#### 4.7.1 Layout
+
+La barra se calcula desde la **caja de contenido** del nodo (padding descontado),
+no desde el frame escalado:
+
+- Alto: `clamp(0.16 * alto_caja, 20 px, 40 px)`; si el alto de la caja es menor,
+  la barra ocupa la caja. Ancho: todo el contenido.
+- Si el contenido mide menos de **72 × 18 px**, no se pinta barra (el nodo
+  conserva póster/placeholder y el host puede superponer la suya).
+- Escala interna: padding, botones, pista y knob se derivan del alto de la barra;
+  una caja de 160 × 90 produce una barra de 20 px con seek utilizable.
+- Orden de izquierda a derecha: **play/pause**, **tiempo**, **seek**,
+  **volumen**, **mute**. El seek es flexible. Si el ancho no alcanza, primero se
+  omite el tiempo y después el volumen; el seek conserva un mínimo de 12 px o se
+  deshabilita.
+- Todos los rects quedan dentro de la barra, la barra dentro de la caja y el
+  conjunto se recorta con el clip efectivo del ítem (viewport ∩ overflow de los
+  ancestros). `object-fit` solo cambia los UV del frame: la barra se ancla a la
+  caja del elemento, igual que en HTML, y nunca se sale del nodo.
+
+#### 4.7.2 Pintado
+
+- La geometría va a una **lista de batches overlay** propia, compartiendo el
+  array de vértices sólidos. Los renderers la reproducen **después del frame de
+  vídeo** y antes del texto normal, de modo que la barra queda encima de la
+  imagen sin tapar el vídeo con la pasada sólida histórica.
+- Los rects redondeados usan `wn_paint_box` (misma matemática que bordes y
+  placeholders). El texto (`0:08 / 0:10`) usa el atlas y la vtable de texto del
+  motor; no hay copy ni i18n en el core.
+- La opacidad del ítem y los grupos `opacity < 1` se aplican igual que al resto
+  del nodo. La barra respeta el clip y el `border-radius` del ítem.
+- **Siempre visible**: no hay auto-hide, ni temporizadores, ni ticks extra. Si la
+  sesión está pausada, la barra no se mueve; si está reproduciendo, el host ya
+  pide frames por el reloj de la sesión.
+- Paleta: fondo oscuro translúcido, iconos claros, pista translúcida y relleno
+  claro. En **ERROR** el fondo y la pista pasan a tonos rojizos. En
+  **IDLE/OPENING** (no listo) los iconos y pistas se atenúan. El foco de teclado
+  añade una línea de acento en el borde superior de la barra.
+
+#### 4.7.3 Mapa de estado
+
+| Estado de sesión | Barra | Play/pause | Seek | Mute/volumen |
+|---|---|---|---|---|
+| `IDLE`, `OPENING` | visible, atenuada | deshabilitado | deshabilitado | deshabilitado |
+| `PAUSED` | visible | habilitado (play) | habilitado | habilitado |
+| `PLAYING` | visible | habilitado (pause) | habilitado | habilitado |
+| `BUFFERING` | visible | habilitado (pause) | habilitado | habilitado |
+| `SEEKING` | visible | deshabilitado | habilitado | habilitado |
+| `ENDED` | visible | habilitado (replay) | habilitado | habilitado |
+| `ERROR` | visible, paleta de error | deshabilitado | deshabilitado | deshabilitado |
+
+- Sin duración conocida, el tiempo de duración es `--:--` y el seek queda
+  deshabilitado (el resto de la barra sigue visible).
+- `muted` dibuja el altavoz tachado y deja el relleno de volumen a cero; el
+  `volume` real se conserva para el desmute.
+- Un nodo **sin fuente** o un proveedor que falla acaba en `ERROR` o `IDLE`
+  según el caso: en ambos se pinta la barra atenuada/roja si hay sitio. No se
+  finge reproducción ni se oculta el estado.
+- Formato de tiempo: `M:SS` y `H:MM:SS` a partir de una hora. El valor sale del
+  reloj de la sesión; en pausa no cambia.
+
+#### 4.7.4 Interacción y enrutado
+
+- El hit test resuelve primero el nodo superior pintado bajo el puntero y, si es
+  un `video` con controles, comprueba la barra **antes** del nodo DOM/vídeo. Un
+  press sobre play/seek/mute/volumen devuelve el nodo de vídeo como target, no
+  entra en la máquina press/select y **no** burbujea a un ancestro accionable.
+- `pointer_down`: play/pause alterna; mute alterna; seek y volumen fijan el
+  valor y arrancan un drag. `pointer_move`: el drag se mantiene aunque el
+  puntero salga de la barra y el valor se **clampa** al rango. `pointer_up`:
+  aplica el último valor y termina el drag. `pointer_leave`: cancela el drag.
+- Seek: `t = clamp((x - seek.x) / seek.w, 0, 1)` y
+  `wn_core_media_seek(t * duration)`; el core vuelve a clampar contra la
+  duración. Volumen: `wn_core_media_set_volume(t)` (0..1). Mute:
+  `wn_core_media_set_muted(!muted)`. No se escribe ningún campo del blob.
+- Clicar fuera de la barra (incluido el frame) sigue el camino DOM normal y no
+  mueve la posición. En `ERROR`/no listo la barra se traga el clic pero no
+  ejecuta acciones.
+- **Foco y teclado**: un press dentro del nodo (barra o frame) da el foco de
+  media interno a ese vídeo; otro press interactivo lo libera. Con ese foco,
+  **Space** alterna play/pause si la sesión está lista. Un input de texto
+  enfocado gana siempre: Space inserta un espacio. No hay foco por Tab, ni
+  flechas, ni atajos específicos de host en esta ola.
+- El foco y el drag viven en el registro de media del nodo, así que cerrar,
+  reemplazar el documento o eliminar el nodo los limpia con la sesión.
+
+#### 4.7.5 Límites de esta ola
+
+- Sin fullscreen, PiP, velocidad de reproducción, menú de subtítulos/audio ni
+  selección de pista desde la barra.
+- Sin auto-hide ni barra flotante al hover: siempre visible mientras el flag
+  `controls` esté puesto y la caja tenga tamaño suficiente.
+- Sin iconos vectoriales externos: play, pausa, altavoz y mute son geometría del
+  motor; el tiempo es texto del atlas.
+- La barra no es un nodo del DOM: no participa en `z-index`, selección de texto
+  ni accesibilidad más allá del propio nodo `video`.
+- Evidencia: `media_controls_test` + `verify_media_controls.py` (layout 960 y
+  160 px, regiones, drag con clamp, teclado, estados y PNGs 1280×720 / 160×90).
+
 ---
 
 ## 5. Audio
@@ -1552,6 +1656,7 @@ vtable o un backend falso, y el backend real queda como smoke.
 | `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8) |
 | `tests/media/media_blob_test.c` | blob v7: `src = 0` aceptado; src vacío/con esquema, flags, reserved, preload y asociación rechazados |
 | `tests/media/media_layout_test.c` | layout `object-fit` + `300×150` default + póster; ningún batch con `texture == 0` |
+| `tests/media/media_controls_test.c` + `verify_media_controls.py` | **E8**: barra nativa — layout a 960 y 160 px, regiones play/mute/seek/volumen, play/pause real, seek con click/drag y clamp, volumen/mute, Space con foco, sin fall-through al DOM, estados IDLE/ERROR y PNGs 1280×720 + 160×90 |
 | `tests/media/clock_test.c` | **pendiente (E5)**: sink de audio falso y reloj de audio |
 | `tests/media/drop_test.c` | **pendiente (E5)**: 23.976/24/25/29.97/60 con reloj falso |
 | `tests/media/upload_test.c` | **pendiente (E5)**: NV12/P010/RGBA con readback |
@@ -1635,8 +1740,8 @@ actualizado.
    virtual inyectable, buffering, frame drop, `seek`, `loop`, eventos y
    auto-open por `preload`/`autoplay`. **Inline** y sin locks; el hilo por
    sesión es E4b.
-5. Overlay de controles del host en el demo (`examples/media.c`), no en el
-   core: pendiente.
+5. Controles nativos en el core (E8, §4.7): la barra la pinta y enruta el
+   motor; el host ya no necesita un overlay propio.
 
 Gate B: los tests de §8.1 en verde en D3D11 (el sink wgpu es E4b); `ctest`
 pasa sin proveedor real; el frame sintético se ve en un PNG offscreen y no hay
@@ -1673,6 +1778,8 @@ src/runtime/
   media/
     media_registry.c           cadena, prioridades, allowlist, carga de plugin
     media_core.c               control público + driver de sesión (inline/worker)
+    media_controls.c           barra nativa <video controls> (layout/hit/paint)
+    media_controls.h           contrato interno de la barra (sin ABI pública)
     media_null.c               proveedor nulo (siempre)
     media_test.c               proveedor sintético (solo tests, nunca en CMake)
     media_mf.c                 proveedor Media Foundation (E5a, Windows)
@@ -1876,12 +1983,13 @@ resuelve regenerando, nunca a mano.
      cerrada.
    Recomendación: (b) en fase B, (a) en fase C con métricas por proveedor.
 
-4. **¿Controles dentro del motor o overlay del host?**
-   - (a) Overlay del host (fase A/B): cero coste en el core, cada app hace su
-     piel; el documento solo declara `controls`.
-   - (b) Controles del motor: consistencia y accesibilidad gratis, pero exige
-     hit regions, foco, teclado, i18n y un diseño propio.
-   Recomendación: (a) hasta que un segundo consumidor pida (b).
+4. **¿Controles dentro del motor o overlay del host? — RESUELTO (E8): motor.**
+   La opción (a) (overlay del host) era la recomendación de la fase A/B, pero
+   duplicaba estado, permitía controles falsos y no tenía hit regions ni foco
+   comunes. E8 implementa (b): `media_controls.c` dibuja y enruta la barra
+   nativa desde la sesión, sin overlay, sin ABI pública nueva y sin copy/i18n en
+   el core. El coste es el documentado en §4.7; el host puede seguir sin usar el
+   flag `controls` y superponer su propia UI.
 
 5. **¿La galería añade `<video>` y cuándo se descongela el documento?**
    Ver §11. Es un bloqueante de integración, no una razón para simularlo.

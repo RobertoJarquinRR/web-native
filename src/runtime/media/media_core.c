@@ -508,6 +508,7 @@ static void media_reset_node(wn_core *core, WnMediaNode *m)
     m->intrinsic_h = 0.0f;
     m->presented = 0;
     m->dropped = 0;
+    m->control_drag = 0;   /* close cancels a native-controls drag */
 }
 
 static void media_fail(wn_core *core, int node, WnMediaNode *m, int status,
@@ -518,6 +519,7 @@ static void media_fail(wn_core *core, int node, WnMediaNode *m, int status,
     m->error = status;
     m->auto_open = 0;
     m->position_us = 0;
+    m->control_drag = 0;
     media_queue_event(core, node, WN_MEDIA_EVENT_ERROR, WN_MEDIA_STATE_ERROR,
                       status, m->position_us, m->duration_us, detail);
     core->dirty = 1;

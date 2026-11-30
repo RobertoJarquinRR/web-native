@@ -807,6 +807,9 @@ wn_core *wn_core_create(const wn_document *document)
     c->image_batch_capacity = count > 0 ? count : 1;
     c->image_batches = (wn_image_batch *)calloc(
         (size_t)c->image_batch_capacity, sizeof(wn_image_batch));
+    c->overlay_batch_capacity = count > 0 ? count : 1;
+    c->overlay_batches = (wn_draw_batch *)calloc(
+        (size_t)c->overlay_batch_capacity, sizeof(wn_draw_batch));
 
     if (c->nodes == NULL || c->names == NULL || c->generation == NULL ||
         c->alive == NULL ||
@@ -826,7 +829,8 @@ wn_core *wn_core_create(const wn_document *document)
         c->class_count == NULL || c->classes == NULL ||
     c->vertices == NULL || c->solid_batches == NULL ||
         c->glyph_vertices == NULL || c->glyph_batches == NULL ||
-        c->image_vertices == NULL || c->image_batches == NULL) {
+        c->image_vertices == NULL || c->image_batches == NULL ||
+        c->overlay_batches == NULL) {
         wn_set_error("wn_core_create: out of memory for the node arena");
         wn_core_destroy(c);
         return NULL;
@@ -1954,6 +1958,7 @@ void wn_core_destroy(wn_core *core)
     wn_free_(core->image_vertices);
     wn_free_(core->image_batches);
     wn_free_(core->video_batches);
+    wn_free_(core->overlay_batches);
     wn_media_registry_destroy(core->media_registry);
     wn_free_(core);
     wn_document_release((wn_document *)document);
