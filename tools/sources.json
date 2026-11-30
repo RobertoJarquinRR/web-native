@@ -21,6 +21,7 @@
       "src/runtime/core/paint/primitives.c",
       "src/runtime/core/paint/state.c",
       "src/runtime/core/scroll.c",
+      "src/runtime/core/size_override.c",
       "src/runtime/core/wn_core.c",
       "src/runtime/document/wn_blob.c",
       "src/runtime/document/wn_document_classes.c",
@@ -79,7 +80,8 @@
       "src/runtime/wn_view.c"
     ],
     "app": [
-      "src/runtime/wn_app.c"
+      "src/runtime/wn_app.c",
+      "src/runtime/wn_app_nodes.c"
     ],
     "host": [
       "src/runtime/host_win32.c"

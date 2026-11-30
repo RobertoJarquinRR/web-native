@@ -458,11 +458,14 @@ body { margin: 0; }
         diag_text(&diagnostics, true)
     );
 
+    // `background` keeps its alpha now: the two translucent rows below used to
+    // collapse to opaque colours (the defect `background` shipped with) and now
+    // carry the eight-digit form the blob already understands.
     for (id, background) in [
         ("fb1", "#663399"),
         ("fb2", "#ff0000"),
-        ("fb3", "#008000"),
-        ("fb4", "#000000"),
+        ("fb3", "#00800080"),
+        ("fb4", "#00000080"),
     ] {
         let node = node_with_id(&tree, id);
         assert_eq!(

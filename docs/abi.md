@@ -96,7 +96,8 @@ pinta. No hay `commit` separado.
 
 | Función | Uso |
 |---|---|
-| `wn_node_set_size(app, node, width, height)` | fija el ancho/alto CSS del nodo; `WN_AUTO` restaura el valor compilado |
+| `wn_node_set_size(app, node, width, height)` | fija el ancho/alto CSS del nodo en px; `WN_AUTO` restaura el valor compilado |
+| `wn_node_set_size_pct(app, node, width_pct, height_pct)` | fija el ancho/alto en porcentaje (100 = toda la base); `WN_AUTO` por eje restaura el par compilado. Aditivo v8 |
 | `wn_node_set_position(app, node, x, y)` | fija `left`/`top` en px de un nodo posicionado; `WN_AUTO` restaura el par compilado |
 
 - `WN_AUTO` es `-1.0e6f`, fuera de cualquier coordenada real. En tamaño,
@@ -105,6 +106,13 @@ pinta. No hay `commit` separado.
   `>= 0`; `0` es válido y colapsa la caja.
 - El tamaño usa el mismo box que CSS: respeta `box-sizing`, padding y márgenes
   compilados. No cambia `position`, `display` ni el tipo de nodo.
+- `set_size_pct` resuelve el porcentaje contra la misma base que un `width: %`
+  compilado (el content box del containing block) y layout lo vuelve a resolver
+  en cada pase, así que un resize no necesita llamada del host. `0` es legal y
+  deja el eje a tamaño cero; los valores `> 100` también, porque CSS no recorta
+  porcentajes. Un porcentaje negativo distinto de `WN_AUTO`, `NaN` o infinito
+  devuelve `WN_ERR_INVALID_ARGUMENT` sin tocar la geometría, y `WN_AUTO` restaura
+  solo ese eje (para soltar ambos, `wn_node_set_size(WN_AUTO, WN_AUTO)`).
 - `set_position` exige un nodo posicionado (`relative`, `absolute`, `fixed` o
   `sticky`). `x`/`y` se resuelven contra el containing block que ya tenga el
   nodo; en cada eje el lado opuesto (`right`/`bottom`) se limpia, igual que una
@@ -504,10 +512,10 @@ private static partial nint wn_node_get_value(nint app, ulong node);
   host, pero el runtime renderiza el documento `.wnui` compilado. **No hay
   parser HTML/CSS en runtime**; cambiar la página requiere recompilar el blob
   (`frontend-rust --emit-blob`) o cargar otro `.wnui`.
-- Los overrides de layout (`wn_node_set_size`/`wn_node_set_position`) solo
-  mueven `width`/`height` y los insets `left`/`top` de un nodo ya posicionado;
-  no cambian `position`, márgenes, padding, `display` ni el resto de propiedades
-  CSS. No se persisten en el `.wnui`.
+- Los overrides de layout (`wn_node_set_size`/`wn_node_set_size_pct`/
+  `wn_node_set_position`) solo mueven `width`/`height` y los insets `left`/`top`
+  de un nodo ya posicionado; no cambian `position`, márgenes, padding, `display`
+  ni el resto de propiedades CSS. No se persisten en el `.wnui`.
 - `set_text` acepta cualquier UTF-8: el runtime shapea y rasteriza el texto. El
   documento solo lleva cadena, familia, tamaño, peso y `line-height`.
 - `set_image` conserva el tamaño intrínseco compilado hasta que el host llame

@@ -463,8 +463,16 @@ int wn_core_media_take_event(wn_core *core, int *node_index, int *type,
 /* ABI v7: runtime geometry overrides. 0 ok, -1 invalid argument. A negative
  * size (including WN_AUTO) restores the compiled axis; a position requires a
  * non-static node and WN_AUTO restores the compiled inset pair of that axis.
- * Both mark layout dirty. */
+ * Both mark layout dirty.
+ *
+ * ABI v8 additive: wn_core_set_size_pct() takes percentages instead of px.
+ * Layout resolves them against the same containing-block content box a compiled
+ * `width: %` uses; WN_AUTO restores the compiled pair, other negatives and
+ * non-finite values are rejected, and 0 is a legal zero-sized axis (stored as
+ * 0 px because the layout uses pct == 0 as "no percentage"). */
 int wn_core_set_size(wn_core *core, int node, float width, float height);
+int wn_core_set_size_pct(wn_core *core, int node, float width_pct,
+                         float height_pct);
 int wn_core_set_position(wn_core *core, int node, float x, float y);
 
 /* ABI v7: runtime style overrides. 0 ok, -1 invalid argument, -2 out of memory.

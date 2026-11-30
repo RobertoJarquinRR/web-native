@@ -4,9 +4,10 @@
  */
 #include "webnative.h"
 #include "wn_app.h"
+#include "wn_app_internal.h"
 #include "wn_host.h"
-#include "wn_view.h"
 #include "wn_internal.h"
+#include "wn_view.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -14,30 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-struct wn_app {
-    const wn_host_ops *host_ops;
-    void *host;
-    wn_view *view;
-    char *title;
-    int width;
-    int height;
-    int loaded;
-    int closed;
-    int failed;
-    int max_frames;
-    int frames;
-    int resize_demo;
-    int demo_stage;
-    int caret_blink;
-    int tick_ms;
-    double created_ms;
-    wn_event_cb callback;
-    void *userdata;
-    wn_media_event_cb media_callback;
-    void *media_userdata;
-    wn_app_stats stats;
-};
 
 /* The host timer only runs while a text input owns the focus. */
 static void app_sync_caret_blink(wn_app *app)
@@ -340,8 +317,9 @@ static wn_node_id app_node_handle(const wn_app *app, int index)
     return app != NULL ? wn_view_handle(app->view, index) : WN_NODE_INVALID;
 }
 
-/* Validates an ABI handle against the live slot and its generation. */
-static int app_node_index(const wn_app *app, wn_node_id node)
+/* Validates an ABI handle against the live slot and its generation. Shared
+ * with wn_app_nodes.c through wn_app_internal.h. */
+int wn_app_node_index(const wn_app *app, wn_node_id node)
 {
     if (app == NULL || app->view == NULL) {
         return -1;
@@ -358,7 +336,7 @@ wn_node_id wn_node_parent(wn_app *app, wn_node_id node)
         wn_set_error("wn_node_parent: app is NULL");
         return WN_NODE_INVALID;
     }
-    index = app_node_index(app, node);
+    index = wn_app_node_index(app, node);
     if (index < 0) {
         return WN_NODE_INVALID;
     }
@@ -376,7 +354,7 @@ wn_node_id wn_node_first_child(wn_app *app, wn_node_id node)
         wn_set_error("wn_node_first_child: app is NULL");
         return WN_NODE_INVALID;
     }
-    index = app_node_index(app, node);
+    index = wn_app_node_index(app, node);
     if (index < 0) {
         return WN_NODE_INVALID;
     }
@@ -400,7 +378,7 @@ wn_node_id wn_node_next_sibling(wn_app *app, wn_node_id node)
         wn_set_error("wn_node_next_sibling: app is NULL");
         return WN_NODE_INVALID;
     }
-    index = app_node_index(app, node);
+    index = wn_app_node_index(app, node);
     if (index < 0) {
         return WN_NODE_INVALID;
     }
@@ -420,26 +398,6 @@ wn_status wn_node_set_visible(wn_app *app, wn_node_id node, int visible)
         return WN_ERR_INVALID_ARGUMENT;
     }
     return wn_view_set_visible(app->view, node, visible);
-}
-
-wn_status wn_node_set_image(wn_app *app, wn_node_id node, const char *path)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_image: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_image(app->view, node, path);
-}
-
-wn_status wn_node_set_text(wn_app *app, wn_node_id node, const char *utf8)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_text: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_node_text(app->view, node, utf8);
 }
 
 wn_node_id wn_node_clone(wn_app *app, wn_node_id template_node, wn_node_id parent)
@@ -584,103 +542,11 @@ wn_status wn_app_blur_input(wn_app *app)
     return status;
 }
 
-wn_status wn_node_set_image_size(wn_app *app, wn_node_id node,
-                                 float width, float height)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_image_size: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_image_size(app->view, node, width, height);
-}
-
-/* ------------------------------------------------- layout overrides (ABI v7) */
-
-wn_status wn_node_set_size(wn_app *app, wn_node_id node,
-                           float width, float height)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_size: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_size(app->view, node, width, height);
-}
-
-wn_status wn_node_set_position(wn_app *app, wn_node_id node, float x, float y)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_position: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_position(app->view, node, x, y);
-}
-
-/* --------------------------------------------------- style overrides (v7) */
-
-wn_status wn_node_set_color(wn_app *app, wn_node_id node, uint32_t argb)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_color: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_color(app->view, node, argb);
-}
-
-wn_status wn_node_set_background(wn_app *app, wn_node_id node, uint32_t argb)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_background: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_background(app->view, node, argb);
-}
-
-wn_status wn_node_set_font_family(wn_app *app, wn_node_id node,
-                                  const char *family)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_font_family: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_font_family(app->view, node, family);
-}
-
-wn_status wn_node_set_font_size(wn_app *app, wn_node_id node, float size)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_font_size: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_font_size(app->view, node, size);
-}
-
-wn_status wn_node_set_font_weight(wn_app *app, wn_node_id node, int weight)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_set_font_weight: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_set_font_weight(app->view, node, weight);
-}
-
-wn_status wn_node_reset_style(wn_app *app, wn_node_id node, uint32_t fields)
-{
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_reset_style: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    return wn_view_reset_style(app->view, node, fields);
-}
-
+/* The view owns the live core; wn_view_core() hands it out as const because a
+ * caller must never destroy or replace it. A layout override mutates that same
+ * core in place (exactly like wn_view_set_size does inside the view), and the
+ * view picks the change up through wn_core_dirty() on the next frame, so the
+ * const cast is contained to this ABI-layer call. */
 wn_status wn_app_set_font_family(wn_app *app, const char *family, int recursive)
 {
     wn_clear_error();
@@ -839,7 +705,7 @@ wn_status wn_node_media_select_subtitle(wn_app *app, wn_node_id node,
         wn_set_error("wn_node_media_select_subtitle: app is NULL");
         return WN_ERR_INVALID_ARGUMENT;
     }
-    index = app_node_index(app, node);
+    index = wn_app_node_index(app, node);
     if (index < 0) {
         wn_set_error("wn_node_media_select_subtitle: node handle is not alive");
         return WN_ERR_INVALID_ARGUMENT;
@@ -862,7 +728,7 @@ wn_status wn_node_media_set_subtitle_delay(wn_app *app, wn_node_id node,
         wn_set_error("wn_node_media_set_subtitle_delay: app is NULL");
         return WN_ERR_INVALID_ARGUMENT;
     }
-    index = app_node_index(app, node);
+    index = wn_app_node_index(app, node);
     if (index < 0) {
         wn_set_error("wn_node_media_set_subtitle_delay: node handle is not "
                      "alive");
