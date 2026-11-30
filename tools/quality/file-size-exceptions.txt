@@ -8,7 +8,6 @@
 # See docs/quality.md and tools/quality/check_sizes.py.
 src/frontend/src/cli/subset.rs 2572 frontend CLI subset; split after the runtime waves
 src/runtime/renderer_wgpu.c 2505 wgpu mirror of D3D11; split in M6
-src/runtime/media/media_mf.c 2435 Media Foundation provider; split in M3
 src/runtime/wn_view.c 2424 embedded API composition; split in M5
 src/runtime/core/layout.c 2114 layout engine; split in M4
 src/runtime/core/wn_core.c 1013 builtin, lifecycle and style/geometry overrides; model moved to core/model (M3a)

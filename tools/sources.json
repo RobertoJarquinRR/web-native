@@ -83,7 +83,10 @@
       "src/runtime/renderer_wgpu_stub.c"
     ],
     "media_mf": [
-      "src/runtime/media/media_mf.c"
+      "src/runtime/media/mf/decoder.c",
+      "src/runtime/media/mf/formats.c",
+      "src/runtime/media/mf/provider.c",
+      "src/runtime/media/mf/snapshot.c"
     ],
     "media_test": [
       "src/runtime/media/media_test.c"
