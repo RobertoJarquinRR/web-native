@@ -156,6 +156,15 @@ target_link_libraries(webnative PRIVATE ${WN_LINK_LIBS})
 
 add_executable(runtime_r2
     runtime_r2.c
+    tools/runtime/state.c
+    tools/runtime/support.c
+    tools/runtime/render.c
+    tools/runtime/report.c
+    tools/runtime/fixtures.c
+    tools/runtime/states.c
+    tools/runtime/window.c
+    tools/runtime/demo_dynamic.c
+    tools/runtime/input.c
 )
 
 add_executable(abi_smoke 

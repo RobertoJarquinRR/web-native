@@ -12,6 +12,15 @@ from .core import CliError, check_binary, get_build_env, get_paths, get_python_e
 
 RUNTIME_SOURCES = (
     "runtime_r2.c",
+    "tools/runtime/state.c",
+    "tools/runtime/support.c",
+    "tools/runtime/render.c",
+    "tools/runtime/report.c",
+    "tools/runtime/fixtures.c",
+    "tools/runtime/states.c",
+    "tools/runtime/window.c",
+    "tools/runtime/demo_dynamic.c",
+    "tools/runtime/input.c",
     "core/wn_core.c",
     "core/layout.c",
     "core/kind_ops.c",
