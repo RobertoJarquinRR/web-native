@@ -364,8 +364,16 @@ int main(int argc, char **argv)
     check("close during decode reaches IDLE",
           state_of(core, auto_node) == WN_MEDIA_STATE_IDLE);
     wn_media_test_set_read_delay_ms(0);
-    check("close during decode releases every frame",
-          wn_media_test_live_frames() == 0);
+    /* close() drains the ring after it has joined the worker, so the count is
+     * zero immediately and stays zero once any late producer had a chance to
+     * run: a frame published into a session close already drained would keep
+     * its lease and show up here (§3.6 r4/r5). */
+    {
+        int released_now = wn_media_test_live_frames() == 0;
+        thread_sleep_ms(30);
+        check("close during decode releases every frame",
+              released_now && wn_media_test_live_frames() == 0);
+    }
 
     /* Detach budget: a provider that exceeds 500 ms is detached, not awaited. */    wn_media_test_set_read_delay_ms(900);
     check("detach node opens", wn_core_media_open(core, auto_node) == 0);
@@ -393,8 +401,11 @@ int main(int argc, char **argv)
     wn_core_destroy(core);
     /* The detached session is intentionally leaked and may still own up to one
      * decoded ring. Every clean session released its frames above. */
-    check("detached session owns at most its decoded ring",
-          wn_media_test_live_frames() <= 3);
+    {
+        int leftover = wn_media_test_live_frames();
+        check("detached session owns at most its decoded ring",
+              leftover >= 0 && leftover <= 3);
+    }
 
     if (failures != 0) {
         printf("media_thread_test: FAIL (%d checks, %d failed)\n", checks,
