@@ -51,6 +51,7 @@ set(WN_RUNTIME_SOURCES
     media/media_registry.c
     media/media_null.c
     media/media_core.c
+    media/media_subtitles.c
     text/text_runtime.c
     text/text_atlas.c
     text/text_directwrite.cpp

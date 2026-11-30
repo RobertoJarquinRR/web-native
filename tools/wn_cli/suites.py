@@ -24,6 +24,7 @@ RUNTIME_SOURCES = (
     "media/media_registry.c",
     "media/media_null.c",
     "media/media_core.c",
+    "media/media_subtitles.c",
     "wn_view.c",
     "wn_app.c",
     "renderer_wgpu.c",
@@ -1816,6 +1817,19 @@ def run_media() -> int:
     thread_text = _run(thread_exe, [str(blob)], out)
     _expect(thread_text, ["media_thread_test: PASS"], "media thread test")
     _expect_checks(thread_text, "media_thread_test", 40)
+
+    log_step("media: E7a SRT/WebVTT parser, offsets and seek lookup")
+    subs_exe = out / "subtitles_test.exe"
+    _compile(
+        subs_exe,
+        [suite / "subtitles_test.c",
+         runtime / "media" / "media_subtitles.c",
+         runtime / "wn_common.c"],
+        [get_paths().root / "include", runtime],
+    )
+    subs_text = _run(subs_exe, [], out)
+    _expect(subs_text, ["subtitles_test: PASS"], "subtitles test")
+    _expect_checks(subs_text, "subtitles_test", 160)
 
     log_step("media: Media Foundation H.264 MP4 (worker + D3D11 offscreen)")
     fixtures = Path(r"C:\Users\Rober\AppData\Local\Temp\opencode\media-fixtures")

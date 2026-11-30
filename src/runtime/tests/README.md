@@ -17,7 +17,7 @@ python tools\cli.py test suite <nombre>
 | `offscreen` | `offscreen/` | readback, caché de imágenes, D3D11 vs wgpu |
 | `text` | `text/` | contrato de texto (backend falso), medición DirectWrite, atlas, wrapping, documento |
 | `blob` | `blob/` | loader `.wnui`, builtin vs archivo, píxeles (`max=0`) |
-| `media` | `media/` | blob v7 `<video>` (`src=0` incluido), layout/paint, `media_null`, ABI v8, sesión inline + worker, `media_test`, sink RGBA D3D11 y smoke real de Media Foundation |
+| `media` | `media/` | blob v7 `<video>` (`src=0` incluido), layout/paint, `media_null`, ABI v8, sesión inline + worker, `media_test`, sink RGBA D3D11, smoke real de Media Foundation y parser SRT/WebVTT E7a |
 | `dump` | `dump/` | `wnui-dump` texto/JSON, golden y errores de archivo |
 
 Todos los fixtures emiten el documento con `frontend-rust --emit-blob` desde
@@ -88,6 +88,18 @@ E5a añade el hilo por sesión y el decodificador real:
 - Los fixtures MP4/MKV viven en
   `C:\Users\Rober\AppData\Local\Temp\opencode\media-fixtures`; son locales y no
   entran al repo. `media_test` sigue siendo el golden determinista.
+
+E7a añade el parser de subtítulos, todavía sin overlay:
+
+- `media_subtitles.c` (+ cabecera interna) parsea SRT y WebVTT desde memoria o
+  archivo, indexa cues en µs, aplica un delay firmado en el lookup y resuelve
+  el conjunto activo y el siguiente cue por búsqueda binaria.
+- `subtitles_test.c` cubre SRT/VTT, BOM, CRLF, ids opcionales, multi-línea,
+  solapes y empates estables, cues malformados/invertidos/negativos contados,
+  límites exactos start/end, offsets positivos y negativos, saltos de seek,
+  errores de archivo ausente/corrupto/demasiado grande y fugas en cargas
+  repetidas con los contadores `wn_subtitles_live_*`. 160 checks, compilado
+  con `/W4 /WX`.
 
 ## `dump`
 

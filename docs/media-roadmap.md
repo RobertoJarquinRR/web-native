@@ -3,8 +3,9 @@
 > **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
 > `media_test`, RGBA sink), **E5a (per-session worker + Media Foundation
 > H.264, RGB32→RGBA8)**, **E5a1 (measured playback performance: texture ring,
-> BGRA path, pooled decode, 6-frame queue, seek metrics)** and **E5a.2
-> (one-shot snapshot/thumbnail extraction without a session)** are implemented.
+> BGRA path, pooled decode, 6-frame queue, seek metrics)**, **E5a.2
+> (one-shot snapshot/thumbnail extraction without a session)** and **E7a
+> (SRT/WebVTT parser, cue index, signed delay and seek lookup)** are implemented.
 > This document is the execution plan for the remaining media work.
 > `docs/media-v1.md` remains the contract; this file only sequences it.
 >
@@ -22,7 +23,7 @@
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
 | Frames | BGRA8/RGBA8 upload through a 4-texture ring + `wn_video_batch` on D3D11; wgpu has no video sink |
 | Audio | none (E5b) |
-| Subtitles | none |
+| Subtitles | E7a: SRT/WebVTT parser + cue index in `media_subtitles.c`; no overlay, no ASS/PGS |
 | App player | none; `PlaybackCoordinator` + external fallback only |
 
 What is missing is exactly the real decode/audio/subtitle/UI stack, not the
@@ -59,8 +60,8 @@ they are not promises.
 | **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | Video + audio stay within 20 ms over 60 s |
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | 1080p NV12 frame upload < 2 ms CPU; 10-bit path verified |
 | **E6** | Optional FFmpeg LGPL provider, allowlist load, packaging | E5a/E5c | 3–6 d | MKV/HEVC/AV1 fixture matrix passes with the plugin, and the app still starts without it |
-| **E7** | SRT/VTT parsing, timing, overlay, seek correctness | E5b | 0.5–1 d | Subtitles follow seek within one frame |
-| **E7b** | ASS/SSA via libass, PGS bitmap overlay | E7 | 2–4 d | Styled and bitmap subtitles render correctly |
+| **E7a** | SRT/VTT parser, cue index, signed delay, seek lookup | E5b | 0.5 d | **DONE** — deterministic parse of SRT/VTT, offsets and seek lookups gated by the `media` suite; no overlay |
+| **E7b** | Engine overlay with the text renderer, ASS/SSA via libass, PGS bitmap overlay | E7a | 2–4 d | Subtitles follow seek within one frame and styled/bitmap cues render correctly |
 | **E8** | optional HDR/tonemap on D3D11 (wgpu parked) | E5c | 1–2 d | HDR reference frame, or explicitly deferred |
 
 **MVP:** E5a + A11 + E5b → **4–6 calendar days** for a real player with audio.
@@ -237,10 +238,39 @@ What changed:
 
 ## 8. E7 — subtitles
 
-- SRT/VTT: parse, cue lookup, time offset, seek, language preference.
-- Overlay in the engine (not a fake image) with the existing text renderer;
-  plain style first.
-- ASS/SSA via libass (optional target); PGS bitmap overlay.
+### E7a — parser and cue lookup: DONE (2026-11-29)
+
+- `src/runtime/media/media_subtitles.c` and its internal header: SRT and
+  WebVTT parser, cue index and lookup. No public ABI, no provider, no blob
+  change.
+- SRT `HH:MM:SS,mmm --> HH:MM:SS,mmm`; WebVTT `MM:SS.mmm` /
+  `HH:MM:SS.mmm` with optional settings after the arrow. BOM, CRLF/LF,
+  optional cue ids, multi-line text, overlapping cues and out-of-order
+  files are accepted.
+- Cues are microseconds, immutable and stable-sorted by start. Text is
+  plain UTF-8 with `\n`; only `<i>/<b>/<u>` are stripped. Malformed blocks
+  are skipped and counted with a line-numbered diagnostic.
+- `subtitle_delay_ms` is applied at lookup (`position - offset`), never by
+  mutating cues. Active lookup is binary search plus a prefix max-end scan;
+  `wn_subtitles_next()` schedules the next cue. Seek uses the same path.
+- Limits: 16 MB per file, whole-file UTF-8 validation, no ASS/PGS, no
+  styling, no bidi. WebVTT NOTE/STYLE/REGION blocks count as malformed
+  cues. Embedded MKV text tracks and language selection are not wired yet.
+- Evidence: `media/subtitles_test.c` (160 checks: SRT/VTT, BOM/CRLF, ids,
+  tags, overlaps and stable ties, malformed/negative/inverted skips, exact
+  boundaries, positive/negative offsets, seek jumps, file/missing/corrupt/
+  oversized errors and a repeated-load leak gate on the module's live
+  counters). The `media` suite compiles it with `/W4 /WX`.
+
+### E7b — overlay (not started)
+
+- Draw the active set through `wn_text_ops` over the video box, measure
+  with the existing line-height rules and follow the session clock.
+- Needs: one call per render to `wn_subtitles_active(clock_us, delay_us)`,
+  layout of the joined active text, the background box and a re-layout when
+  the active set changes.
+- ASS/SSA via libass (`media_subass.c`, `WN_MEDIA_LIBASS=ON`) and PGS
+  bitmap overlay stay out of E7a.
 - Subtitle menus in the app read the existing `subtitle_tracks` data.
 
 ## 9. E8 — HDR on D3D11 (wgpu parked)
