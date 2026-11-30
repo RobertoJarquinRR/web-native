@@ -250,6 +250,16 @@ const wn_core *wn_view_core(const wn_view *view)
     return view != NULL ? view->core : NULL;
 }
 
+void wn_view_set_clipboard(wn_view *view, const wn_clipboard_ops *ops)
+{
+    if (view == NULL) {
+        return;
+    }
+    /* NULL restores the desktop backend; the core never touches the clipboard,
+     * so this changes no input semantics, only where the text lands. */
+    view->clipboard = ops;
+}
+
 void wn_view_set_ime(wn_view *view, const wn_ime_ops *ops, void *context)
 {
     if (view == NULL) {

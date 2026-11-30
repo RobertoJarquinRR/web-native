@@ -42,6 +42,10 @@ struct wn_view {
      * so wn_view_replace_document can install it on the replacement core. */
     const wn_ime_ops *ime_ops;
     void *ime_context;
+    /* Clipboard seam (NULL = the desktop default). Suites and demos install
+     * wn_clipboard_memory() so copy/cut/paste never depend on another process
+     * owning the OS clipboard. */
+    const wn_clipboard_ops *clipboard;
     wn_event_cb callback;
     void *userdata;
     /* ABI v8: media events have their own callback family and are drained on

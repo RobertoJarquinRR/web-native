@@ -24,6 +24,28 @@ Todos los fixtures emiten el documento con `frontend-rust --emit-blob` desde
 HTML/CSS y lo embeben como `builtin_blob.h`. No hay árbol JSON intermedio ni
 cabeceras de nodos generadas.
 
+## `input`
+
+El demo ABI (`examples/input.c`) y el demo de ventana
+(`tools/runtime/window.c`) comparten el seam `wn_clipboard_ops`
+(`src/runtime/wn_clipboard.h`): una tabla de `set/get` cuyo valor por defecto
+es el portapapeles real de Windows. La suite pasa `--clipboard=memory` a ambos
+demos, de modo que copy/cut/paste usan un buffer del proceso y el resultado no
+depende de qué otro programa tenga abierto el portapapeles del escritorio. El
+core no cambia: `wn_core_input_copy/cut/paste` siguen recibiendo el buffer del
+llamador y las mismas comprobaciones de selección se ejecutan igual.
+
+Comprobación manual de la integración real, fuera del gate:
+
+```powershell
+# desde src/runtime/tests/input/out, con el escritorio libre
+.\input.exe --frames 8 --clipboard=windows
+```
+
+Debe imprimir `input: clipboard copy + paste = "abca"` e `input: PASS`. Si otro
+proceso mantiene el portapapeles abierto puede fallar: esa dependencia es
+justamente la que la suite ya no tiene, y por eso esta prueba es manual.
+
 ## `text`
 
 `contract_test.c` corre sobre `fake_text.c`, un backend determinista instalado con

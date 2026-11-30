@@ -7,6 +7,7 @@
 #define WN_VIEW_H
 
 #include "webnative.h"
+#include "wn_clipboard.h"
 #include "wn_core.h"
 
 #if defined(__cplusplus)
@@ -145,6 +146,11 @@ wn_status wn_view_media_get_state(wn_view *view, wn_node_id node,
  * restores wn_now_ms(); the view keeps the pair across document replacement. */
 void wn_view_set_media_clock(wn_view *view,
                              int64_t (*now_us)(void *context), void *context);
+
+/* Internal test/demo seam: installs the clipboard used by Ctrl+C/X/V on the
+ * focused input. NULL restores the desktop (Win32) default. The core never
+ * touches the clipboard, so this changes no ABI or input semantics. */
+void wn_view_set_clipboard(wn_view *view, const wn_clipboard_ops *ops);
 
 /* ABI v7 internal: installs the platform IME backend on the view. The backend
  * (ops + opaque context) is retained by the view and re-installed on the core

@@ -102,7 +102,8 @@
       "src/runtime/view/lifecycle.c",
       "src/runtime/view/media.c",
       "src/runtime/view/node.c",
-      "src/runtime/view/render.c"
+      "src/runtime/view/render.c",
+      "src/runtime/wn_clipboard.c"
     ],
     "app": [
       "src/runtime/wn_app.c",
