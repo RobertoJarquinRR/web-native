@@ -14,6 +14,7 @@
       "src/runtime/core/model/text.c",
       "src/runtime/core/paint.c",
       "src/runtime/core/scroll.c",
+      "src/runtime/core/size_override.c",
       "src/runtime/core/wn_core.c",
       "src/runtime/document/wn_blob.c",
       "src/runtime/media/media_controls.c",
@@ -71,7 +72,8 @@
       "src/runtime/wn_view.c"
     ],
     "app": [
-      "src/runtime/wn_app.c"
+      "src/runtime/wn_app.c",
+      "src/runtime/wn_app_nodes.c"
     ],
     "host": [
       "src/runtime/host_win32.c"
