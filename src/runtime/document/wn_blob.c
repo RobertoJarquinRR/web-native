@@ -4,99 +4,14 @@
 
 #include "webnative.h"
 #include "document/wn_blob.h"
+#include "document/wn_blob_map.h"
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
-
-typedef struct {
-    void *mapping;
-    void *mapping_handle;
-    const unsigned char *data;
-    size_t size;
-} WnBlobMap;
 
 _Static_assert(sizeof(WnBlobStateRecord) == 8, "WnBlobStateRecord must stay 8 bytes");
 _Static_assert(sizeof(WnBlobStateStyle) == 16, "WnBlobStateStyle must stay 16 bytes");
 _Static_assert(sizeof(WnBlobTextExtras) == 8, "WnBlobTextExtras must stay 8 bytes");
 _Static_assert(sizeof(WnBlobMediaRecord) == 16, "WnBlobMediaRecord must stay 16 bytes");
-static int blob_map_open(WnBlobMap *map, const char *path)
-{
-    memset(map, 0, sizeof(*map));
-#if defined(_WIN32)
-    {
-        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                                  FILE_ATTRIBUTE_NORMAL, NULL);
-        LARGE_INTEGER length;
-        HANDLE mapping;
-        if (file == INVALID_HANDLE_VALUE) {
-            return 1;
-        }
-        if (!GetFileSizeEx(file, &length) || length.QuadPart <= 0 ||
-            (uint64_t)length.QuadPart > (uint64_t)(size_t)-1) {
-            CloseHandle(file);
-            return 1;
-        }
-        mapping = CreateFileMappingA(file, NULL, PAGE_READONLY, 0, 0, NULL);
-        CloseHandle(file);
-        if (mapping == NULL) {
-            return 1;
-        }
-        map->data = (const unsigned char *)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-        if (map->data == NULL) {
-            CloseHandle(mapping);
-            return 1;
-        }
-        map->mapping = (void *)map->data;
-        map->mapping_handle = (void *)mapping;
-        map->size = (size_t)length.QuadPart;
-        return 0;
-    }
-#else
-    {
-        FILE *file = fopen(path, "rb");
-        long length;
-        unsigned char *buffer;
-        if (file == NULL) {
-            return 1;
-        }
-        if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) <= 0 ||
-            fseek(file, 0, SEEK_SET) != 0) {
-            fclose(file);
-            return 1;
-        }
-        buffer = (unsigned char *)malloc((size_t)length);
-        if (buffer == NULL || fread(buffer, 1, (size_t)length, file) != (size_t)length) {
-            free(buffer);
-            fclose(file);
-            return 1;
-        }
-        fclose(file);
-        map->data = buffer;
-        map->mapping = buffer;
-        map->size = (size_t)length;
-        return 0;
-    }
-#endif
-}
-
-static void blob_map_close(WnBlobMap *map)
-{
-#if defined(_WIN32)
-    if (map->mapping != NULL) {
-        UnmapViewOfFile(map->mapping);
-    }
-    if (map->mapping_handle != NULL) {
-        CloseHandle((HANDLE)map->mapping_handle);
-    }
-#else
-    free(map->mapping);
-#endif
-    memset(map, 0, sizeof(*map));
-}
 
 static const WnBlobSection *find_section(const WnBlobSection *sections, uint32_t count,
                                          uint32_t id, uint32_t file_size, uint32_t *out_size)
@@ -177,7 +92,7 @@ static void document_free(wn_document *document)
         map.mapping_handle = document->mapping_handle;
         map.data = NULL;
         map.size = 0;
-        blob_map_close(&map);
+        wn_blob_map_close(&map);
     }
     free(document);
 }
@@ -966,13 +881,13 @@ wn_document *wn_document_load_blob(const char *path)
     WnBlobMap map;
     wn_document *document;
 
-    if (path == NULL || blob_map_open(&map, path) != 0) {
+    if (path == NULL || wn_blob_map_open(&map, path) != 0) {
         wn_set_error("wn_document_load_blob: cannot open %s", path != NULL ? path : "(null)");
         return NULL;
     }
     document = blob_parse(map.data, map.size, &map, path);
     if (document == NULL) {
-        blob_map_close(&map);
+        wn_blob_map_close(&map);
     }
     return document;
 }
