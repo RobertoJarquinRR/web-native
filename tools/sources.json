@@ -92,6 +92,7 @@
     ],
     "view": [
       "src/runtime/media_composition.c",
+      "src/runtime/wn_clipboard.c",
       "src/runtime/wn_view.c"
     ],
     "app": [

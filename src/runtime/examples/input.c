@@ -17,6 +17,7 @@
  */
 #include "webnative.h"
 #include "wn_app.h"
+#include "wn_clipboard.h"
 #include "wn_view.h"
 
 #include <stdio.h>
@@ -138,6 +139,7 @@ int main(int argc, char **argv)
 {
     int frames = 8;
     int i;
+    const wn_clipboard_ops *clipboard = NULL; /* NULL = the desktop default */
     wn_config config;
     wn_status status;
     wn_app_stats stats;
@@ -146,8 +148,14 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             frames = parse_int(argv[++i], frames);
+        } else if (strncmp(argv[i], "--clipboard=", 12) == 0) {
+            clipboard = wn_clipboard_by_name(argv[i] + 12);
+            if (clipboard == NULL) {
+                fprintf(stderr, "input: --clipboard expects windows or memory\n");
+                return 2;
+            }
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("usage: input.exe [--frames N]\n");
+            printf("usage: input.exe [--frames N] [--clipboard=windows|memory]\n");
             return 0;
         }
     }
@@ -234,6 +242,9 @@ int main(int argc, char **argv)
         wn_app_destroy(g_app);
         return 1;
     }
+    /* Suites pass --clipboard=memory; the default keeps the real Win32
+     * clipboard for the manual integration check. */
+    wn_view_set_clipboard(g_view, clipboard);
     (void)wn_app_on_event(g_app, on_event, NULL);
     inject_click(16.0f + 160.0f, 16.0f + 17.0f);
     if (!wn_view_input_focused(g_view)) {

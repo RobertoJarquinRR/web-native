@@ -17,6 +17,7 @@
 #include <wchar.h>
 
 #include "document/wn_document_internal.h"
+#include "wn_clipboard.h"
 #include "wn_core.h"
 #include "wn_internal.h"
 #include "wn_view.h"
@@ -43,6 +44,7 @@ extern int g_window_height;
 extern int g_max_frames;
 extern int g_resize_demo;
 extern int g_input_demo;
+extern const wn_clipboard_ops *g_clipboard; /* NULL = desktop clipboard */
 
 #define g_rects (wn_core_rects(g_core, NULL))
 #define g_hover (wn_core_hover(g_core))

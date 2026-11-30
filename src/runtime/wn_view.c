@@ -4,6 +4,7 @@
  */
 #include "webnative.h"
 #include "media_composition.h"
+#include "wn_clipboard.h"
 #include "wn_view.h"
 #include "wn_core.h"
 #include "wn_renderer.h"
@@ -46,6 +47,10 @@ struct wn_view {
      * so wn_view_replace_document can install it on the replacement core. */
     const wn_ime_ops *ime_ops;
     void *ime_context;
+    /* Clipboard seam (NULL = the desktop default). Suites and demos install
+     * wn_clipboard_memory() so copy/cut/paste never depend on another process
+     * owning the OS clipboard. */
+    const wn_clipboard_ops *clipboard;
     wn_event_cb callback;
     void *userdata;
     /* ABI v8: media events have their own callback family and are drained on
@@ -200,84 +205,48 @@ static void set_renderer_error(wn_view *view, const char *fallback)
     wn_set_error("%s", message != NULL ? message : fallback);
 }
 
-/* ---------------------------------------------------- clipboard (Win32) */
+/* ------------------------------------------------------- clipboard seam */
 /*
  * The core is platform independent: copy/cut/paste only move text between the
- * value buffer and caller-owned strings. The OS clipboard lives here, so both
- * the embedded host (WN_EVENT_KEY_DOWN through wn_view_event) and the
- * standalone window get Ctrl+C/X/V without extra ABI.
+ * value buffer and caller-owned strings. The OS clipboard lives behind
+ * wn_clipboard_ops, so both the embedded host (WN_EVENT_KEY_DOWN through
+ * wn_view_event) and the standalone window get Ctrl+C/X/V without extra ABI.
+ * The default is the desktop clipboard; wn_view_set_clipboard() swaps it for
+ * the memory backend used by the suites.
  */
-static void view_clipboard_set(const char *text)
+static const wn_clipboard_ops *view_clipboard(const wn_view *view)
 {
-#if defined(_WIN32)
-    int length;
-    HGLOBAL memory;
-    wchar_t *wide;
-    if (text == NULL || !OpenClipboard(NULL)) {
-        return;
+    if (view != NULL && view->clipboard != NULL) {
+        return view->clipboard;
     }
-    EmptyClipboard();
-    length = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
-    if (length > 0) {
-        memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)length * sizeof(wchar_t));
-        if (memory != NULL) {
-            wide = (wchar_t *)GlobalLock(memory);
-            if (wide != NULL) {
-                MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, length);
-                GlobalUnlock(memory);
-                if (SetClipboardData(CF_UNICODETEXT, memory) == NULL) {
-                    GlobalFree(memory);
-                }
-            } else {
-                GlobalFree(memory);
-            }
-        }
-    }
-    CloseClipboard();
-#else
-    (void)text;
-#endif
+    return wn_clipboard_windows();
 }
 
-static int view_clipboard_get(char *out, int capacity)
+static void view_clipboard_set(wn_view *view, const char *text)
 {
-    int copied = 0;
-    if (out == NULL || capacity <= 0) {
-        return 0;
+    const wn_clipboard_ops *clipboard = view_clipboard(view);
+    if (clipboard != NULL && clipboard->set != NULL) {
+        clipboard->set(clipboard->context, text);
     }
-    out[0] = '\0';
-#if defined(_WIN32)
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(NULL)) {
-        return 0;
-    }
-    {
-        HANDLE handle = GetClipboardData(CF_UNICODETEXT);
-        if (handle != NULL) {
-            const wchar_t *wide = (const wchar_t *)GlobalLock(handle);
-            if (wide != NULL) {
-                int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
-                if (bytes > 1) {
-                    char *utf8 = (char *)malloc((size_t)bytes);
-                    if (utf8 != NULL) {
-                        if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, bytes,
-                                                NULL, NULL) > 0) {
-                            copied = (int)strlen(utf8);
-                            if (copied >= capacity) {
-                                copied = capacity - 1;
-                            }
-                            memcpy(out, utf8, (size_t)copied);
-                            out[copied] = '\0';
-                        }
-                        free(utf8);
-                    }
-                }
-                GlobalUnlock(handle);
-            }
+}
+
+static int view_clipboard_get(wn_view *view, char *out, int capacity)
+{
+    const wn_clipboard_ops *clipboard = view_clipboard(view);
+    if (clipboard == NULL || clipboard->get == NULL) {
+        if (out != NULL && capacity > 0) {
+            out[0] = '\0';
         }
+        return 0;
     }
-    CloseClipboard();
-#endif
-    return copied;
+    return clipboard->get(clipboard->context, out, capacity);
+}
+
+void wn_view_set_clipboard(wn_view *view, const wn_clipboard_ops *ops)
+{
+    if (view != NULL) {
+        view->clipboard = ops;
+    }
 }
 
 /* Keyboard editing for the focused input. Ctrl+A/C/X/V use the OS clipboard;
@@ -312,7 +281,7 @@ static int view_input_key(wn_view *view, const wn_event *event,
         if (event->key == WN_KEY_C) {
             copied = wn_core_input_copy(view->core, buffer, (int)sizeof(buffer));
             if (copied > 0) {
-                view_clipboard_set(buffer);
+                view_clipboard_set(view, buffer);
             }
             return node;
         }
@@ -320,12 +289,12 @@ static int view_input_key(wn_view *view, const wn_event *event,
             copied = wn_core_input_cut(view->core, buffer, (int)sizeof(buffer),
                                        value_changed, visual_changed);
             if (copied > 0) {
-                view_clipboard_set(buffer);
+                view_clipboard_set(view, buffer);
             }
             return node;
         }
         if (event->key == WN_KEY_V) {
-            if (view_clipboard_get(buffer, (int)sizeof(buffer)) > 0) {
+            if (view_clipboard_get(view, buffer, (int)sizeof(buffer)) > 0) {
                 return wn_core_input_paste(view->core, buffer,
                                            value_changed, visual_changed);
             }

@@ -1363,7 +1363,8 @@ def run_input() -> int:
             ["input: stage=9 action=escape blurs"], "runtime_input")
 
     log_step("input: window demo")
-    window_text = _run_logged(runtime_exe, ["--frames", "16", "--input-demo", "--width", "480", "--height", "240"], page,
+    window_text = _run_logged(runtime_exe, ["--frames", "16", "--input-demo", "--width", "480",
+                                            "--height", "240", "--clipboard=memory"], page,
                               out / "window_input.log")
     _expect(window_text, [
         "input-demo: WM_CHAR 'a'",
@@ -1375,7 +1376,10 @@ def run_input() -> int:
     log_step("input: abi demo")
     abi_exe = out / "input.exe"
     _compile(abi_exe, runtime_sources(skip_main=True) + [runtime / "examples" / "input.c"], includes, libs)
-    abi_text = _run_logged(abi_exe, ["--frames", "8"], page, out / "abi_input.log")
+    # The memory clipboard keeps copy/cut/paste inside this process: another
+    # program holding the OS clipboard can no longer change the result.
+    abi_text = _run_logged(abi_exe, ["--frames", "8", "--clipboard=memory"], page,
+                           out / "abi_input.log")
     _expect(abi_text, [
         "ABI 8",
         "input: PASS",

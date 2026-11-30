@@ -21,3 +21,4 @@ int g_window_height = 640;
 int g_max_frames = 0;
 int g_resize_demo = 0;
 int g_input_demo = 0;
+const wn_clipboard_ops *g_clipboard = NULL;

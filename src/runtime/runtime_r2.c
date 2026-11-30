@@ -218,6 +218,14 @@ int main(int argc, char **argv)
             g_resize_demo = 1;
         } else if (strcmp(argv[i], "--input-demo") == 0) {
             g_input_demo = 1;
+        } else if (strncmp(argv[i], "--clipboard=", 12) == 0) {
+            /* Demo seam: "memory" keeps Ctrl+C/X/V in this process so a suite
+             * never depends on another program owning the OS clipboard. */
+            g_clipboard = wn_clipboard_by_name(argv[i] + 12);
+            if (g_clipboard == NULL) {
+                fprintf(stderr, "error: --clipboard expects windows or memory\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "--wheel") == 0 && i + 3 < argc) {
             g_wheel_active = 1;
             g_wheel_x = (float)atof(argv[i + 1]);
@@ -240,6 +248,7 @@ int main(int argc, char **argv)
             printf("usage: runtime_r2.exe [--document FILE] [--render W H out.png] "
                    "[--states PREFIX] [--report FILE] [--dynamic PREFIX] "
                    "[--input PREFIX] [--frames N] [--resize-demo] "
+                   "[--input-demo] [--clipboard=windows|memory] "
                    "[--focus N] [--select-all]\n");
             CoUninitialize();
             return 0;

@@ -61,71 +61,9 @@ static uint32_t input_modifiers(void)
     return mods;
 }
 
-static void r2_clipboard_set(const char *text)
+static const wn_clipboard_ops *window_clipboard(void)
 {
-    int length;
-    HGLOBAL memory;
-    wchar_t *wide;
-    if (text == NULL || !OpenClipboard(NULL)) {
-        return;
-    }
-    EmptyClipboard();
-    length = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
-    if (length > 0) {
-        memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)length * sizeof(wchar_t));
-        if (memory != NULL) {
-            wide = (wchar_t *)GlobalLock(memory);
-            if (wide != NULL) {
-                MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, length);
-                GlobalUnlock(memory);
-                if (SetClipboardData(CF_UNICODETEXT, memory) == NULL) {
-                    GlobalFree(memory);
-                }
-            } else {
-                GlobalFree(memory);
-            }
-        }
-    }
-    CloseClipboard();
-}
-
-static int r2_clipboard_get(char *out, int capacity)
-{
-    int copied = 0;
-    if (out == NULL || capacity <= 0) {
-        return 0;
-    }
-    out[0] = '\0';
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(NULL)) {
-        return 0;
-    }
-    {
-        HANDLE handle = GetClipboardData(CF_UNICODETEXT);
-        if (handle != NULL) {
-            const wchar_t *wide = (const wchar_t *)GlobalLock(handle);
-            if (wide != NULL) {
-                int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
-                if (bytes > 1) {
-                    char *utf8 = (char *)malloc((size_t)bytes);
-                    if (utf8 != NULL) {
-                        if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, bytes,
-                                                NULL, NULL) > 0) {
-                            copied = (int)strlen(utf8);
-                            if (copied >= capacity) {
-                                copied = capacity - 1;
-                            }
-                            memcpy(out, utf8, (size_t)copied);
-                            out[copied] = '\0';
-                        }
-                        free(utf8);
-                    }
-                }
-                GlobalUnlock(handle);
-            }
-        }
-    }
-    CloseClipboard();
-    return copied;
+    return g_clipboard != NULL ? g_clipboard : wn_clipboard_windows();
 }
 
 static void log_input_value(const char *why, int node)
@@ -139,6 +77,7 @@ static void log_input_value(const char *why, int node)
 static int window_input_key(int key)
 {
     char buffer[256];
+    const wn_clipboard_ops *clipboard = window_clipboard();
     uint32_t mods = input_modifiers();
     int node = wn_core_input_focused(g_core);
     int value_changed = 0;
@@ -151,15 +90,20 @@ static int window_input_key(int key)
             wn_core_input_select_all(g_core, &visual_changed);
         } else if (key == WN_KEY_C) {
             int copied = wn_core_input_copy(g_core, buffer, (int)sizeof(buffer));
-            if (copied > 0) r2_clipboard_set(buffer);
+            if (copied > 0 && clipboard->set != NULL) {
+                clipboard->set(clipboard->context, buffer);
+            }
             log_input_value("copy", node);
         } else if (key == WN_KEY_X) {
             int copied = wn_core_input_cut(g_core, buffer, (int)sizeof(buffer),
                                            &value_changed, &visual_changed);
-            if (copied > 0) r2_clipboard_set(buffer);
+            if (copied > 0 && clipboard->set != NULL) {
+                clipboard->set(clipboard->context, buffer);
+            }
             if (value_changed) log_input_value("cut", node);
         } else if (key == WN_KEY_V) {
-            if (r2_clipboard_get(buffer, (int)sizeof(buffer)) > 0) {
+            if (clipboard->get != NULL &&
+                clipboard->get(clipboard->context, buffer, (int)sizeof(buffer)) > 0) {
                 wn_core_input_paste(g_core, buffer, &value_changed, &visual_changed);
             }
             if (value_changed) log_input_value("paste", node);
