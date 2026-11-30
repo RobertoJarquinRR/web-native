@@ -2131,6 +2131,45 @@ def run_dump() -> int:
     return 0
 
 
+def run_layout_conformance() -> int:
+    suite = _suite_dir("layout_conformance")
+    out = suite / "out"
+    page = suite / "page"
+    out.mkdir(parents=True, exist_ok=True)
+
+    log_step("layout conformance: builtin fixture blob")
+    _emit_css_fixture("builtin", page, 20, 20, out / "emit" / "builtin")
+
+    runtime = get_paths().runtime
+    log_step("layout conformance: compile runtime")
+    exe = out / "runtime_layout_conformance.exe"
+    _compile(
+        exe,
+        runtime_sources(),
+        runtime_includes(out / "emit" / "builtin"),
+        runtime_libs(),
+    )
+    copy_wgpu_dll(out)
+
+    frontend = get_paths().frontend_rust / "target" / "release" / "frontend-rust.exe"
+    if not frontend.is_file():
+        raise CliError("frontend-rust.exe is missing; run: wn-cli frontend build")
+
+    log_step("layout conformance: run the vendored Taffy corpus")
+    _python(
+        suite / "verify_conformance.py",
+        [
+            "--suite", str(suite),
+            "--out", str(out),
+            "--frontend", str(frontend),
+            "--runtime", str(exe),
+        ],
+        cwd=suite,
+    )
+    log_info("layout conformance: report written to out/report.md")
+    return 0
+
+
 SUITES = {
     "css": ("CSS core v1 (rounded boxes, border, shadow, image)", run_css),
     "fidelity": ("E1 visual/layout fidelity (headless core + renders)", run_fidelity),
@@ -2141,6 +2180,10 @@ SUITES = {
     "blob": ("blob v7 (.wnui load, layout and pixels)", run_blob),
     "media": ("media v1 E5a (worker, Media Foundation, RGBA sink)", run_media),
     "dump": ("wnui-dump debug projection (text/JSON/errors)", run_dump),
+    "layout_conformance": (
+        "layout conformance (vendored Taffy flex/grid scorecard)",
+        run_layout_conformance,
+    ),
 }
 
 
