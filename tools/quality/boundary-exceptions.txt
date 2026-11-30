@@ -1,0 +1,20 @@
+# Boundary checker baseline.
+#
+# Format: <rule> <file> <include> <reason>
+#
+# These are the edges the current tree already has. The list may only shrink:
+# when a cycle is fixed, delete its line in the same commit. Do not add a new
+# line without an explicit review decision. See docs/quality.md.
+core_to_document src/runtime/core/wn_core.c document/wn_blob.h core loads the blob header directly
+core_to_document src/runtime/core/wn_core_internal.h document/wn_blob.h core embeds the document loader
+core_to_document src/runtime/core/wn_core_internal.h document/wn_document_internal.h core embeds the document state
+core_to_media src/runtime/core/hit_test.c media/media_controls.h E8 controls hit testing lives in core for now
+core_to_media src/runtime/core/paint.c media/media_controls.h E8 controls paint lives in core for now
+core_to_media src/runtime/core/wn_core.c wn_media.h media API is declared through wn_core.h
+core_to_media src/runtime/core/wn_core_internal.h wn_media.h session embedded by value in the core
+core_to_media src/runtime/wn_core.h wn_media.h core surface header exposes the media API
+core_to_platform src/runtime/wn_core.h wn_ime.h IME routing is part of the core surface header
+document_to_core src/runtime/document/wn_document_internal.h wn_core.h document types reuse core node types
+media_to_core_internal src/runtime/media/media_controls.c core/wn_core_internal.h controls read core node state
+media_to_core_internal src/runtime/media/media_core.c core/wn_core_internal.h session reads core node state
+registry_to_mf src/runtime/media/media_registry.c media/media_mf.h registry registers MF directly
