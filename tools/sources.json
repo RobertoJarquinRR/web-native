@@ -28,7 +28,17 @@
       "src/runtime/media/subtitles/pool.c"
     ],
     "renderer_d3d11": [
-      "src/runtime/renderer_d3d11.c"
+      "src/runtime/renderer/d3d11/device.c",
+      "src/runtime/renderer/d3d11/draw.c",
+      "src/runtime/renderer/d3d11/images.c",
+      "src/runtime/renderer/d3d11/layers.c",
+      "src/runtime/renderer/d3d11/pipelines.c",
+      "src/runtime/renderer/d3d11/readback.c",
+      "src/runtime/renderer/d3d11/render.c",
+      "src/runtime/renderer/d3d11/renderer.c",
+      "src/runtime/renderer/d3d11/text.c",
+      "src/runtime/renderer/d3d11/video.c",
+      "src/runtime/renderer/d3d11/video_import.c"
     ],
     "tool_main": [
       "src/runtime/runtime_r2.c"

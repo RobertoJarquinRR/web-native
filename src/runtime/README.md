@@ -41,7 +41,10 @@ src/runtime/
   wn_view.c/.h        API embedded: crear/destruir, cargar, eventos, render, readback
   wn_app.c/.h         capa de app sobre wn_view (documento, input, focus)
   host_win32.c        ventana Win32, WndProc, timers, DPI básico
-  renderer_d3d11.c    backend D3D11 (por defecto en Windows)
+  renderer/d3d11/     backend D3D11 (por defecto en Windows): internal.h,
+                      renderer.c, device.c, pipelines.c, images.c, text.c,
+                      video.c, video_import.c, layers.c, draw.c, render.c,
+                      readback.c
   renderer_wgpu.c     backend wgpu-native (D3D12/Vulkan/Metal)
   renderer_wgpu_stub.c stub cuando se compila con WN_WGPU=OFF
   wn_renderer.h       vtable de renderer

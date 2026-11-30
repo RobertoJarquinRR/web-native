@@ -6,7 +6,6 @@
 # same commit; when it reaches the soft cap, delete the entry. A new file must
 # not be added here without an explicit review decision: split it instead.
 # See docs/quality.md and tools/quality/check_sizes.py.
-src/runtime/renderer_d3d11.c 3348 D3D11 renderer; split in M2 (device/pipelines/images/video/layers/readback)
 src/frontend/src/cli/subset.rs 2572 frontend CLI subset; split after the runtime waves
 src/runtime/media/media_core.c 2509 media session, worker and clock; split in M3
 src/runtime/renderer_wgpu.c 2505 wgpu mirror of D3D11; split in M6
