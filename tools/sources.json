@@ -10,6 +10,8 @@
       "src/runtime/core/kind_ops.c",
       "src/runtime/core/layout.c",
       "src/runtime/core/model/arena.c",
+      "src/runtime/core/model/class.c",
+      "src/runtime/core/model/class_apply.c",
       "src/runtime/core/model/dirty.c",
       "src/runtime/core/model/geom.c",
       "src/runtime/core/model/handles.c",
@@ -80,7 +82,8 @@
       "src/runtime/wn_view.c"
     ],
     "app": [
-      "src/runtime/wn_app.c"
+      "src/runtime/wn_app.c",
+      "src/runtime/wn_class_api.c"
     ],
     "host": [
       "src/runtime/host_win32.c"

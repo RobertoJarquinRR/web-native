@@ -23,6 +23,11 @@ int wn_core_dirty(const wn_core *core)
     return core != NULL ? core->dirty : 0;
 }
 
+int wn_core_layout_passes(const wn_core *core)
+{
+    return core != NULL ? core->layout_passes : 0;
+}
+
 int wn_core_needs_layout(const wn_core *core)
 {
     return core != NULL ? core->needs_layout : 0;

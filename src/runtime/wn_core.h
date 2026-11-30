@@ -339,11 +339,23 @@ int wn_core_set_text(wn_core *core, int node, const char *text);
 int wn_core_text_override_supported(const wn_core *core, int node,
                                     const char *text);
 
-/* Class toggles. "hover", "press" and "selected" drive the per-node state
- * bits (and therefore the compiled R2 state colors). Other class names are
- * remembered per node but do not recompute styles (styles are baked at build
- * time). */
+/* Legacy class toggles. "hover", "press" and "selected" drive the per-node
+ * state bits (and therefore the compiled R2 state colors). Other class names
+ * are remembered per node but do not recompute styles. Blob v8 class rules use
+ * wn_core_set_class_id() below. */
 int wn_core_set_class(wn_core *core, int node, const char *class_name, int enabled);
+
+/* Blob v8 class cascade (ABI 8, additive). The compiled mask is the base; this
+ * layer starts empty and only a host toggle materialises a class rule.
+ * class_id is 1..wn_document_class_count(); 0 or an out-of-range id returns -1
+ * and changes nothing. Returns 0 on success, -2 when a dynamic node's one-time
+ * base snapshot cannot be allocated. */
+int wn_core_set_class_id(wn_core *core, int node, uint32_t class_id, int enabled);
+int wn_core_clear_classes(wn_core *core, int node);
+/* Runtime-enabled class bits; word 0..13. 0 for a dead node or bad word. */
+uint32_t wn_core_class_mask_word(const wn_core *core, int node, int word);
+/* Name -> class id in the core's document (0 = unknown/absent). */
+uint32_t wn_core_class_id(const wn_core *core, const char *name);
 
 /* ------------------------------------------------------ dynamic UI (v0) */
 /*
@@ -495,6 +507,10 @@ int wn_core_append(wn_core *core, int parent, int child);
 int wn_core_dirty(const wn_core *core);
 int wn_core_needs_layout(const wn_core *core);
 void wn_core_clear_dirty(wn_core *core);
+
+/* Layout passes run by the display-list builder and the hit-test ensure path
+ * since core creation. A paint-only class toggle leaves this unchanged. */
+int wn_core_layout_passes(const wn_core *core);
 
 /* Virtual key codes used by the text-input editor (Win32 VK values; the ABI
  * documents `wn_event.key` as a virtual key). */

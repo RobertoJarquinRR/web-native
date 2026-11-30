@@ -78,6 +78,10 @@ unsigned int wn_core_node_background(const wn_core *c, int node)
         (c->style[node].fields & WN_STYLE_BACKGROUND) != 0u) {
         return c->style[node].background;
     }
+    /* A runtime class outranks the compiled state styles (inline still wins). */
+    if (wn_core_class_has_field(c, node, WN_CLASS_FIELD_BACKGROUND)) {
+        return n->background;
+    }
     if ((state & WN_STATE_DISABLED) != 0u) {
         if (state_color(n, R2_STATE_STYLE_DISABLED, R2_STATE_FIELD_BACKGROUND,
                         &color)) {
@@ -133,6 +137,9 @@ unsigned int wn_core_node_text_color(const wn_core *c, int node)
     if (style != NULL) {
         return style->text_color;
     }
+    if (wn_core_class_has_field(c, node, WN_CLASS_FIELD_TEXT_COLOR)) {
+        return n->text_color;
+    }
     if ((state & WN_STATE_DISABLED) != 0u) {
         if (state_color(n, R2_STATE_STYLE_DISABLED, R2_STATE_FIELD_TEXT, &color)) {
             return color;
@@ -167,6 +174,9 @@ unsigned int wn_core_node_border_color(const wn_core *c, int node)
     const UiNode *n = &c->nodes[node];
     unsigned char state = wn_core_effective_state(c, node);
     unsigned int color;
+    if (wn_core_class_has_field(c, node, WN_CLASS_FIELD_BORDER_COLOR)) {
+        return n->border_color;
+    }
     if ((state & WN_STATE_DISABLED) != 0u) {
         if (state_color(n, R2_STATE_STYLE_DISABLED, R2_STATE_FIELD_BORDER, &color)) {
             return color;
@@ -213,6 +223,9 @@ int wn_core_node_font_weight(const wn_core *c, int node)
     style = wn_core_style_nearest(c, node, WN_STYLE_FONT_WEIGHT);
     if (style != NULL) {
         return style->font_weight;
+    }
+    if (wn_core_class_has_field(c, node, WN_CLASS_FIELD_FONT_WEIGHT)) {
+        return n->font_weight;
     }
     if ((state & WN_STATE_DISABLED) != 0u) {
         if (state_weight(n, R2_STATE_STYLE_DISABLED, &weight)) {

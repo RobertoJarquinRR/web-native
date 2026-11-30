@@ -44,6 +44,7 @@ void wn_core_build_display_list(wn_core *core)
         return;
     }
     if (core->needs_layout) {
+        core->layout_passes += 1;
         layout_page(core, (float)core->width, (float)core->height);
         core->needs_layout = 0;
     }

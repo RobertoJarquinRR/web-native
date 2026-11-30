@@ -185,6 +185,14 @@ wn_core *wn_core_create(const wn_document *document)
     c->input_scroll = (float *)calloc(bytes, sizeof(float));
     c->class_count = (unsigned char *)calloc(bytes, sizeof(unsigned char));
     c->classes = (char **)calloc(bytes * WN_MAX_CLASSES, sizeof(char *));
+    c->class_state = (WnNodeClass *)calloc(bytes, sizeof(WnNodeClass));
+    c->class_base = (UiNode **)calloc(bytes, sizeof(UiNode *));
+    c->class_order_capacity =
+        document->class_rule_count > 0 ? document->class_rule_count : 0;
+    if (c->class_order_capacity > 0) {
+        c->class_order = (WnClassRuleOrder *)calloc(
+            (size_t)c->class_order_capacity, sizeof(WnClassRuleOrder));
+    }
     /* Reserved horizontal pair: allocated after the hot layout arrays so the
      * vertical pair and the rest of the arena keep their historical layout. */
     c->scroll_x = (float *)calloc(bytes, sizeof(float));
@@ -226,6 +234,8 @@ wn_core *wn_core_create(const wn_document *document)
         c->input_map == NULL || c->input_value == NULL || c->input_cursor == NULL ||
         c->input_anchor == NULL || c->input_scroll == NULL ||
         c->class_count == NULL || c->classes == NULL ||
+        c->class_state == NULL || c->class_base == NULL ||
+        (c->class_order_capacity > 0 && c->class_order == NULL) ||
     c->vertices == NULL || c->solid_batches == NULL ||
         c->glyph_vertices == NULL || c->glyph_batches == NULL ||
         c->image_vertices == NULL || c->image_batches == NULL ||
@@ -739,6 +749,9 @@ int wn_core_clone(wn_core *core, int template_node, int parent)
                 oom = 1;
             }
         }
+        if (wn_core_class_clone(core, src, dst) != 0) {
+            oom = 1;
+        }
         if (oom) {
             for (i = 0; i < count; ++i) {
                 wn_model_arena_release(core, new_ids[i]);
@@ -910,6 +923,9 @@ void wn_core_destroy(wn_core *core)
     wn_text_atlas_destroy(core->text_atlas);
     wn_free_(core->classes);
     wn_free_(core->class_count);
+    wn_free_(core->class_state);
+    wn_free_(core->class_base);
+    wn_free_(core->class_order);
     wn_free_(core->vertices);
     wn_free_(core->solid_batches);
     wn_free_(core->glyph_vertices);

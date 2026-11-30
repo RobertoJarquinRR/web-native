@@ -18,6 +18,7 @@
 void ensure_layout_for_hit(wn_core *core)
 {
     if (core != NULL && core->needs_layout) {
+        core->layout_passes += 1;
         layout_page(core, (float)core->width, (float)core->height);
         core->needs_layout = 0;
     }
