@@ -139,7 +139,14 @@ static void media_worker_wait(WnMediaSession *s, int wait_ms)
 
 /* Pushes one decoded frame. Frames decoded for an older serial, or after the
  * UI asked the worker to stop decoding, are released and counted. The oldest
- * frame is dropped when the ring is full (§3.6). */
+ * frame is dropped when the ring is full (§3.6).
+ *
+ * The accept decision is taken under thread_mutex, the same lock close()
+ * holds when it sets thread_stop before waiting for this thread and draining
+ * the ring. A frame that loses that race is therefore never enqueued: it is
+ * released here, on the producing thread, which may be the detached thread of
+ * a session the UI already forgot (§3.6 rule 4). A joined session can thus
+ * never publish into a ring close() already drained. */
 static void media_worker_push(WnMediaSession *s, const wn_video_frame *frame,
                               int serial, int one_shot)
 {

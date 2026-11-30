@@ -30,7 +30,41 @@
 #define TEST_MARKER_W 24
 #define TEST_MARKER_H 20
 
+/* Outstanding leases. release() runs on the media thread (a dropped frame) or
+ * on the UI thread (present/close), so the count is updated atomically: a
+ * plain int loses updates when the two sides race and drifts below zero,
+ * which made wn_media_test_live_frames() report a leak that did not exist
+ * (docs/media-v1.md §3.6 rule 5 requires release() to be thread-safe). */
+#if defined(_WIN32)
+static volatile LONG g_live_frames = 0;
+#else
+/* Worker mode is Windows-only (session.c keeps the inline loop elsewhere), so
+ * a lease is always taken and released on one thread. */
 static int g_live_frames = 0;
+#endif
+
+static void test_live_add(int delta)
+{
+#if defined(_WIN32)
+    if (delta > 0) {
+        (void)InterlockedIncrement(&g_live_frames);
+    } else {
+        (void)InterlockedDecrement(&g_live_frames);
+    }
+#else
+    g_live_frames += delta;
+#endif
+}
+
+static int test_live_count(void)
+{
+#if defined(_WIN32)
+    return (int)InterlockedCompareExchange(&g_live_frames, 0, 0);
+#else
+    return g_live_frames;
+#endif
+}
+
 static int g_read_delay_ms = 0;
 static uint32_t g_pixel_format = WN_PIXEL_RGBA8;
 static uint32_t g_color = 0;
@@ -222,13 +256,13 @@ static void test_release(void *context, void *object)
     (void)context;
     if (object != NULL) {
         free(object);
-        g_live_frames -= 1;
+        test_live_add(-1);
     }
 }
 
 int wn_media_test_live_frames(void)
 {
-    return g_live_frames;
+    return test_live_count();
 }
 
 static void test_caps(void *context, wn_media_caps *out)
@@ -513,7 +547,7 @@ static wn_media_status test_receive_video(void *context,
     out->lease.object = pixels;
     out->lease.release = test_release;
     out->lease.context = NULL;
-    g_live_frames += 1;
+    test_live_add(1);
     state->pending = -1;
     return WN_MEDIA_OK;
 }
