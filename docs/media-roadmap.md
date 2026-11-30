@@ -218,7 +218,8 @@ What changed:
   to BT.709 limited (HD) / BT.601 limited (SD).
 - **Metrics.** `sink_stats.imports`, `metrics.native_imports`,
   `import_ms_last/worst`, `format` and process CPU are reported by
-  `media_bench`; PNGs go to `src/runtime/tests/media/out/`.
+  `media_bench`; PNGs go to the run's `media/bench-<label>/` scratch
+  directory (printed by `wn-cli test`).
 
 ### Measured (Intel HD Graphics, D3D11 offscreen, 3 s windows)
 

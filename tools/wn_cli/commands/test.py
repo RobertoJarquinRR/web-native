@@ -1,12 +1,20 @@
 from __future__ import annotations
 import argparse
 
-from wn_cli import suites
+from wn_cli import suites, testout
 from wn_cli.commands import frontend, runtime
 from wn_cli.core import log_info, log_step
 
 
 def cmd_all(args: argparse.Namespace) -> int:
+    testout.configure(getattr(args, "out_dir", None))
+    try:
+        return _run_all_suites(args)
+    finally:
+        log_info(f"test artifacts: {testout.root()}")
+
+
+def _run_all_suites(args: argparse.Namespace) -> int:
     suites.set_wgpu_enabled(not args.no_wgpu)
     log_step("suite 1/12: frontend-rust tests")
     frontend.cmd_test(argparse.Namespace())
@@ -56,8 +64,12 @@ def cmd_all(args: argparse.Namespace) -> int:
 
 
 def cmd_suite(args: argparse.Namespace) -> int:
+    testout.configure(getattr(args, "out_dir", None))
     suites.set_wgpu_enabled(not args.no_wgpu)
-    return suites.run_suite(args.name)
+    try:
+        return suites.run_suite(args.name)
+    finally:
+        log_info(f"test artifacts: {testout.root()}")
 
 
 
@@ -98,6 +110,10 @@ def register_subcommands(subparsers: argparse._SubParsersAction) -> None:
     p_all.add_argument("--skip-visual", action="store_true", help="Skip visual pixel verification")
     p_all.add_argument("--no-wgpu", action="store_true",
                        help="Skip the wgpu-native backend (must match the build switch)")
+    p_all.add_argument("--out-dir", default=None,
+                       help="Base directory for test artifacts (default: WN_TEST_OUT "
+                            "or %%TEMP%%/wn-tests; a unique run-<pid>-<n> directory "
+                            "is created inside it and printed at the end)")
     p_all.set_defaults(func=cmd_all)
 
     p_unit = test_sub.add_parser("unit", help="Run fast headless tests (cargo test + ctest)")
@@ -112,4 +128,8 @@ def register_subcommands(subparsers: argparse._SubParsersAction) -> None:
     p_suite.add_argument("name", choices=sorted(suites.SUITES))
     p_suite.add_argument("--no-wgpu", action="store_true",
                          help="Skip the wgpu-native backend (must match the build switch)")
+    p_suite.add_argument("--out-dir", default=None,
+                         help="Base directory for test artifacts (default: WN_TEST_OUT "
+                              "or %%TEMP%%/wn-tests; a unique run-<pid>-<n> directory "
+                              "is created inside it and printed at the end)")
     p_suite.set_defaults(func=cmd_suite)

@@ -18,7 +18,10 @@ const OVERFLOW_OFFSET: usize = 128;
 const OVERFLOW_HIDDEN: i32 = 1;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // A pid-scoped child keeps two concurrent `cargo test` runs (two gates on
+    // one machine) from deleting each other's fixtures under target/tmp.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

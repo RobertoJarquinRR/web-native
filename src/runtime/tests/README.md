@@ -8,6 +8,42 @@ python tools\cli.py test all --no-wgpu
 python tools\cli.py test suite <nombre>
 ```
 
+## Artefactos (una corrida, un directorio)
+
+Cada corrida escribe en un directorio propio:
+
+    %TEMP%\wn-tests\run-<pid>-<n>\<suite>\...
+
+Ninguna suite escribe ya en el checkout, así que dos gates en paralelo (varios
+agentes en la misma máquina) no se pisan los blobs, PNG, binarios ni informes.
+El CLI imprime el directorio al final de la corrida. Para fijar la ubicación:
+
+```powershell
+$env:WN_TEST_OUT = "$env:TEMP\wn-artifacts"   # o: --out-dir <directorio>
+python tools\cli.py test all --no-wgpu
+```
+
+Cada corrida crea un subdirectorio `run-<pid>-<n>` exclusivo dentro de la base
+indicada; nunca reutiliza uno existente. Las páginas de fixture se copian a ese
+directorio antes de que `make_images.py`/`make_poster.py` escriban al lado del
+HTML que consume `frontend-rust`, y los goldens se leen siempre del repo.
+
+El demo ABI de `input` hace Ctrl+C/X/V contra el portapapeles de Windows, que
+es un recurso de toda la máquina. La suite toma un mutex con nombre
+(`Local\wn-test-clipboard`) solo durante esa invocación, de modo que dos
+corridas de este harness no se pisen el portapapeles entre sí, y reintenta la
+invocación si falla: el propio Windows abre el portapapeles unos milisegundos
+después de cada escritura (historial de portapapeles) y el `OpenClipboard`
+inmediato del demo puede recibir `ERROR_ACCESS_DENIED`. Cada intento se imprime
+y el fallo final se propaga; ninguna comprobación del demo cambia.
+
+Las mediciones con presupuesto de tiempo de `media` (`media_thread_test`,
+el smoke de Media Foundation, el anillo de rendimiento y el benchmark E5a1) se
+remiden si la medición se pasa del presupuesto por la carga de otra corrida en
+la misma máquina: se imprime cada medición y un fallo real falla todos los
+intentos (política de AGENTS.md para pruebas sensibles al tiempo). Ninguna
+comprobación cambia.
+
 | Suite | Directorio | Cubre |
 |---|---|---|
 | `css` | `css/` | radios, borde uniforme, sombra, imagen; píxeles + campos vía `wnui-dump --json` |
@@ -30,7 +66,8 @@ cabeceras de nodos generadas.
 `wn_text_test_use_backend()` (hook de test, fuera del ABI): la lógica de contrato
 no toca DirectWrite en tiempo de ejecución. El binario, en cambio, se compila como
 el resto de la suite: incluye `text_directwrite.cpp`, enlaza `dwrite.lib` y necesita
-`out/fixture/builtin_blob.h` porque `wn_core.c` lo incluye para
+`fixture/builtin_blob.h` del directorio de la corrida porque
+`wn_core.c` lo incluye para
 `wn_document_builtin()`. Bloquea que `max_width` siga siendo solo una pista del
 backend, el corte greedy con slices exactos, `set_text` (medida + geometría
 pintada), el aislamiento de la caché de líneas por texto/tamaño/peso/ancho —todas

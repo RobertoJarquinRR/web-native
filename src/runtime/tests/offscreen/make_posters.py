@@ -6,12 +6,13 @@ can reason about the WN_IMAGE_CACHE_MB budget in fixed-size units.
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
-POSTERS = HERE / "cache_page" / "posters"
+PAGE = HERE / "cache_page"
 COUNT = 12
 SIZE = 512
 COLORS = (
@@ -22,7 +23,11 @@ COLORS = (
 
 
 def main() -> int:
-    POSTERS.mkdir(parents=True, exist_ok=True)
+    # suites.py passes the staged cache page inside the run directory; the
+    # default stays the fixture page for a manual run.
+    page = Path(sys.argv[1]) if len(sys.argv) > 1 else PAGE
+    posters = page / "posters"
+    posters.mkdir(parents=True, exist_ok=True)
     for index in range(COUNT):
         image = Image.new("RGB", (SIZE, SIZE), COLORS[index % len(COLORS)])
         draw = ImageDraw.Draw(image)
@@ -30,9 +35,9 @@ def main() -> int:
         draw.rectangle((64, 64, SIZE - 64, SIZE - 64),
                        fill="#f5f5f5", outline="#202020", width=8)
         draw.text((96, 96), f"poster {index:02d}", fill="#202020")
-        out = POSTERS / f"p{index}.png"
+        out = posters / f"p{index}.png"
         image.save(out)
-    print(f"wrote {COUNT} posters ({SIZE}x{SIZE}, rgba=1.0 MiB each) -> {POSTERS}")
+    print(f"wrote {COUNT} posters ({SIZE}x{SIZE}, rgba=1.0 MiB each) -> {posters}")
     return 0
 
 
