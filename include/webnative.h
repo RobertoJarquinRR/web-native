@@ -349,6 +349,19 @@ WN_API void wn_document_retain(wn_document *document);
 WN_API void wn_document_release(wn_document *document);
 WN_API void wn_document_destroy(wn_document *document);
 
+/* Blob v8 read-only class table (ABI 8, additive).
+ *
+ * A v8 document carries CLASSES: a name -> numeric id map sorted by name, ids
+ * starting at 1 (0 means "missing"). These calls resolve the compiled table;
+ * they do not read or change any node style. Ids stay valid while the
+ * document is loaded and are invalidated by wn_view_replace_document() or by
+ * releasing the document. wn_document_class_id() returns 0 for a NULL/unknown
+ * name; wn_document_class_name() returns NULL for an unknown id. */
+WN_API uint32_t wn_document_class_id(const wn_document *document, const char *name);
+WN_API const char *wn_document_class_name(const wn_document *document,
+                                          uint32_t class_id);
+WN_API uint32_t wn_document_class_count(const wn_document *document);
+
 /* ------------------------------------------------------- standalone app */
 
 WN_API wn_app *wn_app_create(const wn_config *config);

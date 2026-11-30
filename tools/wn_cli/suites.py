@@ -47,36 +47,36 @@ CXX_SUFFIXES = (".cpp", ".cc", ".cxx")
 # compares the builtin and file renders, but that comparison alone is
 # tautological (both sides use the same emission).
 PINNED_BLOBS = {
-    "canonical": "32fde35e5892cebb93f5da93a8d62669869cc1a0666125f38c1e2e3ed0b97f1c",
-    "input": "0fc0d7257cf5aebf762622ab3825bb0dae443238246c39b3d98c16f9cdd2fe2d",
-    "fidelity": "39ea1bb988edfff1913616d1f3c84de18eb2b6ae4a5132651234606c45575fbf",
-    "pilot": "8ea1dce911a4c9cf163cabaf071cf15edd882722cd99d909a51dbdca45dd0850",
-    "dynamic": "4f344ffb917bfab3c9e7fb158491038732096fa5d356ebec75e573385a9b8897",
-    "cache": "c3f92f67808d62569f1802e0f185c1735a564442f676fd395052cbb35597bb8b",
+    "canonical": "4992d701784bdfd55fe5f22f4712873e8733fa5660f7cd30a2fab2e98affa6e7",
+    "input": "d4ae8e75c9a5d6d217ad893bb392f289010a4c418663f07157e5b04141e74451",
+    "fidelity": "801e9f5c4336747d96854fa6ab57c4e12154876af4d7d49e9cb5b3a0af91aab6",
+    "pilot": "de03e92b18c375cdf3177503b90325a8909fffe5c974b308c8fc11e8d10a3a02",
+    "dynamic": "4164c2e55ed4eb3027a66053854d6acf85bc298ce4821bc6324dd1a4c1405f6b",
+    "cache": "b00271aad5d251007eff65449a94509a2cc6f4098ce58a52257bb7fc5c39dd8b",
     # CSS suite fixtures (HTML/CSS -> blob, same pinning rule as the corpus).
-    "css_card": "32a1404eddf8a9914757b2e91088b8eb1c9eaab893f9d653826a7b24a9a334cd",
-    "css_control": "f96eb1f06f42593d3b95937ef3e0afd4bc8224694388cf138eeca36ad524e309",
-    "css_none": "71011fbc09890966e624e7d2eeb454f1697261eafdc3f395c274c1fda4e81ef9",
+    "css_card": "43fd2cf82220f1c9f896b67f86f636c9225a2458089dcb576fcbd1173f42e323",
+    "css_control": "1734bf317b1c9dae3fa0523f7fc1e2bb8ea69e5b6092adde7d1f3b569e988d0f",
+    "css_none": "950c35da804597f901d5d3d1907acf1f4c8a8e6465e6c6b4665c571bf64554b8",
     # E8 native <video controls> fixture (HTML/CSS -> blob, 1280x720).
-    "media_controls": "0e82742b4b465b2f67980dda973524afca1b3c651519dde5d70c87abdb0560e7",
+    "media_controls": "97b40fb3176da9fe1889c048b456db0034780ae787b9a2af070a0c7d277d2f12",
     # Group-opacity pixel fixtures (emitted by the css suite, verified there).
-    "opacity": "b28fd9579a018d98d3f16a075e953f11a4e3a693f44a3901cc8591d6d54c3427",
-    "opacity_deep": "d9db23445b426b1ad500efc261b2ed503567beee7917eeac1c3e1162923eeb27",
+    "opacity": "9a546429eb3090ce0d1dba5e200e2568871467b5628ed694d7aa7d395554a186",
+    "opacity_deep": "466ccf2de66badf88e24447a86471b41f96c600f843c52e344eee902e1778d8b",
     # Position fixture (relative/absolute boxes, verified on d3d11 + wgpu).
-    "position": "f635f249a8430064ee0783fa4497f035732cc9d55256da0825b186a9397815f3",
+    "position": "7ed98c4845fd473657f6e18664b78a201b99acdcf960ad26e0c2d864f1bc3a12",
     # Fixed / sticky / static-item z-index fixtures (v4 position + v5 z-index).
-    "fixed": "b2f6faababaa1d62f1e306e8f3451102280eb9b786ca40dfefd6fe8d98d44fb6",
-    "sticky": "0ba5bd0e4a46f5f4d4e9d3b8fd277b749e8e6550441d2c5f2bddfb46bf3de1c6",
-    "zitem": "69c46217c750a5594e1c15d06a19994424560158263c5c8ec8805cb5cc2b7817",
+    "fixed": "ce96de682f3a5f1245436ed0efd244f0093334f13d46ed330078ef10c23c1c63",
+    "sticky": "ff0193aa2c61e2cacd6530a39639de905d7f2bae0da9001bb30d9fbdc2d2efae",
+    "zitem": "14fc378b08d2d764af698d22b1518cc45fc6be158c82372713b72f6bd14dd2bf",
     # z-index / stacking-context fixture (blob v5, d3d11 + wgpu).
-    "z": "28167c57e2b30fa6d23121126e714138c493d706a67676793ce119d8849b00dc",
+    "z": "c492875487082e9e6bcd9b2f87530642ff577f6676456103ab914e379f2cbad4",
     # CSS state fixture (blob v6, d3d11 + wgpu).
-    "state": "0ac0005f064c9e5596d2a1873a422500209e89c2a2be183d3e8ddc7cf6bf7cdd",
+    "state": "7e77b668ab077a8ec144ee9ed0756cb54d3041fdf48d54007495afacea817170",
     # Extended state fixture: nth-child, focus-visible/within, state weight,
     # ellipsis (blob v6 additive, d3d11 + wgpu).
-    "state_ext": "289a213505e483dd2845f1d5d99d0776fda69cc94ad0c91e68a5d7b69a04504b",
+    "state_ext": "a914384fabe4226a574cbe2f4b295f897fc973856de8bbb8cccbda19a245e037",
     # Media fixture: kind 6 video nodes + the optional media section (blob v7).
-    "media": "9fc5ef986adf55ef6b7309cd750210f07f0a0bcea704c2a48d4037524b0fd583",
+    "media": "75d2580c32478cee85123947361518eb7c5ca0a4c2ecbecd02ecf0338f96f0d9",
 }
 
 
@@ -636,7 +636,7 @@ def run_css() -> int:
         _run(card_exe, ["--document", str(z_blob),
                         "--render", "400", "690", str(png)],
              page, environment)
-        # 110 checks: format wnui/7, twenty-seven z-index dump values, the
+        # 110 checks: format wnui/8, twenty-seven z-index dump values, the
         # layout report, thirty-three exact rects, the PNG size and
         # forty-seven analytic color probes (siblings, swapped order, auto/0,
         # step 8, equal z, negative, trapped child, opacity+z, nested,
@@ -713,7 +713,7 @@ def run_css() -> int:
         for node_id, mask in force:
             arguments += ["--force-state", f"{node_id}:{mask}"]
         _run(card_exe, arguments, page, environment)
-        # 31 checks: capture size, the wnui/7 dump + four state styles, the
+        # 31 checks: capture size, the wnui/8 dump + four state styles, the
         # text/JSON initial_state (disabled/none), and background+border for
         # nine nodes on each backend.
         _expect_reported_checks(
@@ -781,7 +781,7 @@ def run_css() -> int:
         for node_id, mask in force:
             arguments += ["--force-state", f"{node_id}:{mask}"]
         _run(card_exe, arguments, page, environment)
-        # 17 checks: capture + wnui/7, the four new dump fields (visible,
+        # 17 checks: capture + wnui/8, the four new dump fields (visible,
         # within, weight, text-flags), JSON weight/text_flags, nine pixel probes
         # (nth row, focus pair, within, weight, ellipsis) and the real
         # single-line truncation (one-line run + glyph_vertices below the full
@@ -2008,7 +2008,7 @@ def run_media() -> int:
              CORE_LIBS)
     dump_text = _run(dump_exe, [str(blob)], out)
     _expect(dump_text, [
-        "format=wnui/7",
+        "format=wnui/8",
         " kind=video ",
         'media node=1 src="clips/poster.mp4" poster="posters/poster.png" '
         "flags=controls,autoplay,loop,muted preload=metadata",
@@ -2088,7 +2088,7 @@ def run_dump() -> int:
 
     log_step("dump: canonical JSON projection")
     document = json.loads(_run(exe, ["--json", str(canonical)], out))
-    if document.get("format") != "wnui/7":
+    if document.get("format") != "wnui/8":
         raise CliError(f"unexpected dump format: {document.get('format')!r}")
     if document.get("viewport") != {"width": 960, "height": 640}:
         raise CliError(f"unexpected dump viewport: {document.get('viewport')!r}")
@@ -2096,6 +2096,16 @@ def run_dump() -> int:
         raise CliError("dump nodes[] does not match node_count")
     if document.get("input_count") != 0 or document.get("inputs") != []:
         raise CliError("canonical page must not carry inputs")
+
+    log_step("dump: class table projection")
+    classes_text = _run(exe, ["--classes", str(canonical)], out)
+    _expect(classes_text, [
+        "format=wnui/8 classes=",
+        "class id=1 name=",
+        "declarations=",
+        "sections classes=",
+        "total=",
+    ], "wnui-dump class table")
 
     log_step("dump: input page projection")
     input_fixture = out / "fixture" / "input"

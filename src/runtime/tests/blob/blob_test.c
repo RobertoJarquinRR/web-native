@@ -467,6 +467,276 @@ static int memory_rejected(const unsigned char *data, size_t size, const char *n
     return ok;
 }
 
+/* Minimal v8 blob with the class model: two classes (alpha, card), one rule
+ * per class, one token, and node 1 carrying both classes. */
+static unsigned char *build_v8_class_blob(size_t *out_size)
+{
+    enum { POOL_BYTES = 26 };
+    const uint32_t section_count = 6u;
+    uint32_t nodes_offset = align_up8(WN_BLOB_HEADER_SIZE +
+                                      section_count * (uint32_t)sizeof(WnBlobSection));
+    uint32_t nodes_bytes = 2u * (uint32_t)sizeof(WnBlobNode);
+    uint32_t names_offset = nodes_offset + nodes_bytes;
+    uint32_t names_bytes = 2u * (uint32_t)sizeof(uint32_t);
+    uint32_t strings_offset = names_offset + names_bytes;
+    uint32_t classes_offset = align_up8(strings_offset + POOL_BYTES);
+    uint32_t classes_bytes = 2u * (uint32_t)sizeof(WnBlobClass);
+    uint32_t rules_offset = classes_offset + classes_bytes;
+    uint32_t rules_bytes = (uint32_t)sizeof(WnBlobRulesHeader) +
+                           2u * (uint32_t)sizeof(WnBlobRule) +
+                           3u * (uint32_t)sizeof(WnBlobRuleDecl);
+    uint32_t tokens_offset = rules_offset + rules_bytes;
+    uint32_t tokens_bytes = (uint32_t)sizeof(WnBlobToken);
+    uint32_t total = align_up8(tokens_offset + tokens_bytes);
+    unsigned char *data = (unsigned char *)calloc(1, total);
+    WnBlobHeader *header;
+    WnBlobSection *sections;
+    WnBlobNode *nodes;
+    uint32_t *names;
+    unsigned char *pool;
+    WnBlobClass *classes;
+    WnBlobRulesHeader *rules_header;
+    WnBlobRule *rules;
+    WnBlobRuleDecl *decls;
+    WnBlobToken *tokens;
+
+    if (data == NULL) {
+        return NULL;
+    }
+    header = (WnBlobHeader *)data;
+    header->magic = WN_BLOB_MAGIC;
+    header->version = WN_BLOB_VERSION;
+    header->section_count = section_count;
+    header->file_size = total;
+    header->node_count = 2u;
+    header->viewport_width = 400u;
+    header->viewport_height = 300u;
+
+    sections = (WnBlobSection *)(data + WN_BLOB_HEADER_SIZE);
+    sections[0].id = WN_BLOB_SECTION_NODES;
+    sections[0].offset = nodes_offset;
+    sections[0].size = nodes_bytes;
+    sections[1].id = WN_BLOB_SECTION_NAMES;
+    sections[1].offset = names_offset;
+    sections[1].size = names_bytes;
+    sections[2].id = WN_BLOB_SECTION_STRINGS;
+    sections[2].offset = strings_offset;
+    sections[2].size = POOL_BYTES;
+    sections[3].id = WN_BLOB_SECTION_CLASSES;
+    sections[3].offset = classes_offset;
+    sections[3].size = classes_bytes;
+    sections[4].id = WN_BLOB_SECTION_RULES;
+    sections[4].offset = rules_offset;
+    sections[4].size = rules_bytes;
+    sections[5].id = WN_BLOB_SECTION_TOKENS;
+    sections[5].offset = tokens_offset;
+    sections[5].size = tokens_bytes;
+
+    nodes = (WnBlobNode *)(data + nodes_offset);
+    nodes[0].parent = -1;
+    nodes[0].font_size = 16.0f;
+    nodes[0].opacity = 1.0f;
+    nodes[1].parent = 0;
+    nodes[1].font_size = 16.0f;
+    nodes[1].opacity = 1.0f;
+    nodes[1].class_mask[0] = 3u; /* class ids 1 and 2 */
+
+    names = (uint32_t *)(data + names_offset);
+    names[0] = 1u;  /* alpha */
+    names[1] = 7u;  /* card */
+
+    pool = data + strings_offset;
+    memcpy(pool + 1, "alpha", 5);
+    memcpy(pool + 7, "card", 4);
+    memcpy(pool + 12, "--ink", 5);
+    memcpy(pool + 18, "#112233", 7);
+
+    classes = (WnBlobClass *)(data + classes_offset);
+    classes[0].name = 1u;
+    classes[0].class_id = 1u;
+    classes[1].name = 7u;
+    classes[1].class_id = 2u;
+
+    rules_header = (WnBlobRulesHeader *)(data + rules_offset);
+    rules_header->rule_count = 2u;
+    rules_header->decl_count = 3u;
+    rules = (WnBlobRule *)(rules_header + 1);
+    rules[0].class_id = 1u;
+    rules[0].decl_offset = 0u;
+    rules[0].decl_count = 1u;
+    rules[0].specificity = 0x010u;
+    rules[1].class_id = 2u;
+    rules[1].decl_offset = 1u;
+    rules[1].decl_count = 2u;
+    rules[1].specificity = 0x010u;
+    decls = (WnBlobRuleDecl *)(rules + 2);
+    decls[0].property = (uint16_t)45; /* font-weight */
+    decls[0].value_a = 700u;
+    decls[1].property = (uint16_t)2;  /* color */
+    decls[1].value_a = 0xFF112233u;
+    decls[2].property = (uint16_t)1;  /* background */
+    decls[2].value_a = 0xFF000000u;
+
+    tokens = (WnBlobToken *)(data + tokens_offset);
+    tokens[0].name = 12u;
+    tokens[0].value = 18u;
+
+    *out_size = total;
+    return data;
+}
+
+static unsigned char *copy_bytes(const unsigned char *source, size_t size)
+{
+    unsigned char *copy = (unsigned char *)malloc(size);
+    if (copy != NULL) {
+        memcpy(copy, source, size);
+    }
+    return copy;
+}
+
+static int class_blob_rejected(const unsigned char *data, size_t size,
+                               WnBlobError expected, const char *needle)
+{
+    wn_document *document = wn_document_load_blob_memory(data, size);
+    const char *error = wn_last_error();
+    int ok = document == NULL && wn_blob_last_error() == expected &&
+             error != NULL && (needle == NULL || strstr(error, needle) != NULL);
+    printf("  error: %s\n", error != NULL ? error : "(none)");
+    if (document != NULL) {
+        wn_document_destroy(document);
+    }
+    return ok;
+}
+
+static void run_v8_class_checks(void)
+{
+    size_t size = 0;
+    unsigned char *blob = build_v8_class_blob(&size);
+    wn_document *document;
+
+    check("v8 class fixture built", blob != NULL && size > 0);
+    if (blob == NULL) {
+        return;
+    }
+    document = wn_document_load_blob_memory(blob, size);
+    check("v8 class model loads", document != NULL);
+    if (document != NULL) {
+        check("class count", wn_document_class_count(document) == 2u);
+        check("class id alpha", wn_document_class_id(document, "alpha") == 1u);
+        check("class id card", wn_document_class_id(document, "card") == 2u);
+        check("class id missing is 0", wn_document_class_id(document, "missing") == 0u);
+        check("class id NULL is 0", wn_document_class_id(document, NULL) == 0u);
+        check("class name 1",
+              document->classes != NULL &&
+                  strcmp(wn_document_class_name(document, 1u), "alpha") == 0);
+        check("class name 2",
+              strcmp(wn_document_class_name(document, 2u), "card") == 0);
+        check("class name 0 is NULL", wn_document_class_name(document, 0u) == NULL);
+        check("class name out of range is NULL",
+              wn_document_class_name(document, 3u) == NULL);
+        check("node 0 has no class", document->nodes[0].class_mask[0] == 0u);
+        check("node 1 carries both classes", document->nodes[1].class_mask[0] == 3u);
+        check("rule count", document->class_rule_count == 2);
+        check("declaration count", document->class_decl_count == 3);
+        check("token count", document->token_count == 1);
+        wn_document_destroy(document);
+    }
+
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobHeader *header = (WnBlobHeader *)copy;
+        header->version = WN_BLOB_VERSION_V7;
+        check("v7 in the v8 reader is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V7,
+                                  "version 7"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_CLASSES);
+        WnBlobClass *classes = (WnBlobClass *)(copy + section->offset);
+        classes[0].class_id = 2u;
+        check("unsorted class ids are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_CLASSES, "id"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_CLASSES);
+        WnBlobClass *classes = (WnBlobClass *)(copy + section->offset);
+        classes[0].name = 7u;
+        classes[1].name = 1u;
+        check("unsorted class names are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_CLASSES, "sorted"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_RULES);
+        WnBlobRulesHeader *header = (WnBlobRulesHeader *)(copy + section->offset);
+        WnBlobRule *rules = (WnBlobRule *)(header + 1);
+        rules[0].decl_offset = 3u;
+        check("out-of-range declaration runs are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_RULES,
+                                  "out-of-range"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_RULES);
+        WnBlobRulesHeader *header = (WnBlobRulesHeader *)(copy + section->offset);
+        WnBlobRule *rules = (WnBlobRule *)(header + 1);
+        rules[0].class_id = 5u;
+        check("unknown class ids in rules are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_RULES, "class"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_RULES);
+        WnBlobRulesHeader *header = (WnBlobRulesHeader *)(copy + section->offset);
+        WnBlobRule *rules = (WnBlobRule *)(header + 1);
+        WnBlobRuleDecl *decls = (WnBlobRuleDecl *)(rules + 2);
+        decls[0].property = (uint16_t)46; /* font-family */
+        decls[0].value_a = 99u;
+        check("out-of-pool font-family offsets are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_RULES,
+                                  "font-family"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[1].class_mask[0] = 1u << 5; /* class 6, only 2 declared */
+        check("class mask bits above the class count are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NODE_MASK, "mask"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_TOKENS);
+        WnBlobToken *tokens = (WnBlobToken *)(copy + section->offset);
+        tokens[0].name = 0u;
+        check("invalid token names are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_TOKENS, "token"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_RULES);
+        section->size += 4u; /* counts no longer match the section size */
+        check("mis-sized RULES sections are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_RULES, "size"));
+        free(copy);
+    }
+    check("truncated v8 blob is rejected without crashing",
+          class_blob_rejected(blob, size - 1u, WN_BLOB_ERROR_NONE,
+                              "inconsistent"));
+
+    free(blob);
+}
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "fixture/app.wnui";
@@ -695,7 +965,8 @@ int main(int argc, char **argv)
                 memcpy(copy, data, (size_t)length);
                 ((WnBlobHeader *)copy)->version = WN_BLOB_VERSION + 1u;
                 check("bad version in memory is rejected",
-                      memory_rejected(copy, (size_t)length, "bad magic or version"));
+                      memory_rejected(copy, (size_t)length,
+                                      "unsupported blob version"));
 
                 memcpy(copy, data, (size_t)length);
                 ((WnBlobHeader *)copy)->file_size = (uint32_t)length + 1u;
@@ -894,6 +1165,8 @@ int main(int argc, char **argv)
             }
         }
     }
+
+    run_v8_class_checks();
 
     wn_core_destroy(core_builtin);
     wn_core_destroy(core_blob);

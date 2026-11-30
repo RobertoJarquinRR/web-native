@@ -1,6 +1,6 @@
 # Formato `.wnui` y `wnui-dump`
 
-> **No es un contrato.** El documento `.wnui` v7 es el contrato *runtime* entre
+> **No es un contrato.** El documento `.wnui` v8 es el contrato *runtime* entre
 > el frontend y el loader. `wnui-dump` es una **proyección de debug** de ese
 > blob: su texto y su JSON pueden cambiar cuando cambia la versión del blob.
 > La invariante estable es el hash SHA-256 del blob canónico y la comparación
@@ -17,7 +17,7 @@ Cabecera de 32 bytes, little-endian:
 | Campo | Tipo | Notas |
 |---|---|---|
 | `magic` | `u32` | `0x49554E57` (`WNUI`) |
-| `version` | `u32` | `7` |
+| `version` | `u32` | `8` |
 | `section_count` | `u32` | secciones en la tabla |
 | `file_size` | `u32` | tamaño total; el loader lo exige exacto |
 | `node_count` | `u32` | nodos del árbol (máx. 65536) |
@@ -30,13 +30,16 @@ Las secciones empiezan alineadas a 8 bytes:
 
 | id | Sección | Contenido |
 |---|---|---|
-| 1 | nodos | `node_count` registros fijos de 252 bytes (`WnBlobNode`) |
+| 1 | nodos | `node_count` registros fijos de 308 bytes (`WnBlobNode`) |
 | 2 | nombres | `node_count` offsets `u32` al pool de strings |
 | 3 | strings | pool NUL-terminado; offset 0 = NULL |
 | 4 | inputs | registros `WnBlobInput` (20 bytes); ausente si no hay inputs |
 | 5 | states | estilos de estado CSS (v6); **ausente** si ningún nodo tiene estados |
 | 6 | text_extras | flags de texto (v6, aditivo; p. ej. ellipsis); **ausente** si no hay flags |
 | 7 | media | intención de `<video>` (v7): `WnBlobMediaRecord` de 16 bytes; **ausente** si no hay nodos `video` |
+| 8 | classes | tabla `name_offset -> class_id` ordenada por nombre (v8) |
+| 9 | rules | cabecera de 16 B + reglas de 12 B + declaraciones interpretadas de 12 B (v8) |
+| 10 | tokens | `name_offset -> value_offset` de custom properties de `:root` (v8) |
 
 El registro de nodo guarda `parent`, `kind`, dirección/justify/align/wrap,
 geometría declarada, márgenes/padding, colores ARGB resueltos, offsets de
@@ -56,7 +59,10 @@ nodo** (sigue en 252 bytes): los estilos de estado viajan en la sección opciona
 5, sólo para los nodos que los necesitan. **v7 tampoco cambia el registro**:
 añade `kind = 6` (`video`) y la sección opcional 7 con 16 bytes por nodo vídeo.
 Un nodo vídeo debe dejar `image_src`, `image_alt`, `image_width` e
-`image_height` a 0; el loader lo valida.
+`image_height` a 0; el loader lo valida. **v8 lo amplía a 308 bytes**: añade
+`uint32_t class_mask[14]` al final (bit `c-1` = clase `c`), y añade las
+secciones 8-10. El formato completo y la regla de versión (un lector v8 no lee
+v7) están en [`blob-v8.md`](blob-v8.md).
 
 ### Sección `media` (v7)
 
@@ -386,7 +392,7 @@ stderr y sale con código distinto de cero.
 Primera línea:
 
 ```
-format=wnui/7 viewport=960x640 nodes=28 inputs=0
+format=wnui/8 viewport=960x640 nodes=28 inputs=0
 ```
 
 Una línea por nodo, con nombres simbólicos estables para `kind` (`block`,
@@ -428,7 +434,7 @@ Mismas claves y valores, orden fijo:
 
 ```json
 {
-  "format": "wnui/7",
+  "format": "wnui/8",
   "viewport": { "width": 960, "height": 640 },
   "node_count": 28,
   "input_count": 0,

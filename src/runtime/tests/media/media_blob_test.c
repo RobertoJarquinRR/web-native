@@ -175,7 +175,7 @@ int main(void)
     check("valid blob v7 loads", document != NULL);
     if (document != NULL) {
         const UiNode *video;
-        check("header version is 7", base.header->version == 7u);
+        check("header version is 8", base.header->version == 8u);
         check("document has two nodes", document->node_count == 2);
         video = &document->nodes[1];
         check("node 1 is kind video (6)", video->kind == WN_BLOB_NODE_VIDEO);

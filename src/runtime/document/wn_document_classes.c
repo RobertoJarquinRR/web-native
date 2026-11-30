@@ -1,0 +1,687 @@
+/*
+ * wn_document_classes.c - blob v8 class model.
+ *
+ * The v8 reader accepts only version 8 (a v7 file gets a typed error) and
+ * validates CLASSES, RULES and TOKENS before a document exists, so a
+ * malformed section can never be partially applied. The per-node mask is
+ * stored on UiNode by the loader; nothing applies it to rendering yet.
+ */
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "webnative.h"
+#include "document/wn_document_classes.h"
+#include "document/wn_document_format.h"
+#include "document/wn_document_internal.h"
+#include "wn_internal.h"
+
+#if defined(_MSC_VER)
+#  define WN_THREAD_LOCAL __declspec(thread)
+#else
+#  define WN_THREAD_LOCAL _Thread_local
+#endif
+
+_Static_assert(sizeof(WnBlobClass) == 8, "WnBlobClass must stay 8 bytes");
+_Static_assert(sizeof(WnBlobRule) == 12, "WnBlobRule must stay 12 bytes");
+_Static_assert(sizeof(WnBlobRuleDecl) == 12, "WnBlobRuleDecl must stay 12 bytes");
+_Static_assert(sizeof(WnBlobRulesHeader) == 16, "WnBlobRulesHeader must stay 16 bytes");
+_Static_assert(sizeof(WnBlobToken) == 8, "WnBlobToken must stay 8 bytes");
+_Static_assert(WN_BLOB_CLASS_MASK_WORDS * 32u == WN_BLOB_MAX_CLASSES,
+               "class mask words must cover exactly the class cap");
+_Static_assert(WN_MAX_DOC_CLASSES == WN_BLOB_MAX_CLASSES,
+               "runtime and blob class caps must agree");
+_Static_assert(WN_MAX_DOC_CLASS_WORDS == WN_BLOB_CLASS_MASK_WORDS,
+               "UiNode mask and on-disk mask must have the same capacity");
+
+/* Cap on the global token table. Tokens are document-wide custom properties;
+ * this is far above any real stylesheet and keeps the section bounded. */
+#define WN_BLOB_MAX_TOKENS 1024u
+
+static WN_THREAD_LOCAL WnBlobError g_blob_error;
+
+WnBlobError wn_blob_last_error(void)
+{
+    return g_blob_error;
+}
+
+/* Formats "wn_document_load_blob: <origin>: <detail>" and records the typed
+ * code. Always returns 0 so callers can `return blob_fail(...)`. */
+static int blob_fail(WnBlobError code, const char *origin, const char *format, ...)
+{
+    char detail[WN_ERROR_CAP];
+    char message[WN_ERROR_CAP];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(detail, sizeof(detail), format, args);
+    va_end(args);
+    detail[sizeof(detail) - 1] = '\0';
+    snprintf(message, sizeof(message), "wn_document_load_blob: %s: %s", origin, detail);
+    message[sizeof(message) - 1] = '\0';
+    g_blob_error = code;
+    wn_set_error_raw(message);
+    return 0;
+}
+
+int wn_blob_check_header(const WnBlobHeader *header, const char *origin)
+{
+    g_blob_error = WN_BLOB_ERROR_NONE;
+    if (header->magic != WN_BLOB_MAGIC) {
+        return blob_fail(WN_BLOB_ERROR_MAGIC, origin, "bad magic 0x%08x",
+                         (unsigned)header->magic);
+    }
+    if (header->version == WN_BLOB_VERSION) {
+        return 1;
+    }
+    if (header->version == WN_BLOB_VERSION_V7) {
+        return blob_fail(WN_BLOB_ERROR_VERSION_V7, origin,
+                         "blob version 7 is not supported by the version 8 reader; "
+                         "recompile the document");
+    }
+    return blob_fail(WN_BLOB_ERROR_VERSION, origin,
+                     "unsupported blob version %u (expected %u)",
+                     (unsigned)header->version, (unsigned)WN_BLOB_VERSION);
+}
+
+/* 0 absent, 1 present and in bounds, -1 present but out of bounds. */
+static int class_section(const WnBlobSection *sections, uint32_t count, uint32_t id,
+                         uint32_t file_size, const WnBlobSection **out,
+                         uint32_t *out_size)
+{
+    uint32_t i;
+    for (i = 0; i < count; ++i) {
+        const WnBlobSection *section = &sections[i];
+        if (section->id != id) {
+            continue;
+        }
+        if (section->offset > file_size || section->size > file_size - section->offset) {
+            return -1;
+        }
+        *out = section;
+        *out_size = section->size;
+        return 1;
+    }
+    return 0;
+}
+
+/* A non-zero offset must point inside the pool and reach a NUL before the
+ * pool ends. Class and token names/values are never empty. */
+static int pool_string_valid(const char *pool, uint32_t pool_size, uint32_t offset)
+{
+    if (offset == 0u || offset >= pool_size) {
+        return 0;
+    }
+    return memchr(pool + offset, '\0', (size_t)(pool_size - offset)) != NULL;
+}
+
+static const char *pool_string(const char *pool, uint32_t pool_size, uint32_t offset)
+{
+    return pool_string_valid(pool, pool_size, offset) ? pool + offset : NULL;
+}
+
+/* ---- declaration validation --------------------------------------------- */
+
+static int prop_is_color(uint16_t property)
+{
+    return property == WN_BLOB_PROP_BACKGROUND || property == WN_BLOB_PROP_COLOR ||
+           (property >= WN_BLOB_PROP_BORDER_TOP_COLOR &&
+            property <= WN_BLOB_PROP_BORDER_LEFT_COLOR) ||
+           property == WN_BLOB_PROP_SHADOW_COLOR;
+}
+
+static int prop_allows_current_color(uint16_t property)
+{
+    return (property >= WN_BLOB_PROP_BORDER_TOP_COLOR &&
+            property <= WN_BLOB_PROP_BORDER_LEFT_COLOR) ||
+           property == WN_BLOB_PROP_SHADOW_COLOR;
+}
+
+static int prop_is_length(uint16_t property)
+{
+    return (property >= WN_BLOB_PROP_BORDER_TOP_WIDTH &&
+            property <= WN_BLOB_PROP_COLUMN_GAP) ||
+           property == WN_BLOB_PROP_LINE_HEIGHT ||
+           property == WN_BLOB_PROP_FLEX_BASIS ||
+           property == WN_BLOB_PROP_FONT_SIZE ||
+           (property >= WN_BLOB_PROP_TOP && property <= WN_BLOB_PROP_GRID_AUTO_ROWS);
+}
+
+static int prop_allows_auto(uint16_t property)
+{
+    return (property >= WN_BLOB_PROP_MARGIN_TOP &&
+            property <= WN_BLOB_PROP_MARGIN_LEFT) ||
+           property == WN_BLOB_PROP_WIDTH || property == WN_BLOB_PROP_HEIGHT ||
+           property == WN_BLOB_PROP_FLEX_BASIS || property == WN_BLOB_PROP_Z_INDEX ||
+           (property >= WN_BLOB_PROP_TOP && property <= WN_BLOB_PROP_LEFT) ||
+           property == WN_BLOB_PROP_GRID_AUTO_ROWS;
+}
+
+static int prop_is_number(uint16_t property)
+{
+    return property == WN_BLOB_PROP_OPACITY ||
+           property == WN_BLOB_PROP_FLEX_GROW ||
+           property == WN_BLOB_PROP_FLEX_SHRINK;
+}
+
+static int prop_is_enum(uint16_t property)
+{
+    return property == WN_BLOB_PROP_DISPLAY ||
+           property == WN_BLOB_PROP_FLEX_DIRECTION ||
+           property == WN_BLOB_PROP_JUSTIFY_CONTENT ||
+           property == WN_BLOB_PROP_ALIGN_ITEMS ||
+           property == WN_BLOB_PROP_FLEX_WRAP ||
+           property == WN_BLOB_PROP_OVERFLOW ||
+           property == WN_BLOB_PROP_TEXT_OVERFLOW ||
+           property == WN_BLOB_PROP_OBJECT_FIT ||
+           property == WN_BLOB_PROP_TEXT_ALIGN ||
+           property == WN_BLOB_PROP_BOX_SIZING ||
+           (property >= WN_BLOB_PROP_BORDER_TOP_STYLE &&
+            property <= WN_BLOB_PROP_BORDER_LEFT_STYLE);
+}
+
+static uint32_t enum_max(uint16_t property)
+{
+    switch (property) {
+    case WN_BLOB_PROP_DISPLAY: return 4u;
+    case WN_BLOB_PROP_FLEX_DIRECTION: return 1u;
+    case WN_BLOB_PROP_JUSTIFY_CONTENT: return 3u;
+    case WN_BLOB_PROP_ALIGN_ITEMS: return 3u;
+    case WN_BLOB_PROP_FLEX_WRAP: return 1u;
+    case WN_BLOB_PROP_OVERFLOW: return 3u;
+    case WN_BLOB_PROP_TEXT_OVERFLOW: return 1u;
+    case WN_BLOB_PROP_OBJECT_FIT: return 2u;
+    case WN_BLOB_PROP_TEXT_ALIGN: return 2u;
+    case WN_BLOB_PROP_BOX_SIZING: return 1u;
+    default: return 1u; /* border style: none, solid */
+    }
+}
+
+static int float_bits_finite(uint32_t bits)
+{
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return isfinite(value);
+}
+
+static float bits_to_float(uint32_t bits)
+{
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+/* Validates one declaration against its property contract. `pool` may be NULL
+ * for the font-family check only if the section is not using it. */
+static int decl_valid(const WnBlobRuleDecl *decl, const char *pool, uint32_t pool_size,
+                      uint32_t index, const char *origin)
+{
+    uint16_t property = decl->property;
+    uint16_t flags = decl->flags;
+    uint16_t unit = (uint16_t)(flags & WN_BLOB_DECL_UNIT_MASK);
+    uint16_t extra = (uint16_t)(flags & ~WN_BLOB_DECL_FLAG_MASK);
+
+    if (property == 0u || property >= WN_BLOB_PROP_COUNT) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "declaration %u has unknown property %u", index,
+                         (unsigned)property);
+    }
+    if (extra != 0u) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "declaration %u has reserved flags 0x%x", index,
+                         (unsigned)extra);
+    }
+    if ((flags & WN_BLOB_DECL_AUTO) != 0u && !prop_allows_auto(property)) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "declaration %u (property %u) carries AUTO", index,
+                         (unsigned)property);
+    }
+    if ((flags & WN_BLOB_DECL_NORMAL) != 0u && property != WN_BLOB_PROP_LINE_HEIGHT) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "declaration %u (property %u) carries NORMAL", index,
+                         (unsigned)property);
+    }
+    if ((flags & WN_BLOB_DECL_CURRENT_COLOR) != 0u && !prop_allows_current_color(property)) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "declaration %u (property %u) carries CURRENT_COLOR", index,
+                         (unsigned)property);
+    }
+
+    if (prop_is_color(property)) {
+        if (unit != 0u || (flags & (WN_BLOB_DECL_AUTO | WN_BLOB_DECL_NORMAL)) != 0u ||
+            decl->value_b != 0u) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (color property %u) has flags 0x%x", index,
+                             (unsigned)property, (unsigned)flags);
+        }
+        return 1;
+    }
+    if (prop_is_enum(property)) {
+        if (unit != 0u || (flags & (WN_BLOB_DECL_AUTO | WN_BLOB_DECL_NORMAL)) != 0u ||
+            decl->value_a > enum_max(property) || decl->value_b != 0u) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (enum property %u) has value %u/0x%x", index,
+                             (unsigned)property, decl->value_a, (unsigned)flags);
+        }
+        return 1;
+    }
+    if (prop_is_number(property)) {
+        float value;
+        if (unit != WN_BLOB_DECL_UNIT_NUMBER || decl->value_b != 0u) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (number property %u) has unit %u", index,
+                             (unsigned)property, (unsigned)unit);
+        }
+        value = bits_to_float(decl->value_a);
+        if (!float_bits_finite(decl->value_a)) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (property %u) is not finite", index,
+                             (unsigned)property);
+        }
+        if (property == WN_BLOB_PROP_OPACITY && (value < 0.0f || value > 1.0f)) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u has opacity %.4f (expected 0..1)", index,
+                             (double)value);
+        }
+        if (property != WN_BLOB_PROP_OPACITY && value < 0.0f) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (property %u) is negative", index,
+                             (unsigned)property);
+        }
+        return 1;
+    }
+    if (property == WN_BLOB_PROP_FONT_WEIGHT) {
+        int32_t weight = (int32_t)decl->value_a;
+        if (unit != 0u || decl->value_b != 0u || weight < 100 || weight > 900) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u has font-weight %d (expected 100..900, "
+                             "flags 0x%x)", index, (int)weight, (unsigned)flags);
+        }
+        return 1;
+    }
+    if (property == WN_BLOB_PROP_Z_INDEX) {
+        if (unit != 0u || decl->value_b != 0u ||
+            (int32_t)decl->value_a == INT32_MIN) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u has invalid z-index 0x%x flags 0x%x", index,
+                             decl->value_a, (unsigned)flags);
+        }
+        return 1;
+    }
+    if (property == WN_BLOB_PROP_FONT_FAMILY) {
+        if (flags != (flags & WN_BLOB_DECL_IMPORTANT) || decl->value_b != 0u ||
+            !pool_string_valid(pool, pool_size, decl->value_a)) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u has an invalid font-family offset %u",
+                             index, decl->value_a);
+        }
+        return 1;
+    }
+    if (property == WN_BLOB_PROP_GRID_COLUMNS) {
+        if (flags != (flags & WN_BLOB_DECL_IMPORTANT) || decl->value_a != 1u ||
+            !float_bits_finite(decl->value_b) || bits_to_float(decl->value_b) < 0.0f) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u has invalid grid columns %u/%u", index,
+                             decl->value_a, decl->value_b);
+        }
+        return 1;
+    }
+    if (property == WN_BLOB_PROP_SHADOW_OFFSET || property == WN_BLOB_PROP_SHADOW_SHAPE) {
+        if (flags != (flags & WN_BLOB_DECL_IMPORTANT) ||
+            !float_bits_finite(decl->value_a) || !float_bits_finite(decl->value_b)) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u has invalid shadow values", index);
+        }
+        return 1;
+    }
+    if (prop_is_length(property)) {
+        if (property == WN_BLOB_PROP_LINE_HEIGHT) {
+            if (unit == WN_BLOB_DECL_UNIT_NUMBER) {
+                return float_bits_finite(decl->value_a) ||
+                       blob_fail(WN_BLOB_ERROR_RULES, origin,
+                                 "declaration %u line-height is not finite", index);
+            }
+            if ((flags & WN_BLOB_DECL_NORMAL) != 0u) {
+                return 1;
+            }
+        } else if (unit == WN_BLOB_DECL_UNIT_NUMBER) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (property %u) uses the NUMBER unit", index,
+                             (unsigned)property);
+        }
+        if (unit > WN_BLOB_DECL_UNIT_PCT) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (property %u) has unit %u", index,
+                             (unsigned)property, (unsigned)unit);
+        }
+        if (decl->value_b != 0u) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "declaration %u (property %u) has a second value", index,
+                             (unsigned)property);
+        }
+        return float_bits_finite(decl->value_a) ||
+               blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "declaration %u (property %u) is not finite", index,
+                         (unsigned)property);
+    }
+    return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                     "declaration %u has unsupported property %u", index,
+                     (unsigned)property);
+}
+
+/* ---- section loading ----------------------------------------------------- */
+
+static int load_classes(const unsigned char *data, const WnBlobSection *section,
+                        uint32_t size, const char *pool, uint32_t pool_size,
+                        WnBlobClassTable *out, const char *origin)
+{
+    const WnBlobClass *records;
+    uint32_t count;
+    uint32_t i;
+
+    if (size % (uint32_t)sizeof(WnBlobClass) != 0u) {
+        return blob_fail(WN_BLOB_ERROR_CLASSES, origin,
+                         "CLASSES size %u is not a multiple of %u", size,
+                         (unsigned)sizeof(WnBlobClass));
+    }
+    count = size / (uint32_t)sizeof(WnBlobClass);
+    if (count > WN_BLOB_MAX_CLASSES) {
+        return blob_fail(WN_BLOB_ERROR_CLASSES, origin,
+                         "document declares %u classes (max %u)", count,
+                         (unsigned)WN_BLOB_MAX_CLASSES);
+    }
+    records = (const WnBlobClass *)(data + section->offset);
+    for (i = 0; i < count; ++i) {
+        const char *name = pool_string(pool, pool_size, records[i].name);
+        if (records[i].class_id != i + 1u) {
+            return blob_fail(WN_BLOB_ERROR_CLASSES, origin,
+                             "class %u has id %u (expected %u)", i,
+                             records[i].class_id, i + 1u);
+        }
+        if (name == NULL || name[0] == '\0') {
+            return blob_fail(WN_BLOB_ERROR_CLASSES, origin,
+                             "class %u has an empty or invalid name offset %u", i,
+                             records[i].name);
+        }
+        if (i > 0u) {
+            const char *previous =
+                pool_string(pool, pool_size, records[i - 1u].name);
+            if (previous == NULL || strcmp(previous, name) >= 0) {
+                return blob_fail(WN_BLOB_ERROR_CLASSES, origin,
+                                 "CLASSES is not sorted by name at class %u ('%s')",
+                                 i, name);
+            }
+        }
+    }
+    out->classes = records;
+    out->class_count = count;
+    out->class_section_size = size;
+    return 1;
+}
+
+static int load_rules(const unsigned char *data, const WnBlobSection *section,
+                      uint32_t size, uint32_t class_count, const char *pool,
+                      uint32_t pool_size, WnBlobClassTable *out, const char *origin)
+{
+    const WnBlobRulesHeader *header;
+    const WnBlobRule *rules;
+    const WnBlobRuleDecl *decls;
+    uint32_t rule_count;
+    uint32_t decl_count;
+    uint32_t i;
+
+    if (size < (uint32_t)sizeof(WnBlobRulesHeader)) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "RULES size %u is smaller than the header", size);
+    }
+    header = (const WnBlobRulesHeader *)(data + section->offset);
+    rule_count = header->rule_count;
+    decl_count = header->decl_count;
+    if (header->reserved[0] != 0u || header->reserved[1] != 0u) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "RULES header has non-zero reserved fields");
+    }
+    if (rule_count > 0u && class_count == 0u) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "RULES is present without CLASSES");
+    }
+    if ((uint64_t)sizeof(WnBlobRulesHeader) +
+            (uint64_t)rule_count * sizeof(WnBlobRule) +
+            (uint64_t)decl_count * sizeof(WnBlobRuleDecl) != size) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "RULES counts %u rules / %u declarations do not match size %u",
+                         rule_count, decl_count, size);
+    }
+    rules = (const WnBlobRule *)(data + section->offset + sizeof(WnBlobRulesHeader));
+    decls = (const WnBlobRuleDecl *)(rules + rule_count);
+    for (i = 0; i < rule_count; ++i) {
+        const WnBlobRule *rule = &rules[i];
+        if (rule->class_id == 0u || rule->class_id > class_count) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "rule %u references class %u (count %u)", i,
+                             rule->class_id, class_count);
+        }
+        if (i > 0u && rule->class_id < rules[i - 1u].class_id) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "RULES is not sorted by class id at rule %u", i);
+        }
+        if (rule->decl_count == 0u ||
+            rule->decl_offset > decl_count ||
+            rule->decl_count > decl_count - rule->decl_offset) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "rule %u has an out-of-range declaration run "
+                             "(offset %u, count %u, total %u)", i,
+                             rule->decl_offset, (unsigned)rule->decl_count,
+                             decl_count);
+        }
+        if ((rule->specificity & ~0x0FFFu) != 0u) {
+            return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                             "rule %u has reserved specificity bits 0x%x", i,
+                             (unsigned)rule->specificity);
+        }
+    }
+    for (i = 0; i < decl_count; ++i) {
+        if (!decl_valid(&decls[i], pool, pool_size, i, origin)) {
+            return 0;
+        }
+    }
+    out->rules = rules;
+    out->rule_count = rule_count;
+    out->decls = decls;
+    out->decl_count = decl_count;
+    out->rules_section_size = size;
+    return 1;
+}
+
+static int load_tokens(const unsigned char *data, const WnBlobSection *section,
+                       uint32_t size, const char *pool, uint32_t pool_size,
+                       WnBlobClassTable *out, const char *origin)
+{
+    const WnBlobToken *records;
+    uint32_t count;
+    uint32_t i;
+
+    if (size % (uint32_t)sizeof(WnBlobToken) != 0u) {
+        return blob_fail(WN_BLOB_ERROR_TOKENS, origin,
+                         "TOKENS size %u is not a multiple of %u", size,
+                         (unsigned)sizeof(WnBlobToken));
+    }
+    count = size / (uint32_t)sizeof(WnBlobToken);
+    if (count > WN_BLOB_MAX_TOKENS) {
+        return blob_fail(WN_BLOB_ERROR_TOKENS, origin,
+                         "document declares %u tokens (max %u)", count,
+                         (unsigned)WN_BLOB_MAX_TOKENS);
+    }
+    records = (const WnBlobToken *)(data + section->offset);
+    for (i = 0; i < count; ++i) {
+        const char *name = pool_string(pool, pool_size, records[i].name);
+        const char *value = pool_string(pool, pool_size, records[i].value);
+        if (name == NULL || strncmp(name, "--", 2) != 0 || name[2] == '\0') {
+            return blob_fail(WN_BLOB_ERROR_TOKENS, origin,
+                             "token %u has an invalid name offset %u", i,
+                             records[i].name);
+        }
+        if (value == NULL || value[0] == '\0') {
+            return blob_fail(WN_BLOB_ERROR_TOKENS, origin,
+                             "token %u has an empty or invalid value offset %u", i,
+                             records[i].value);
+        }
+        if (i > 0u) {
+            const char *previous = pool_string(pool, pool_size, records[i - 1u].name);
+            if (previous == NULL || strcmp(previous, name) >= 0) {
+                return blob_fail(WN_BLOB_ERROR_TOKENS, origin,
+                                 "TOKENS is not sorted by name at token %u ('%s')", i,
+                                 name);
+            }
+        }
+    }
+    out->tokens = records;
+    out->token_count = count;
+    out->token_section_size = size;
+    return 1;
+}
+
+static int check_node_masks(const WnBlobNode *nodes, uint32_t node_count,
+                            uint32_t class_count, const char *origin)
+{
+    uint32_t i;
+    for (i = 0; i < node_count; ++i) {
+        uint32_t word;
+        for (word = 0; word < WN_BLOB_CLASS_MASK_WORDS; ++word) {
+            uint32_t value = nodes[i].class_mask[word];
+            if (value == 0u) {
+                continue;
+            }
+            if (class_count == 0u ||
+                word * 32u >= class_count ||
+                (word * 32u + 32u > class_count &&
+                 (value >> (class_count - word * 32u)) != 0u)) {
+                return blob_fail(WN_BLOB_ERROR_NODE_MASK, origin,
+                                 "node %u class mask word %u (0x%08x) references a "
+                                 "class outside the %u declared", i, word, value,
+                                 class_count);
+            }
+        }
+    }
+    return 1;
+}
+
+int wn_blob_load_class_table(wn_document *document, const unsigned char *data,
+                             const WnBlobHeader *header, const WnBlobSection *sections,
+                             const WnBlobNode *nodes, const char *pool,
+                             uint32_t pool_size, const char *origin)
+{
+    const WnBlobSection *classes_section = NULL;
+    const WnBlobSection *rules_section = NULL;
+    const WnBlobSection *tokens_section = NULL;
+    uint32_t classes_size = 0;
+    uint32_t rules_size = 0;
+    uint32_t tokens_size = 0;
+    WnBlobClassTable table;
+    int found;
+
+    memset(&table, 0, sizeof(table));
+    table.strings = pool;
+    table.strings_size = pool_size;
+
+    found = class_section(sections, header->section_count, WN_BLOB_SECTION_CLASSES,
+                          header->file_size, &classes_section, &classes_size);
+    if (found < 0) {
+        return blob_fail(WN_BLOB_ERROR_CLASSES, origin,
+                         "CLASSES section is outside the file");
+    }
+    if (found > 0 && !load_classes(data, classes_section, classes_size, pool, pool_size,
+                                   &table, origin)) {
+        return 0;
+    }
+    found = class_section(sections, header->section_count, WN_BLOB_SECTION_RULES,
+                          header->file_size, &rules_section, &rules_size);
+    if (found < 0) {
+        return blob_fail(WN_BLOB_ERROR_RULES, origin,
+                         "RULES section is outside the file");
+    }
+    if (found > 0 && !load_rules(data, rules_section, rules_size, table.class_count, pool,
+                                 pool_size, &table, origin)) {
+        return 0;
+    }
+    found = class_section(sections, header->section_count, WN_BLOB_SECTION_TOKENS,
+                          header->file_size, &tokens_section, &tokens_size);
+    if (found < 0) {
+        return blob_fail(WN_BLOB_ERROR_TOKENS, origin,
+                         "TOKENS section is outside the file");
+    }
+    if (found > 0 && !load_tokens(data, tokens_section, tokens_size, pool, pool_size,
+                                  &table, origin)) {
+        return 0;
+    }
+    if (!check_node_masks(nodes, header->node_count, table.class_count, origin)) {
+        return 0;
+    }
+    document->classes = table.classes;
+    document->class_count = (int)table.class_count;
+    document->class_rules = table.rules;
+    document->class_rule_count = (int)table.rule_count;
+    document->class_decls = table.decls;
+    document->class_decl_count = (int)table.decl_count;
+    document->tokens = table.tokens;
+    document->token_count = (int)table.token_count;
+    document->strings = table.strings;
+    document->strings_size = table.strings_size;
+    document->class_section_size = table.class_section_size;
+    document->rules_section_size = table.rules_section_size;
+    document->token_section_size = table.token_section_size;
+    return 1;
+}
+
+/* ---- read-only API ------------------------------------------------------- */
+
+uint32_t wn_document_class_count(const wn_document *document)
+{
+    if (document == NULL || document->class_count < 0) {
+        return 0;
+    }
+    return (uint32_t)document->class_count;
+}
+
+const char *wn_document_class_name(const wn_document *document, uint32_t class_id)
+{
+    if (document == NULL || document->classes == NULL || class_id == 0u) {
+        return NULL;
+    }
+    if (class_id > (uint32_t)document->class_count) {
+        return NULL;
+    }
+    return pool_string(document->strings, document->strings_size,
+                       document->classes[class_id - 1u].name);
+}
+
+uint32_t wn_document_class_id(const wn_document *document, const char *name)
+{
+    uint32_t low;
+    uint32_t high;
+    if (document == NULL || document->classes == NULL || name == NULL || name[0] == '\0') {
+        return 0;
+    }
+    low = 0u;
+    high = (uint32_t)document->class_count;
+    while (low < high) {
+        uint32_t mid = low + (high - low) / 2u;
+        const char *candidate =
+            pool_string(document->strings, document->strings_size,
+                        document->classes[mid].name);
+        int order;
+        if (candidate == NULL) {
+            return 0;
+        }
+        order = strcmp(name, candidate);
+        if (order == 0) {
+            return mid + 1u;
+        }
+        if (order < 0) {
+            high = mid;
+        } else {
+            low = mid + 1u;
+        }
+    }
+    return 0;
+}

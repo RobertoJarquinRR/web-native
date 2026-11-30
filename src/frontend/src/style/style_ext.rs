@@ -233,7 +233,7 @@ pub fn split_components(value: &str) -> Vec<String> {
     out
 }
 
-fn split_commas(value: &str) -> Vec<String> {
+pub(crate) fn split_commas(value: &str) -> Vec<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::new();
     let mut depth = 0i32;

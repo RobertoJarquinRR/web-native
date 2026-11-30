@@ -238,7 +238,7 @@ static int frame_index_of(int64_t pts_us)
 #define SS_BLOB_CAP 1024
 #define SS_NODES_OFFSET 96u
 #define SS_NODES_COUNT 2u
-#define SS_NAMES_OFFSET (SS_NODES_OFFSET + SS_NODES_COUNT * 252u)
+#define SS_NAMES_OFFSET (SS_NODES_OFFSET + SS_NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define SS_STRINGS_OFFSET (SS_NAMES_OFFSET + SS_NODES_COUNT * 4u)
 #define SS_STRINGS_SIZE 1u
 #define SS_MEDIA_OFFSET ((SS_STRINGS_OFFSET + SS_STRINGS_SIZE + 7u) & ~7u)

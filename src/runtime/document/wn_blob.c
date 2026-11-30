@@ -293,10 +293,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
         return NULL;
     }
     header = (const WnBlobHeader *)data;
-    if (header->magic != WN_BLOB_MAGIC || header->version != WN_BLOB_VERSION) {
-        wn_set_error("wn_document_load_blob: %s: bad magic or version", origin);
-        return NULL;
-    }
+    if (!wn_blob_check_header(header, origin)) { return NULL; }
     if (header->file_size != (uint32_t)size || header->node_count == 0 ||
         header->node_count > (uint32_t)INT32_MAX ||
         WN_BLOB_HEADER_SIZE + (size_t)header->section_count * sizeof(WnBlobSection) > size) {
@@ -689,6 +686,8 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
         free(states);
         return NULL;
     }
+    if (!wn_blob_load_class_table(document, data, header, sections, blob_nodes, strings,
+                                  strings_size, origin)) goto fail;
 
     for (i = 0; i < header->node_count; ++i) {
         const WnBlobNode *src = &blob_nodes[i];
@@ -842,6 +841,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
          * range validation: the frontend rejects non-integers, values outside
          * int32 and the reserved sentinel before writing. */
         dst->z_index = src->z_index;
+        memcpy(dst->class_mask, src->class_mask, sizeof(dst->class_mask));
         dst->text_flags = 0u;
     }
     if (media_cursor != media_count) {

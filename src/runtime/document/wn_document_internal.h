@@ -1,6 +1,8 @@
 #ifndef WN_DOCUMENT_INTERNAL_H
 #define WN_DOCUMENT_INTERNAL_H
 
+#include "document/wn_blob.h"
+#include "document/wn_document_classes.h"
 #include "document/wn_document_format.h"
 #include "wn_core.h"
 
@@ -28,6 +30,26 @@ struct wn_document {
     UiInput *owned_inputs;
     /* Blob v6 state styles; UiNode.state_styles points into this block. */
     UiStateStyle *owned_states;
+
+    /* Blob v8 class model. All three tables borrow the blob storage (the
+     * mapping or the caller buffer, same lifetime as the string pool) and are
+     * fully validated by the loader before they land here. */
+    const WnBlobClass *classes;
+    int class_count;
+    const WnBlobRule *class_rules;
+    int class_rule_count;
+    const WnBlobRuleDecl *class_decls;
+    int class_decl_count;
+    const WnBlobToken *tokens;
+    int token_count;
+    /* String pool base, kept for class/token name lookups. */
+    const char *strings;
+    uint32_t strings_size;
+    /* On-disk sizes of the three v8 sections (0 when absent); the dump
+     * reports them. */
+    uint32_t class_section_size;
+    uint32_t rules_section_size;
+    uint32_t token_section_size;
 
     int refs;
 };
