@@ -34,6 +34,9 @@ int wn_media_mf_available(void);
 int wn_media_mf_hardware_active(void);
 int wn_media_mf_fallback_count(void);
 void wn_media_mf_pool_stats(int *allocs, int *reuses);
+/* E5c: the negotiated output format of the last open, as wn_pixel_format
+ * (NV12/P010/BGRA8), for the benchmark report. No ABI impact. */
+int wn_media_mf_output_format(void);
 /* SourceReader ReadSample blocks for the actual decode+color conversion, so
  * this is the provider-side decode cost (distinct from the core's convert
  * step). Wall-clock milliseconds, last sample and worst since process start. */

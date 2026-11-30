@@ -406,6 +406,7 @@ static void media_release_texture(wn_core *core, WnMediaNode *m)
     m->frame_texture = 0;
     m->frame_format = 0;
     m->frame_color = 0;
+    m->frame_rotation = 0;
     m->frame_width = 0;
     m->frame_height = 0;
     m->frame_pts_us = 0;
@@ -662,8 +663,11 @@ static int media_open_chain_refs(const WnMediaProviderRef *refs, int count,
         if (s->allowed_formats != 0) {
             desc.allowed_formats = s->allowed_formats;
         }
-        desc.native_kind = 0; /* E5a: software RGBA only */
-        desc.native_device = NULL;
+        /* E5c: the sink advertises whether it can import a decoder surface
+         * and, if so, hands over its D3D11 device. The provider falls back to
+         * system-memory NV12/P010 when the hardware path is not available. */
+        desc.native_kind = s->native_kind;
+        desc.native_device = s->native_device;
         desc.max_width = WN_MEDIA_MAX_DIM;
         desc.max_height = WN_MEDIA_MAX_DIM;
         desc.audio_sample_rate = 0;
@@ -787,6 +791,13 @@ static void media_begin_open(wn_core *core, int node, WnMediaNode *m)
     if (core->media_sink != NULL && core->media_sink->formats != NULL) {
         s->allowed_formats = core->media_sink->formats(core->media_sink_context);
     }
+    if (core->media_sink != NULL && core->media_sink->native_kind != NULL) {
+        s->native_kind = core->media_sink->native_kind(core->media_sink_context);
+    }
+    if (s->native_kind == WN_NATIVE_D3D11 && core->media_sink->device != NULL &&
+        !core->media_sink->device(core->media_sink_context, &s->native_device)) {
+        s->native_device = NULL;
+    }
     if (s->thread_src == NULL || media_snapshot_providers(core, s) != 0) {
         media_fail(core, node, m, WN_MEDIA_OOM,
                    "out of memory allocating the media session");
@@ -882,11 +893,36 @@ static void media_note_frame_bytes(WnMediaSession *s, const wn_video_frame *f)
 {
     size_t bytes;
     int cap;
-    if (f == NULL || f->planes < 1 || f->plane[0].stride <= 0 ||
+    if (f == NULL) {
+        return;
+    }
+    if (f->format == WN_PIXEL_NATIVE) {
+        /* Imported surfaces have no CPU planes; estimate NV12/P010 (1.5
+         * bytes/pixel) so a 4K decoder cannot pin the whole budget. */
+        if (f->coded_width <= 0 || f->coded_height <= 0) {
+            return;
+        }
+        bytes = (size_t)f->coded_width * (size_t)f->coded_height * 3u / 2u;
+        cap = (int)(WN_MEDIA_QUEUE_BYTE_BUDGET / bytes);
+        if (cap < WN_MEDIA_QUEUE_MIN) {
+            cap = WN_MEDIA_QUEUE_MIN;
+        }
+        if (cap > WN_MEDIA_VIDEO_QUEUE) {
+            cap = WN_MEDIA_VIDEO_QUEUE;
+        }
+        if (cap < s->queue_capacity) {
+            s->queue_capacity = cap;
+        }
+        return;
+    }
+    if (f->planes < 1 || f->plane[0].stride <= 0 ||
         f->plane[0].height <= 0) {
         return;
     }
     bytes = (size_t)f->plane[0].stride * (size_t)f->plane[0].height;
+    if (f->planes > 1 && f->plane[1].stride > 0 && f->plane[1].height > 0) {
+        bytes += (size_t)f->plane[1].stride * (size_t)f->plane[1].height;
+    }
     if (bytes == 0) {
         return;
     }
@@ -1587,17 +1623,42 @@ int wn_core_media_present(wn_core *core)
         was_seeking = m->state == WN_MEDIA_STATE_SEEKING;
         media_unlock(s);
 
-        if (core->media_sink != NULL && core->media_sink->upload != NULL) {
+        if (core->media_sink != NULL) {
             double t0 = wn_now_ms();
-            wn_media_status status = core->media_sink->upload(
-                core->media_sink_context, &frame, &texture);
-            double upload_ms = wn_now_ms() - t0;
-            s->upload_ms_last = upload_ms;
-            /* The first frames may create the texture ring and touch each slot
-             * for the first time; that one-time cost is reported by the sink,
-             * not as a steady-state frame upload. */
-            if (m->presented > 4 && upload_ms > s->upload_ms_worst) {
-                s->upload_ms_worst = upload_ms;
+            wn_media_status status = WN_MEDIA_UNSUPPORTED_CODEC;
+            int imported = 0;
+            if (frame.format == WN_PIXEL_NATIVE &&
+                frame.native_texture != NULL &&
+                frame.native_kind == WN_NATIVE_D3D11 &&
+                core->media_sink->import_native != NULL) {
+                /* E5c: the decoder already owns the surface; the sink converts
+                 * it on the GPU and never reads it back. */
+                status = core->media_sink->import_native(
+                    core->media_sink_context, frame.native_texture,
+                    frame.native_slice, &frame, &texture);
+                imported = status == WN_MEDIA_OK && texture != 0;
+            } else if (core->media_sink->upload != NULL) {
+                status = core->media_sink->upload(core->media_sink_context,
+                                                  &frame, &texture);
+            }
+            {
+                double upload_ms = wn_now_ms() - t0;
+                if (imported) {
+                    s->import_ms_last = upload_ms;
+                    if (m->presented > 4 && upload_ms > s->import_ms_worst) {
+                        s->import_ms_worst = upload_ms;
+                    }
+                    s->native_imports += 1;
+                    s->hardware_decode = 1;
+                } else {
+                    s->upload_ms_last = upload_ms;
+                    /* The first frames may create the texture ring and touch
+                     * each slot for the first time; that one-time cost is
+                     * reported by the sink, not as a steady-state upload. */
+                    if (m->presented > 4 && upload_ms > s->upload_ms_worst) {
+                        s->upload_ms_worst = upload_ms;
+                    }
+                }
             }
             have_texture = status == WN_MEDIA_OK && texture != 0;
         }
@@ -1610,6 +1671,7 @@ int wn_core_media_present(wn_core *core)
             m->frame_texture = texture;
             m->frame_format = frame.format;
             m->frame_color = frame.color;
+            m->frame_rotation = frame.rotation_deg;
             uploaded = 1;
         }
         if (m->presented > 0 && frame.pts_us > m->frame_pts_us) {
@@ -2337,6 +2399,9 @@ int wn_core_media_metrics(const wn_core *core, int node, wn_media_metrics *out)
     out->buffering_count = s->buffering_count;
     out->hardware_decode = s->hardware_decode;
     out->first_frame_ms = s->first_frame_ms;
+    out->native_imports = s->native_imports;
+    out->import_ms_last = s->import_ms_last;
+    out->import_ms_worst = s->import_ms_worst;
     return 0;
 }
 

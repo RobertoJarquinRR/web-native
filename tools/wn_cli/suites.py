@@ -1961,6 +1961,24 @@ def run_media() -> int:
         "media frames (d3d11)", 30,
     )
 
+    log_step("media: E5c NV12/P010 color bars, range and rotation")
+    color_exe = out / "media_color_test.exe"
+    _compile(
+        color_exe,
+        [suite / "media_color_test.c", runtime / "media" / "media_test.c",
+         *runtime_sources(skip_main=True)],
+        includes,
+        libs,
+    )
+    copy_wgpu_dll(out)
+    color_text = _run(color_exe, [str(out)], out, {"WN_RENDERER": "d3d11"})
+    _expect(color_text, ["media_color_test: PASS"], "media color test")
+    _expect_reported_checks(
+        _python(suite / "verify_media_color.py",
+                ["--dir", str(out)], cwd=suite),
+        "media color", 100,
+    )
+
     log_step("media: wnui-dump projection (kind=video + media line)")
     dump_exe = out / "wnui-dump.exe"
     _compile(dump_exe, [runtime / "tools" / "wn_dump.c", *objects], includes,

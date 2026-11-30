@@ -56,16 +56,31 @@ typedef struct {
     ID3D11ShaderResourceView *srv;
 } WnD3D11LayerTarget;
 
-/* E5a1 video texture ring: 4 reusable DYNAMIC textures. `id` is the opaque
- * handle copied into wn_video_batch.texture; 0 means the slot is free. */
+/* E5a1 video texture ring: 4 reusable textures. `id` is the opaque handle
+ * copied into wn_video_batch.texture; 0 means the slot is free. E5c adds a
+ * second plane for NV12/P010 (R8+R8G8 / R16+R16G16) and keeps the decoder
+ * surface referenced until the slot is reused. */
 #define WN_D3D11_VIDEO_RING 4
+#define WN_D3D11_VIDEO_IMPORTS 8
 
 typedef struct {
     uint64_t id;
-    ID3D11Texture2D *texture;
+    ID3D11Texture2D *texture;      /* plane 0, or the RGB output/import */
     ID3D11ShaderResourceView *view;
-    int width, height;
-    DXGI_FORMAT format;
+    ID3D11Texture2D *texture2;     /* plane 1 (NV12/P010), optional */
+    ID3D11ShaderResourceView *view2;
+    int width, height;             /* plane 0 dimensions */
+    DXGI_FORMAT format;            /* plane 0 DXGI format */
+    uint32_t pixel_format;         /* wn_pixel_format for the shader */
+    uint32_t color;                /* WN_MEDIA_COLOR(...) at upload */
+    int src_w, src_h;              /* visible (unrotated) source size */
+    int tex_w, tex_h;              /* full texture size (crop) */
+    int render_target;             /* BGRA slot used by the video processor */
+    /* Decoder surface + view held until this slot is reused: queued GPU work
+     * still reads them after import_native returns. */
+    ID3D11Texture2D *import_texture;
+    ID3D11VideoProcessorInputView *import_input;
+    ID3D11VideoProcessorOutputView *output_view;
 } WnD3D11VideoTexture;
 
 typedef struct {
@@ -143,6 +158,28 @@ typedef struct {
     uint32_t video_textures_created;
     uint32_t video_textures_reused;
     double video_last_upload_ms;
+
+    /* E5c native import: a small pool for decoder-owned RGB surfaces. */
+    WnD3D11VideoTexture *video_import_entries;
+    int video_import_count;
+    int video_import_capacity;
+
+    /* YUV/RGBA video pipelines and per-draw constants. */
+    ID3D11VertexShader *video_vs;
+    ID3D11PixelShader *video_rgba_ps;
+    ID3D11PixelShader *video_yuv_ps;
+    ID3D11InputLayout *video_layout;
+    ID3D11Buffer *video_params;
+
+    /* D3D11VA import: the video processor converts NV12/P010 decoder
+     * surfaces to an RGB renderer texture without a CPU readback. These are
+     * NULL on devices without D3D11 video support (software path only). */
+    ID3D11VideoDevice *video_device;
+    ID3D11VideoContext *video_context;
+    ID3D11VideoProcessorEnumerator *vp_enum;
+    ID3D11VideoProcessor *vp;
+    int vp_in_w, vp_in_h, vp_out_w, vp_out_h;
+    DXGI_FORMAT vp_in_format;
 
     int uploaded_vertices;
     int uploaded_glyphs;
@@ -246,6 +283,80 @@ static const char *kImageShader =
     "  return float4(c.rgb, c.a * input.alpha);\n"
     "}\n";
 
+/* Video shaders (E5c). The quad still carries display-space UVs; the
+ * shader applies the container rotation and the visible/texture crop, then
+ * either samples RGBA/BGRA directly or converts YUV with a per-draw matrix.
+ * Video is opaque: the source alpha byte (undefined in MF RGB32) is ignored
+ * and only the vertex opacity multiplies the output. */
+#define WN_VIDEO_VS \
+    "struct VSIn {\n" \
+    "  float2 pos : POSITION;\n" \
+    "  float2 uv : TEXCOORD0;\n" \
+    "  float alpha : TEXCOORD1;\n" \
+    "};\n" \
+    "struct VSOut {\n" \
+    "  float4 pos : SV_Position;\n" \
+    "  float2 uv : TEXCOORD0;\n" \
+    "  float alpha : TEXCOORD1;\n" \
+    "};\n" \
+    "VSOut vs_main(VSIn input) {\n" \
+    "  VSOut output;\n" \
+    "  output.pos = float4(input.pos, 0.0, 1.0);\n" \
+    "  output.uv = input.uv;\n" \
+    "  output.alpha = input.alpha;\n" \
+    "  return output;\n" \
+    "}\n" \
+    "float2 video_rotate(float2 uv, float r) {\n" \
+    "  if (r < 0.5) return uv;\n" \
+    "  if (r < 1.5) return float2(uv.y, 1.0 - uv.x);\n" \
+    "  if (r < 2.5) return float2(1.0 - uv.x, 1.0 - uv.y);\n" \
+    "  return float2(1.0 - uv.y, uv.x);\n" \
+    "}\n"
+
+static const char *kVideoParams =
+    "cbuffer VideoParams : register(b0) {\n"
+    "  float4 row_r;\n"
+    "  float4 row_g;\n"
+    "  float4 row_b;\n"
+    "  float4 params;   /* y_off, c_off, sample_scale, rotation 0..3 */\n"
+    "  float4 uv_scale; /* visible / texture size */\n"
+    "};\n";
+
+static const char *kVideoRgbaShader =
+    WN_VIDEO_VS
+    "Texture2D video_texture : register(t0);\n"
+    "SamplerState video_sampler : register(s0);\n"
+    "float4 ps_main(VSOut input) : SV_Target {\n"
+    "  float2 uv = video_rotate(input.uv, params.w) * uv_scale.xy;\n"
+    "  float4 c = video_texture.Sample(video_sampler, uv);\n"
+    "  return float4(c.rgb, input.alpha);\n"
+    "}\n";
+
+static const char *kVideoYuvShader =
+    WN_VIDEO_VS
+    "Texture2D video_y_texture : register(t0);\n"
+    "Texture2D video_uv_texture : register(t1);\n"
+    "SamplerState video_sampler : register(s0);\n"
+    "float4 ps_main(VSOut input) : SV_Target {\n"
+    "  float2 uv = video_rotate(input.uv, params.w) * uv_scale.xy;\n"
+    "  float s = params.z;\n"
+    "  float yv = video_y_texture.Sample(video_sampler, uv).r * s - params.x;\n"
+    "  float2 cv = video_uv_texture.Sample(video_sampler, uv).rg * s -\n"
+    "              params.y;\n"
+    "  float3 yuv = float3(yv, cv.x, cv.y);\n"
+    "  float3 rgb = float3(dot(yuv, row_r.xyz), dot(yuv, row_g.xyz),\n"
+    "                      dot(yuv, row_b.xyz));\n"
+    "  return float4(saturate(rgb), input.alpha);\n"
+    "}\n";
+
+static char g_video_shader_source[8192];
+
+static const char *video_shader_source(const char *body)
+{
+    snprintf(g_video_shader_source, sizeof(g_video_shader_source), "%s%s", kVideoParams, body);
+    return g_video_shader_source;
+}
+
 /* Group-layer composite: the layer texture already holds premultiplied RGB
  * (normal SrcAlpha blending accumulated it over transparent black), so the
  * shader scales rgb and alpha by the group opacity and the composite blend is
@@ -341,6 +452,28 @@ static int create_pipeline(WnD3D11 *gpu, const char *source,
     return 0;
 }
 
+static int create_pixel_shader(WnD3D11 *gpu, const char *source,
+                               ID3D11PixelShader **ps)
+{
+    const char *target = gpu->feature_level >= D3D_FEATURE_LEVEL_11_0 ? "ps_5_0"
+                                                                     : "ps_4_0";
+    ID3DBlob *code = compile_shader(gpu, source, "ps_main", target);
+    HRESULT hr;
+    if (code == NULL) {
+        return 1;
+    }
+    hr = gpu->device->lpVtbl->CreatePixelShader(
+        gpu->device, code->lpVtbl->GetBufferPointer(code),
+        code->lpVtbl->GetBufferSize(code), NULL, ps);
+    code->lpVtbl->Release(code);
+    if (FAILED(hr)) {
+        set_error(gpu, "video CreatePixelShader failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        return 1;
+    }
+    return 0;
+}
+
 static int create_composite_pipeline(WnD3D11 *gpu)
 {
     ID3DBlob *vs_code;
@@ -407,6 +540,19 @@ static int create_pipelines(WnD3D11 *gpu)
     if (create_pipeline(gpu, kImageShader, image_elements,
                         (UINT)(sizeof(image_elements) / sizeof(image_elements[0])),
                         &gpu->image_vs, &gpu->image_ps, &gpu->image_layout) != 0) {
+        return 1;
+    }
+    /* RGBA video shares the image vertex layout; the YUV pixel shader is
+     * compiled separately and reuses the same VS/layout. */
+    if (create_pipeline(gpu, video_shader_source(kVideoRgbaShader),
+                        image_elements,
+                        (UINT)(sizeof(image_elements) / sizeof(image_elements[0])),
+                        &gpu->video_vs, &gpu->video_rgba_ps,
+                        &gpu->video_layout) != 0) {
+        return 1;
+    }
+    if (create_pixel_shader(gpu, video_shader_source(kVideoYuvShader),
+                            &gpu->video_yuv_ps) != 0) {
         return 1;
     }
     return create_composite_pipeline(gpu);
@@ -1110,24 +1256,63 @@ static int capture_backbuffer(WnD3D11 *gpu, const char *path)
     return result;
 }
 
-/* ------------------------------------------------------- video sink (E4) */
+/* --------------------------------------------------- video sink (E4/E5c) */
 /*
- * Software upload path from docs/media-v1.md §3.3/§4.3, E5a1: a ring of
- * DYNAMIC textures. Creating a 1920x1080 texture per frame dominated playback,
- * so the sink allocates WN_D3D11_VIDEO_RING slots once per (size, format) and
- * streams every frame into one with Map(WRITE_DISCARD). The opaque id is
- * unique per upload; release_texture() only returns the slot to the free list.
- * The core holds at most one id at a time, so 4 slots cover the presented
- * frame, the in-flight upload and a paint that still references the previous
- * one. RGBA8 and BGRA8 share the path; BGRA8 uses B8G8R8X8 so MF's don't-care
- * alpha byte cannot make the video transparent.
+ * Software upload path from docs/media-v1.md §3.3/§4.3, E5a1/E5c: a ring of
+ * reusable textures. Creating a 1920x1080 texture per frame dominated
+ * playback, so the sink allocates WN_D3D11_VIDEO_RING slots once per
+ * (size, pixel format) and streams every frame into one. The opaque id is
+ * unique per upload; release_texture() only returns the slot to the free
+ * list.
+ *
+ * E5c adds the two-plane YUV path: NV12 uses R8 + R8G8, P010 uses R16 +
+ * R16G16, and the YUV pixel shader applies the BT.601/709/2020 matrix and the
+ * limited/full range from the frame metadata. RGBA8/BGRA8 still use one plane.
+ * D3D11VA decoder surfaces are imported through a D3D11 video processor into
+ * a BGRA ring slot: no CPU readback and no per-frame texture allocation.
  */
+
+typedef struct {
+    float row_r[4];
+    float row_g[4];
+    float row_b[4];
+    float params[4];   /* y offset, chroma offset, sample scale, rotation */
+    float uv_scale[4]; /* visible / texture size */
+} WnVideoParams;
 
 static void video_texture_release(WnD3D11VideoTexture *entry)
 {
+    if (entry == NULL) {
+        return;
+    }
     com_release((IUnknown *)entry->view);
     com_release((IUnknown *)entry->texture);
+    com_release((IUnknown *)entry->view2);
+    com_release((IUnknown *)entry->texture2);
+    com_release((IUnknown *)entry->import_input);
+    com_release((IUnknown *)entry->import_texture);
+    com_release((IUnknown *)entry->output_view);
     memset(entry, 0, sizeof(*entry));
+}
+
+static void video_slot_clear_import(WnD3D11VideoTexture *entry)
+{
+    com_release((IUnknown *)entry->import_input);
+    com_release((IUnknown *)entry->import_texture);
+    entry->import_input = NULL;
+    entry->import_texture = NULL;
+}
+
+static void video_imports_destroy(WnD3D11 *gpu)
+{
+    int i;
+    for (i = 0; i < gpu->video_import_count; ++i) {
+        video_texture_release(&gpu->video_import_entries[i]);
+    }
+    wn_free_(gpu->video_import_entries);
+    gpu->video_import_entries = NULL;
+    gpu->video_import_count = 0;
+    gpu->video_import_capacity = 0;
 }
 
 static void video_textures_destroy(WnD3D11 *gpu)
@@ -1140,6 +1325,11 @@ static void video_textures_destroy(WnD3D11 *gpu)
     gpu->videos = NULL;
     gpu->video_count = 0;
     gpu->video_capacity = 0;
+    /* Output views and the processor reference the textures above. */
+    com_release((IUnknown *)gpu->vp);
+    gpu->vp = NULL;
+    com_release((IUnknown *)gpu->vp_enum);
+    gpu->vp_enum = NULL;
 }
 
 static WnD3D11VideoTexture *video_texture_find(WnD3D11 *gpu, uint64_t id)
@@ -1153,33 +1343,118 @@ static WnD3D11VideoTexture *video_texture_find(WnD3D11 *gpu, uint64_t id)
             return &gpu->videos[i];
         }
     }
+    for (i = 0; i < gpu->video_import_count; ++i) {
+        if (gpu->video_import_entries[i].id == id) {
+            return &gpu->video_import_entries[i];
+        }
+    }
     return NULL;
 }
 
-static DXGI_FORMAT video_dxgi_format(uint32_t format)
+static WnD3D11VideoTexture *video_free_slot(WnD3D11 *gpu)
 {
-    switch (format) {
+    int i;
+    for (i = 0; i < gpu->video_count; ++i) {
+        if (gpu->videos[i].id == 0) {
+            video_slot_clear_import(&gpu->videos[i]);
+            return &gpu->videos[i];
+        }
+    }
+    return NULL;
+}
+
+static WnD3D11VideoTexture *video_free_import_slot(WnD3D11 *gpu)
+{
+    int i;
+    for (i = 0; i < gpu->video_import_count; ++i) {
+        if (gpu->video_import_entries[i].id == 0) {
+            return &gpu->video_import_entries[i];
+        }
+    }
+    if (gpu->video_import_count >= WN_D3D11_VIDEO_IMPORTS) {
+        return NULL;
+    }
+    if (gpu->video_import_count == gpu->video_import_capacity) {
+        int capacity = gpu->video_import_capacity > 0
+                           ? gpu->video_import_capacity * 2
+                           : 4;
+        WnD3D11VideoTexture *grown = (WnD3D11VideoTexture *)realloc(
+            gpu->video_import_entries, (size_t)capacity * sizeof(*grown));
+        if (grown == NULL) {
+            return NULL;
+        }
+        memset(grown + gpu->video_import_capacity, 0,
+               (size_t)(capacity - gpu->video_import_capacity) *
+                   sizeof(*grown));
+        gpu->video_import_entries = grown;
+        gpu->video_import_capacity = capacity;
+    }
+    return &gpu->video_import_entries[gpu->video_import_count++];
+}
+
+static uint64_t video_next_id(WnD3D11 *gpu)
+{
+    uint64_t id = ++gpu->next_video_id;
+    if (id == 0) {
+        id = ++gpu->next_video_id;
+    }
+    return id;
+}
+
+static DXGI_FORMAT video_plane_format(uint32_t pixel_format, int plane,
+                                      int render_target)
+{
+    switch (pixel_format) {
     case WN_PIXEL_RGBA8:
-        return DXGI_FORMAT_R8G8B8A8_UNORM;
+        return plane == 0 ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_UNKNOWN;
     case WN_PIXEL_BGRA8:
-        /* MF RGB32 leaves alpha undefined; X8 ignores it so video stays opaque. */
-        return DXGI_FORMAT_B8G8R8X8_UNORM;
+        /* Software BGRA keeps X8 (the driver copy is faster and MF's alpha is
+         * undefined); the video-processor output uses BGRA8 because a video
+         * output view cannot target X8. */
+        return plane == 0 ? (render_target ? DXGI_FORMAT_B8G8R8A8_UNORM
+                                           : DXGI_FORMAT_B8G8R8X8_UNORM)
+                          : DXGI_FORMAT_UNKNOWN;
+    case WN_PIXEL_NV12:
+        if (plane == 0) {
+            return DXGI_FORMAT_R8_UNORM;
+        }
+        return plane == 1 ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_UNKNOWN;
+    case WN_PIXEL_P010:
+        if (plane == 0) {
+            return DXGI_FORMAT_R16_UNORM;
+        }
+        return plane == 1 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_UNKNOWN;
     default:
         return DXGI_FORMAT_UNKNOWN;
     }
 }
 
-/* (Re)creates the ring for one size/format. All slots are freed first so a
- * resolution or pixel-format change cannot leave a mismatched texture. */
+static int video_is_yuv(uint32_t pixel_format)
+{
+    return pixel_format == WN_PIXEL_NV12 || pixel_format == WN_PIXEL_P010;
+}
+
+/* (Re)creates the ring for one size/pixel format. All slots are freed first so
+ * a resolution or pixel-format change cannot leave a mismatched texture. */
 static int video_ring_ensure(WnD3D11 *gpu, int width, int height,
-                             DXGI_FORMAT format)
+                             uint32_t pixel_format, int render_target)
 {
     D3D11_TEXTURE2D_DESC desc;
     int i;
+    int planes = video_is_yuv(pixel_format) ? 2 : 1;
+    DXGI_FORMAT format0 = video_plane_format(pixel_format, 0, render_target);
+    DXGI_FORMAT format1 = video_plane_format(pixel_format, 1, render_target);
+    UINT bind0 = D3D11_BIND_SHADER_RESOURCE;
 
+    if (format0 == DXGI_FORMAT_UNKNOWN ||
+        (planes == 2 && format1 == DXGI_FORMAT_UNKNOWN)) {
+        return -1;
+    }
     if (gpu->video_count == WN_D3D11_VIDEO_RING && gpu->videos != NULL &&
         gpu->videos[0].width == width && gpu->videos[0].height == height &&
-        gpu->videos[0].format == format) {
+        gpu->videos[0].pixel_format == pixel_format &&
+        gpu->videos[0].render_target == render_target &&
+        gpu->videos[0].texture != NULL) {
         return 0;
     }
     video_textures_destroy(gpu);
@@ -1191,15 +1466,18 @@ static int video_ring_ensure(WnD3D11 *gpu, int width, int height,
     gpu->video_capacity = WN_D3D11_VIDEO_RING;
     /* Set before creating so a mid-ring failure releases the slots built so far. */
     gpu->video_count = WN_D3D11_VIDEO_RING;
+    if (render_target) {
+        bind0 |= D3D11_BIND_RENDER_TARGET;
+    }
     memset(&desc, 0, sizeof(desc));
     desc.Width = (UINT)width;
     desc.Height = (UINT)height;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
-    desc.Format = format;
+    desc.Format = format0;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.BindFlags = bind0;
     desc.CPUAccessFlags = 0;
     for (i = 0; i < WN_D3D11_VIDEO_RING; ++i) {
         WnD3D11VideoTexture *entry = &gpu->videos[i];
@@ -1220,10 +1498,55 @@ static int video_ring_ensure(WnD3D11 *gpu, int width, int height,
             video_textures_destroy(gpu);
             return -1;
         }
+        gpu->video_textures_created += 1;
+        if (planes == 2) {
+            memset(&desc, 0, sizeof(desc));
+            desc.Width = (UINT)((width + 1) / 2);
+            desc.Height = (UINT)((height + 1) / 2);
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = format1;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            hr = gpu->device->lpVtbl->CreateTexture2D(
+                gpu->device, &desc, NULL, &entry->texture2);
+            if (FAILED(hr) || entry->texture2 == NULL) {
+                set_error(gpu,
+                          "video plane1 CreateTexture2D(%dx%d) failed "
+                          "(hr=0x%08lX)",
+                          (width + 1) / 2, (height + 1) / 2,
+                          (unsigned long)hr);
+                video_textures_destroy(gpu);
+                return -1;
+            }
+            hr = gpu->device->lpVtbl->CreateShaderResourceView(
+                gpu->device, (ID3D11Resource *)entry->texture2, NULL,
+                &entry->view2);
+            if (FAILED(hr) || entry->view2 == NULL) {
+                set_error(gpu,
+                          "video plane1 CreateShaderResourceView failed "
+                          "(hr=0x%08lX)",
+                          (unsigned long)hr);
+                video_textures_destroy(gpu);
+                return -1;
+            }
+            gpu->video_textures_created += 1;
+            /* Restore plane 0 dimensions for the next slot. */
+            desc.Width = (UINT)width;
+            desc.Height = (UINT)height;
+            desc.Format = format0;
+            desc.BindFlags = bind0;
+        }
         entry->width = width;
         entry->height = height;
-        entry->format = format;
-        gpu->video_textures_created += 1;
+        entry->format = format0;
+        entry->pixel_format = pixel_format;
+        entry->render_target = render_target;
+        entry->src_w = width;
+        entry->src_h = height;
+        entry->tex_w = width;
+        entry->tex_h = height;
     }
     gpu->video_count = WN_D3D11_VIDEO_RING;
     return 0;
@@ -1231,23 +1554,132 @@ static int video_ring_ensure(WnD3D11 *gpu, int width, int height,
 
 static uint32_t video_sink_formats(void *context)
 {
-    (void)context;
-    return WN_MEDIA_BIT(WN_PIXEL_RGBA8) | WN_MEDIA_BIT(WN_PIXEL_BGRA8);
+    WnD3D11 *gpu = (WnD3D11 *)context;
+    uint32_t formats = WN_MEDIA_BIT(WN_PIXEL_RGBA8) |
+                       WN_MEDIA_BIT(WN_PIXEL_BGRA8) |
+                       WN_MEDIA_BIT(WN_PIXEL_NV12) |
+                       WN_MEDIA_BIT(WN_PIXEL_P010);
+    if (gpu != NULL && gpu->video_device != NULL &&
+        gpu->video_context != NULL) {
+        formats |= WN_MEDIA_BIT(WN_PIXEL_NATIVE);
+    }
+    return formats;
 }
 
 static uint32_t video_sink_native_kind(void *context)
 {
-    (void)context;
-    return 0; /* software upload in E5a1 */
+    WnD3D11 *gpu = (WnD3D11 *)context;
+    if (gpu != NULL && gpu->video_device != NULL &&
+        gpu->video_context != NULL) {
+        return WN_NATIVE_D3D11;
+    }
+    return WN_NATIVE_NONE;
 }
 
 static int video_sink_device(void *context, void **out_device)
 {
-    (void)context;
+    WnD3D11 *gpu = (WnD3D11 *)context;
     if (out_device != NULL) {
-        *out_device = NULL;
+        *out_device = gpu != NULL && gpu->video_device != NULL
+                          ? (void *)gpu->device
+                          : NULL;
     }
-    return 1; /* no decoder device exposed */
+    return out_device != NULL && *out_device != NULL;
+}
+
+static wn_media_status video_upload_planes(WnD3D11 *gpu,
+                                           const wn_video_frame *frame,
+                                           uint64_t *out_texture)
+{
+    const wn_media_plane *y;
+    const wn_media_plane *uv;
+    WnD3D11VideoTexture *entry;
+    double t0;
+    int is10 = frame->format == WN_PIXEL_P010;
+    int min_uv_stride;
+
+    if (frame->planes < 2) {
+        return WN_MEDIA_UNSUPPORTED_CODEC;
+    }
+    y = &frame->plane[0];
+    uv = &frame->plane[1];
+    if (y->data == NULL || uv->data == NULL || y->width <= 0 ||
+        y->height <= 0 || y->width > 8192 || y->height > 8192) {
+        return WN_MEDIA_INTERNAL;
+    }
+    min_uv_stride = ((y->width + 1) / 2) * (is10 ? 4 : 2);
+    if (y->stride < y->width * (is10 ? 2 : 1) ||
+        uv->stride < min_uv_stride) {
+        return WN_MEDIA_INTERNAL;
+    }
+    if (video_ring_ensure(gpu, y->width, y->height, frame->format, 0) != 0) {
+        gpu->video_dropped += 1;
+        return WN_MEDIA_GPU;
+    }
+    t0 = wn_now_ms();
+    entry = video_free_slot(gpu);
+    if (entry == NULL) {
+        gpu->video_dropped += 1;
+        return WN_MEDIA_GPU;
+    }
+    gpu->context->lpVtbl->UpdateSubresource(
+        gpu->context, (ID3D11Resource *)entry->texture, 0, NULL, y->data,
+        (UINT)y->stride, 0);
+    gpu->context->lpVtbl->UpdateSubresource(
+        gpu->context, (ID3D11Resource *)entry->texture2, 0, NULL, uv->data,
+        (UINT)uv->stride, 0);
+    entry->pixel_format = frame->format;
+    entry->color = frame->color;
+    entry->src_w = y->width;
+    entry->src_h = y->height;
+    entry->tex_w = y->width;
+    entry->tex_h = y->height;
+    entry->id = video_next_id(gpu);
+    gpu->video_uploads += 1;
+    gpu->video_textures_reused += 1;
+    gpu->video_last_upload_ms = wn_now_ms() - t0;
+    *out_texture = entry->id;
+    return WN_MEDIA_OK;
+}
+
+static wn_media_status video_upload_rgb(WnD3D11 *gpu,
+                                        const wn_video_frame *frame,
+                                        uint64_t *out_texture)
+{
+    const wn_media_plane *plane = &frame->plane[0];
+    WnD3D11VideoTexture *entry;
+    double t0;
+
+    if (plane->data == NULL || plane->width <= 0 || plane->height <= 0 ||
+        plane->stride <= 0 || plane->width > 8192 || plane->height > 8192) {
+        return WN_MEDIA_INTERNAL;
+    }
+    if (video_ring_ensure(gpu, plane->width, plane->height, frame->format,
+                          0) != 0) {
+        gpu->video_dropped += 1;
+        return WN_MEDIA_GPU;
+    }
+    t0 = wn_now_ms();
+    entry = video_free_slot(gpu);
+    if (entry == NULL) {
+        gpu->video_dropped += 1;
+        return WN_MEDIA_GPU;
+    }
+    gpu->context->lpVtbl->UpdateSubresource(
+        gpu->context, (ID3D11Resource *)entry->texture, 0, NULL, plane->data,
+        (UINT)plane->stride, 0);
+    entry->pixel_format = frame->format;
+    entry->color = frame->color;
+    entry->src_w = plane->width;
+    entry->src_h = plane->height;
+    entry->tex_w = plane->width;
+    entry->tex_h = plane->height;
+    entry->id = video_next_id(gpu);
+    gpu->video_uploads += 1;
+    gpu->video_textures_reused += 1;
+    gpu->video_last_upload_ms = wn_now_ms() - t0;
+    *out_texture = entry->id;
+    return WN_MEDIA_OK;
 }
 
 static wn_media_status video_sink_upload(void *context,
@@ -1255,59 +1687,318 @@ static wn_media_status video_sink_upload(void *context,
                                          uint64_t *out_texture)
 {
     WnD3D11 *gpu = (WnD3D11 *)context;
-    const wn_media_plane *plane;
-    WnD3D11VideoTexture *entry = NULL;
-    DXGI_FORMAT format;
-    double t0;
-    int i;
 
     if (gpu == NULL || frame == NULL || out_texture == NULL) {
         return WN_MEDIA_INTERNAL;
     }
     *out_texture = 0;
-    format = video_dxgi_format(frame->format);
-    if (format == DXGI_FORMAT_UNKNOWN || frame->planes < 1 ||
-        frame->plane[0].data == NULL) {
-        return WN_MEDIA_UNSUPPORTED_CODEC;
+    if (video_is_yuv(frame->format)) {
+        return video_upload_planes(gpu, frame, out_texture);
     }
-    plane = &frame->plane[0];
-    if (plane->width <= 0 || plane->height <= 0 || plane->stride <= 0 ||
-        plane->width > 8192 || plane->height > 8192) {
+    if (frame->format == WN_PIXEL_RGBA8 || frame->format == WN_PIXEL_BGRA8) {
+        return video_upload_rgb(gpu, frame, out_texture);
+    }
+    return WN_MEDIA_UNSUPPORTED_CODEC;
+}
+
+/* ------------------------------------------------- E5c D3D11VA import --- */
+
+static int video_ensure_processor(WnD3D11 *gpu, int in_w, int in_h,
+                                  DXGI_FORMAT in_format, int out_w, int out_h)
+{
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC content;
+    ID3D11VideoProcessorEnumerator *enumerator = NULL;
+    ID3D11VideoProcessor *processor = NULL;
+    UINT flags = 0;
+    HRESULT hr;
+
+    if (gpu->video_device == NULL || gpu->video_context == NULL) {
+        return -1;
+    }
+    if (gpu->vp != NULL && gpu->vp_enum != NULL && gpu->vp_in_w == in_w &&
+        gpu->vp_in_h == in_h && gpu->vp_out_w == out_w &&
+        gpu->vp_out_h == out_h && gpu->vp_in_format == in_format) {
+        return 0;
+    }
+    com_release((IUnknown *)gpu->vp);
+    gpu->vp = NULL;
+    com_release((IUnknown *)gpu->vp_enum);
+    gpu->vp_enum = NULL;
+    memset(&content, 0, sizeof(content));
+    content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+    content.InputFrameRate.Numerator = 60;
+    content.InputFrameRate.Denominator = 1;
+    content.InputWidth = (UINT)in_w;
+    content.InputHeight = (UINT)in_h;
+    content.OutputFrameRate.Numerator = 60;
+    content.OutputFrameRate.Denominator = 1;
+    content.OutputWidth = (UINT)out_w;
+    content.OutputHeight = (UINT)out_h;
+    content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    hr = gpu->video_device->lpVtbl->CreateVideoProcessorEnumerator(
+        gpu->video_device, &content, &enumerator);
+    if (FAILED(hr) || enumerator == NULL) {
+        set_error(gpu, "CreateVideoProcessorEnumerator failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        return -1;
+    }
+    if (FAILED(enumerator->lpVtbl->CheckVideoProcessorFormat(
+            enumerator, in_format, &flags)) ||
+        (flags & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT) == 0) {
+        enumerator->lpVtbl->Release(enumerator);
+        set_error(gpu, "video processor rejects input format %u",
+                  (unsigned)in_format);
+        return -1;
+    }
+    flags = 0;
+    if (FAILED(enumerator->lpVtbl->CheckVideoProcessorFormat(
+            enumerator, DXGI_FORMAT_B8G8R8A8_UNORM, &flags)) ||
+        (flags & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT) == 0) {
+        enumerator->lpVtbl->Release(enumerator);
+        set_error(gpu, "video processor rejects BGRA output");
+        return -1;
+    }
+    hr = gpu->video_device->lpVtbl->CreateVideoProcessor(gpu->video_device,
+                                                         enumerator, 0,
+                                                         &processor);
+    if (FAILED(hr) || processor == NULL) {
+        enumerator->lpVtbl->Release(enumerator);
+        set_error(gpu, "CreateVideoProcessor failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        return -1;
+    }
+    gpu->vp_enum = enumerator;
+    gpu->vp = processor;
+    gpu->vp_in_w = in_w;
+    gpu->vp_in_h = in_h;
+    gpu->vp_out_w = out_w;
+    gpu->vp_out_h = out_h;
+    gpu->vp_in_format = in_format;
+    return 0;
+}
+
+static void video_processor_color(const wn_video_frame *desc,
+                                  D3D11_VIDEO_PROCESSOR_COLOR_SPACE *in,
+                                  D3D11_VIDEO_PROCESSOR_COLOR_SPACE *out)
+{
+    uint32_t color = desc != NULL ? desc->color : 0;
+    uint32_t matrix = color & 0xFFu;
+    uint32_t range = (color >> 8) & 0xFFu;
+    memset(in, 0, sizeof(*in));
+    memset(out, 0, sizeof(*out));
+    in->Usage = 0; /* playback */
+    in->RGB_Range = 0;
+    /* D3D11 exposes BT.601 and BT.709 here; BT.2020 is out of scope for v1. */
+    in->YCbCr_Matrix = matrix == WN_MATRIX_BT601 ? 0 : 1;
+    in->Nominal_Range = range == WN_RANGE_FULL
+                            ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255
+                            : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    out->Usage = 0;
+    out->RGB_Range = 0;
+    out->YCbCr_Matrix = 0;
+    out->Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+}
+
+static wn_media_status video_import_processor(WnD3D11 *gpu,
+                                              ID3D11Texture2D *texture,
+                                              const D3D11_TEXTURE2D_DESC *td,
+                                              uint32_t slice,
+                                              const wn_video_frame *desc,
+                                              uint64_t *out_texture)
+{
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC input_desc;
+    ID3D11VideoProcessorInputView *input_view = NULL;
+    D3D11_VIDEO_PROCESSOR_STREAM stream;
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE color_in;
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE color_out;
+    WnD3D11VideoTexture *entry;
+    RECT source_rect;
+    RECT dest_rect;
+    int rot = (int)(desc != NULL ? desc->rotation_deg : 0u);
+    int vis_w;
+    int vis_h;
+    double t0;
+    HRESULT hr;
+
+    if (gpu->video_device == NULL || gpu->video_context == NULL) {
+        return WN_MEDIA_GPU;
+    }
+    vis_w = desc != NULL && desc->display_width > 0 ? desc->display_width
+                                                    : (int)td->Width;
+    vis_h = desc != NULL && desc->display_height > 0 ? desc->display_height
+                                                     : (int)td->Height;
+    if (rot == 90 || rot == 270) {
+        int tmp = vis_w;
+        vis_w = vis_h;
+        vis_h = tmp;
+    }
+    if (vis_w <= 0 || vis_h <= 0 || vis_w > 8192 || vis_h > 8192) {
         return WN_MEDIA_INTERNAL;
     }
-    if (video_ring_ensure(gpu, plane->width, plane->height, format) != 0) {
+    if (video_ring_ensure(gpu, vis_w, vis_h, WN_PIXEL_BGRA8, 1) != 0) {
+        return WN_MEDIA_GPU;
+    }
+    if (video_ensure_processor(gpu, (int)td->Width, (int)td->Height,
+                               td->Format, vis_w, vis_h) != 0) {
+        return WN_MEDIA_GPU;
+    }
+    memset(&input_desc, 0, sizeof(input_desc));
+    if (td->ArraySize > 1 && slice >= td->ArraySize) {
+        return WN_MEDIA_GPU;
+    }
+    /* D3D11's VPIV has a single TEXTURE2D dimension; ArraySlice selects the
+     * decoder DPB slice (0 for a plain 2D texture). */
+    input_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    input_desc.Texture2D.MipSlice = 0;
+    input_desc.Texture2D.ArraySlice = td->ArraySize > 1 ? slice : 0;
+    hr = gpu->video_device->lpVtbl->CreateVideoProcessorInputView(
+        gpu->video_device, (ID3D11Resource *)texture, gpu->vp_enum,
+        &input_desc, &input_view);
+    if (FAILED(hr) || input_view == NULL) {
+        set_error(gpu, "CreateVideoProcessorInputView failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        return WN_MEDIA_GPU;
+    }
+    t0 = wn_now_ms();
+    entry = video_free_slot(gpu);
+    if (entry == NULL) {
+        input_view->lpVtbl->Release(input_view);
         gpu->video_dropped += 1;
         return WN_MEDIA_GPU;
     }
-    /* Ring creation is a one-time cost; the upload metric is the frame copy. */
-    t0 = wn_now_ms();
-    for (i = 0; i < gpu->video_count; ++i) {
-        if (gpu->videos[i].id == 0) {
-            entry = &gpu->videos[i];
-            break;
+    if (entry->output_view == NULL) {
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC output_desc;
+        memset(&output_desc, 0, sizeof(output_desc));
+        output_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        output_desc.Texture2D.MipSlice = 0;
+        hr = gpu->video_device->lpVtbl->CreateVideoProcessorOutputView(
+            gpu->video_device, (ID3D11Resource *)entry->texture, gpu->vp_enum,
+            &output_desc, &entry->output_view);
+        if (FAILED(hr) || entry->output_view == NULL) {
+            input_view->lpVtbl->Release(input_view);
+            set_error(gpu,
+                      "CreateVideoProcessorOutputView failed (hr=0x%08lX)",
+                      (unsigned long)hr);
+            return WN_MEDIA_GPU;
         }
     }
+    video_processor_color(desc, &color_in, &color_out);
+    source_rect.left = 0;
+    source_rect.top = 0;
+    source_rect.right = (LONG)vis_w;
+    source_rect.bottom = (LONG)vis_h;
+    dest_rect.left = 0;
+    dest_rect.top = 0;
+    dest_rect.right = (LONG)vis_w;
+    dest_rect.bottom = (LONG)vis_h;
+    gpu->video_context->lpVtbl->VideoProcessorSetStreamFrameFormat(
+        gpu->video_context, gpu->vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    gpu->video_context->lpVtbl->VideoProcessorSetStreamSourceRect(
+        gpu->video_context, gpu->vp, 0, TRUE, &source_rect);
+    gpu->video_context->lpVtbl->VideoProcessorSetStreamDestRect(
+        gpu->video_context, gpu->vp, 0, TRUE, &dest_rect);
+    gpu->video_context->lpVtbl->VideoProcessorSetStreamColorSpace(
+        gpu->video_context, gpu->vp, 0, &color_in);
+    gpu->video_context->lpVtbl->VideoProcessorSetOutputColorSpace(
+        gpu->video_context, gpu->vp, &color_out);
+    memset(&stream, 0, sizeof(stream));
+    stream.Enable = TRUE;
+    stream.pInputSurface = input_view;
+    hr = gpu->video_context->lpVtbl->VideoProcessorBlt(
+        gpu->video_context, gpu->vp, entry->output_view, 0, 1, &stream);
+    if (FAILED(hr)) {
+        input_view->lpVtbl->Release(input_view);
+        set_error(gpu, "VideoProcessorBlt failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        return WN_MEDIA_GPU;
+    }
+    /* The queued blit still reads both objects: hold them until this slot is
+     * reused (ring depth 4). */
+    entry->import_texture = texture;
+    texture->lpVtbl->AddRef(texture);
+    entry->import_input = input_view;
+    entry->pixel_format = WN_PIXEL_BGRA8;
+    entry->color = desc != NULL ? desc->color : 0;
+    entry->width = vis_w;
+    entry->height = vis_h;
+    entry->format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    entry->src_w = vis_w;
+    entry->src_h = vis_h;
+    entry->tex_w = vis_w;
+    entry->tex_h = vis_h;
+    entry->id = video_next_id(gpu);
+    gpu->video_imports += 1;
+    gpu->video_last_upload_ms = wn_now_ms() - t0;
+    *out_texture = entry->id;
+    return WN_MEDIA_OK;
+}
+
+static wn_media_status video_import_rgb(WnD3D11 *gpu, ID3D11Texture2D *texture,
+                                        const D3D11_TEXTURE2D_DESC *td,
+                                        uint32_t slice,
+                                        const wn_video_frame *desc,
+                                        uint64_t *out_texture)
+{
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc;
+    ID3D11ShaderResourceView *view = NULL;
+    WnD3D11VideoTexture *entry;
+    int rot = (int)(desc != NULL ? desc->rotation_deg : 0u);
+    int vis_w = desc != NULL && desc->display_width > 0 ? desc->display_width
+                                                        : (int)td->Width;
+    int vis_h = desc != NULL && desc->display_height > 0 ? desc->display_height
+                                                         : (int)td->Height;
+    HRESULT hr;
+
+    if (rot == 90 || rot == 270) {
+        int tmp = vis_w;
+        vis_w = vis_h;
+        vis_h = tmp;
+    }
+    memset(&srv_desc, 0, sizeof(srv_desc));
+    srv_desc.Format = td->Format;
+    if (td->ArraySize > 1) {
+        if (slice >= td->ArraySize) {
+            return WN_MEDIA_GPU;
+        }
+        srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        srv_desc.Texture2DArray.MostDetailedMip = 0;
+        srv_desc.Texture2DArray.MipLevels = 1;
+        srv_desc.Texture2DArray.FirstArraySlice = slice;
+        srv_desc.Texture2DArray.ArraySize = 1;
+    } else {
+        srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srv_desc.Texture2D.MostDetailedMip = 0;
+        srv_desc.Texture2D.MipLevels = 1;
+    }
+    hr = gpu->device->lpVtbl->CreateShaderResourceView(
+        gpu->device, (ID3D11Resource *)texture, &srv_desc, &view);
+    if (FAILED(hr) || view == NULL) {
+        set_error(gpu, "import CreateShaderResourceView failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        return WN_MEDIA_GPU;
+    }
+    entry = video_free_import_slot(gpu);
     if (entry == NULL) {
-        /* Every slot is held: the core is holding more ids than the contract
-         * allows, so drop instead of overwriting a texture a paint may use. */
+        view->lpVtbl->Release(view);
         gpu->video_dropped += 1;
         return WN_MEDIA_GPU;
     }
-    /* UpdateSubresource copies straight from the provider's pooled BGRA buffer.
-     * A DYNAMIC Map(WRITE_DISCARD) measured the same or worse on this Intel
-     * HD (the driver copy is the cost, not our memcpy), and this path has one
-     * fewer failure mode and no SRV-unbind ordering requirement. E5b's native
-     * D3D11VA surface removes the CPU copy entirely. */
-    gpu->context->lpVtbl->UpdateSubresource(
-        gpu->context, (ID3D11Resource *)entry->texture, 0, NULL, plane->data,
-        (UINT)plane->stride, (UINT)(plane->stride * plane->height));
-    entry->id = ++gpu->next_video_id;
-    if (entry->id == 0) {
-        entry->id = ++gpu->next_video_id;
-    }
-    gpu->video_uploads += 1;
-    gpu->video_textures_reused += 1;
-    gpu->video_last_upload_ms = wn_now_ms() - t0;
+    entry->texture = texture;
+    texture->lpVtbl->AddRef(texture);
+    entry->view = view;
+    entry->width = vis_w;
+    entry->height = vis_h;
+    entry->format = td->Format;
+    entry->pixel_format = td->Format == DXGI_FORMAT_B8G8R8A8_UNORM
+                              ? WN_PIXEL_BGRA8
+                              : WN_PIXEL_RGBA8;
+    entry->color = desc != NULL ? desc->color : 0;
+    entry->src_w = vis_w;
+    entry->src_h = vis_h;
+    entry->tex_w = (int)td->Width;
+    entry->tex_h = (int)td->Height;
+    entry->id = video_next_id(gpu);
+    gpu->video_imports += 1;
     *out_texture = entry->id;
     return WN_MEDIA_OK;
 }
@@ -1318,14 +2009,25 @@ static wn_media_status video_sink_import_native(void *context,
                                                 const wn_video_frame *desc,
                                                 uint64_t *out_texture)
 {
-    (void)context;
-    (void)native_texture;
-    (void)slice;
-    (void)desc;
-    if (out_texture != NULL) {
-        *out_texture = 0;
+    WnD3D11 *gpu = (WnD3D11 *)context;
+    ID3D11Texture2D *texture = (ID3D11Texture2D *)native_texture;
+    D3D11_TEXTURE2D_DESC td;
+
+    if (gpu == NULL || texture == NULL || out_texture == NULL) {
+        return WN_MEDIA_INTERNAL;
     }
-    return WN_MEDIA_UNSUPPORTED_CODEC; /* D3D11VA import is E5b */
+    *out_texture = 0;
+    memset(&td, 0, sizeof(td));
+    texture->lpVtbl->GetDesc(texture, &td);
+    if (td.Format == DXGI_FORMAT_NV12 || td.Format == DXGI_FORMAT_P010) {
+        return video_import_processor(gpu, texture, &td, slice, desc,
+                                      out_texture);
+    }
+    if (td.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+        td.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        return video_import_rgb(gpu, texture, &td, slice, desc, out_texture);
+    }
+    return WN_MEDIA_UNSUPPORTED_CODEC;
 }
 
 static void video_sink_release_texture(void *context, uint64_t texture)
@@ -1337,8 +2039,15 @@ static void video_sink_release_texture(void *context, uint64_t texture)
     }
     for (i = 0; i < gpu->video_count; ++i) {
         if (gpu->videos[i].id == texture) {
-            /* Return the slot to the free list; the GPU objects stay alive. */
+            /* Return the slot to the free list; the GPU objects stay alive and
+             * any imported decoder surface is released on slot reuse. */
             gpu->videos[i].id = 0;
+            return;
+        }
+    }
+    for (i = 0; i < gpu->video_import_count; ++i) {
+        if (gpu->video_import_entries[i].id == texture) {
+            video_texture_release(&gpu->video_import_entries[i]);
             return;
         }
     }
@@ -1362,6 +2071,97 @@ static void video_sink_stats(void *context, wn_media_upload_stats *out)
     out->textures_created = gpu->video_textures_created;
     out->textures_reused = gpu->video_textures_reused;
     out->ring_slots = (uint32_t)gpu->video_capacity;
+}
+
+/* --------------------------------------------------- video color matrix */
+
+static void video_color_row(uint32_t color, int bit10, float *rows,
+                            float *y_off, float *c_off, float *sample_scale)
+{
+    uint32_t matrix = color & 0xFFu;
+    uint32_t range = (color >> 8) & 0xFFu;
+    int limited = range != WN_RANGE_FULL;
+    double kr;
+    double kb;
+    double kg;
+    double ys;
+    double cs;
+    double yo;
+    double co;
+
+    if (matrix == WN_MATRIX_BT601) {
+        kr = 0.299;
+        kb = 0.114;
+    } else if (matrix == WN_MATRIX_BT2020_NCL) {
+        kr = 0.2627;
+        kb = 0.0593;
+    } else {
+        kr = 0.2126;
+        kb = 0.0722;
+    }
+    kg = 1.0 - kr - kb;
+    ys = limited ? (bit10 ? 1023.0 / 876.0 : 255.0 / 219.0) : 1.0;
+    cs = limited ? (bit10 ? 1023.0 / 896.0 : 255.0 / 224.0) : 1.0;
+    yo = limited ? (bit10 ? 64.0 / 1023.0 : 16.0 / 255.0) : 0.0;
+    co = bit10 ? 512.0 / 1023.0 : 128.0 / 255.0;
+    rows[0] = (float)ys;
+    rows[1] = 0.0f;
+    rows[2] = (float)(cs * 2.0 * (1.0 - kr));
+    rows[3] = 0.0f;
+    rows[4] = (float)ys;
+    rows[5] = (float)(-cs * 2.0 * kb * (1.0 - kb) / kg);
+    rows[6] = (float)(-cs * 2.0 * kr * (1.0 - kr) / kg);
+    rows[7] = 0.0f;
+    rows[8] = (float)ys;
+    rows[9] = (float)(cs * 2.0 * (1.0 - kb));
+    rows[10] = 0.0f;
+    rows[11] = 0.0f;
+    *y_off = (float)yo;
+    *c_off = (float)co;
+    *sample_scale = bit10 ? (float)(65535.0 / 65472.0) : 1.0f;
+}
+
+static void video_params_update(WnD3D11 *gpu, uint32_t pixel_format,
+                                uint32_t color, uint32_t rotation_deg,
+                                int src_w, int src_h, int tex_w, int tex_h,
+                                int is_yuv)
+{
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    WnVideoParams params;
+    int rotation = rotation_deg == 90 ? 1 : rotation_deg == 180
+                                                    ? 2
+                                                    : rotation_deg == 270 ? 3 : 0;
+    float y_off = 0.0f;
+    float c_off = 0.0f;
+    float sample_scale = 1.0f;
+    float rows[12];
+
+    memset(&params, 0, sizeof(params));
+    if (is_yuv) {
+        memset(rows, 0, sizeof(rows));
+        video_color_row(color, pixel_format == WN_PIXEL_P010, rows, &y_off,
+                        &c_off, &sample_scale);
+        memcpy(params.row_r, rows, sizeof(params.row_r));
+        memcpy(params.row_g, rows + 4, sizeof(params.row_g));
+        memcpy(params.row_b, rows + 8, sizeof(params.row_b));
+    }
+    params.params[0] = y_off;
+    params.params[1] = c_off;
+    params.params[2] = sample_scale;
+    params.params[3] = (float)rotation;
+    params.uv_scale[0] = tex_w > 0 ? (float)src_w / (float)tex_w : 1.0f;
+    params.uv_scale[1] = tex_h > 0 ? (float)src_h / (float)tex_h : 1.0f;
+    if (gpu->video_params == NULL) {
+        return;
+    }
+    if (FAILED(gpu->context->lpVtbl->Map(gpu->context,
+                                         (ID3D11Resource *)gpu->video_params, 0,
+                                         D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return;
+    }
+    memcpy(mapped.pData, &params, sizeof(params));
+    gpu->context->lpVtbl->Unmap(gpu->context,
+                                (ID3D11Resource *)gpu->video_params, 0);
 }
 
 static const wn_video_sink_ops g_d3d11_video_sink = {
@@ -1398,7 +2198,8 @@ static int renderer_init(void **out, const wn_surface_desc *surface, int width, 
     D3D11_BLEND_DESC blend_desc;
     D3D11_BUFFER_DESC buffer_desc;
     D3D11_RASTERIZER_DESC raster_desc;
-    UINT create_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    UINT base_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    UINT create_flags = base_flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     const char *capture;
     const char *capture_frame;
     HRESULT hr;
@@ -1428,27 +2229,46 @@ static int renderer_init(void **out, const wn_surface_desc *surface, int width, 
     hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     gpu->com_initialized = SUCCEEDED(hr) ? 1 : 0;
 
-    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, create_flags, levels,
-                           (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION,
-                           &gpu->device, &got_level, &gpu->context);
+    /* VIDEO_SUPPORT is required by the D3D11 video APIs used for D3D11VA
+     * import. A driver that rejects the flag still gets a renderer, just
+     * without the native path. */
+    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, create_flags,
+                           levels, (UINT)(sizeof(levels) / sizeof(levels[0])),
+                           D3D11_SDK_VERSION, &gpu->device, &got_level,
+                           &gpu->context);
     if (hr == E_INVALIDARG) {
         /* Windows 7 without the 11.1 runtime rejects the 11_1 entry. */
         hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, create_flags,
                                levels + 1,
                                (UINT)(sizeof(levels) / sizeof(levels[0])) - 1u,
-                               D3D11_SDK_VERSION, &gpu->device, &got_level, &gpu->context);
+                               D3D11_SDK_VERSION, &gpu->device, &got_level,
+                               &gpu->context);
+    }
+    if (FAILED(hr) && create_flags != base_flags) {
+        create_flags = base_flags;
+        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, create_flags,
+                               levels, (UINT)(sizeof(levels) / sizeof(levels[0])),
+                               D3D11_SDK_VERSION, &gpu->device, &got_level,
+                               &gpu->context);
+        if (hr == E_INVALIDARG) {
+            hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+                                   create_flags, levels + 1,
+                                   (UINT)(sizeof(levels) / sizeof(levels[0])) - 1u,
+                                   D3D11_SDK_VERSION, &gpu->device, &got_level,
+                                   &gpu->context);
+        }
     }
     if (SUCCEEDED(hr)) {
         gpu->driver_hardware = 1;
     } else {
         fprintf(stderr, "renderer: D3D11 hardware device failed (hr=0x%08lX); "
                         "falling back to WARP\n", (unsigned long)hr);
-        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, create_flags, levels,
-                               (UINT)(sizeof(levels) / sizeof(levels[0])),
+        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, base_flags,
+                               levels, (UINT)(sizeof(levels) / sizeof(levels[0])),
                                D3D11_SDK_VERSION, &gpu->device, &got_level,
                                &gpu->context);
         if (hr == E_INVALIDARG) {
-            hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, create_flags,
+            hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, base_flags,
                                    levels + 1,
                                    (UINT)(sizeof(levels) / sizeof(levels[0])) - 1u,
                                    D3D11_SDK_VERSION, &gpu->device, &got_level,
@@ -1538,6 +2358,20 @@ static int renderer_init(void **out, const wn_surface_desc *surface, int width, 
         goto fail;
     }
 
+    /* E5c video constants: 5 float4 rows (matrix, offsets, crop). */
+    memset(&buffer_desc, 0, sizeof(buffer_desc));
+    buffer_desc.ByteWidth = 80;
+    buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
+    buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = gpu->device->lpVtbl->CreateBuffer(gpu->device, &buffer_desc, NULL,
+                                           &gpu->video_params);
+    if (FAILED(hr)) {
+        set_error(gpu, "video CreateBuffer failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        goto fail;
+    }
+
     memset(&raster_desc, 0, sizeof(raster_desc));
     raster_desc.FillMode = D3D11_FILL_SOLID;
     raster_desc.CullMode = D3D11_CULL_NONE;
@@ -1555,6 +2389,20 @@ static int renderer_init(void **out, const wn_surface_desc *surface, int width, 
 
     if (create_pipelines(gpu) != 0) {
         goto fail;
+    }
+    /* D3D11VA import needs the video device/context; without them the sink
+     * advertises no native kind and playback stays on software NV12/P010. */
+    if (SUCCEEDED(gpu->device->lpVtbl->QueryInterface(
+            gpu->device, &IID_ID3D11VideoDevice, (void **)&gpu->video_device)) &&
+        SUCCEEDED(gpu->context->lpVtbl->QueryInterface(
+            gpu->context, &IID_ID3D11VideoContext,
+            (void **)&gpu->video_context))) {
+        /* Both interfaces are required together. */
+    } else {
+        com_release((IUnknown *)gpu->video_device);
+        com_release((IUnknown *)gpu->video_context);
+        gpu->video_device = NULL;
+        gpu->video_context = NULL;
     }
     if (ensure_buffer(gpu, &gpu->solid_buffer, &gpu->solid_capacity, 1024) != 0 ||
         ensure_buffer(gpu, &gpu->text_buffer, &gpu->text_capacity, 1024) != 0 ||
@@ -1593,6 +2441,15 @@ fail:
     /* Release everything allocated so far; *out stays NULL. */
     {
         int i;
+        if (gpu->video_params != NULL) gpu->video_params->lpVtbl->Release(gpu->video_params);
+        if (gpu->video_layout != NULL) gpu->video_layout->lpVtbl->Release(gpu->video_layout);
+        if (gpu->video_yuv_ps != NULL) gpu->video_yuv_ps->lpVtbl->Release(gpu->video_yuv_ps);
+        if (gpu->video_rgba_ps != NULL) gpu->video_rgba_ps->lpVtbl->Release(gpu->video_rgba_ps);
+        if (gpu->video_vs != NULL) gpu->video_vs->lpVtbl->Release(gpu->video_vs);
+        if (gpu->vp != NULL) gpu->vp->lpVtbl->Release(gpu->vp);
+        if (gpu->vp_enum != NULL) gpu->vp_enum->lpVtbl->Release(gpu->vp_enum);
+        if (gpu->video_context != NULL) gpu->video_context->lpVtbl->Release(gpu->video_context);
+        if (gpu->video_device != NULL) gpu->video_device->lpVtbl->Release(gpu->video_device);
         if (gpu->composite_params != NULL) gpu->composite_params->lpVtbl->Release(gpu->composite_params);
         if (gpu->composite_blend != NULL) gpu->composite_blend->lpVtbl->Release(gpu->composite_blend);
         if (gpu->composite_ps != NULL) gpu->composite_ps->lpVtbl->Release(gpu->composite_ps);
@@ -2205,28 +3062,62 @@ static int renderer_render(void *context, const wn_display_list *list)
         list->video_batch_count > 0) {
         int b;
         stride = (UINT)sizeof(wn_image_vertex);
-        gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->image_layout);
+        gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->video_layout);
         gpu->context->lpVtbl->IASetVertexBuffers(gpu->context, 0, 1,
                                                  &gpu->image_buffer, &stride,
                                                  &offset);
-        gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->image_vs, NULL, 0);
-        gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->image_ps, NULL, 0);
+        gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->video_vs, NULL, 0);
         gpu->context->lpVtbl->PSSetSamplers(gpu->context, 0, 1, &gpu->sampler);
+        gpu->context->lpVtbl->PSSetConstantBuffers(gpu->context, 0, 1,
+                                                   &gpu->video_params);
         for (b = 0; b < list->video_batch_count; ++b) {
             const wn_video_batch *batch = &list->video_batches[b];
             WnD3D11VideoTexture *texture =
                 video_texture_find(gpu, batch->texture);
+            uint32_t pixel_format;
+            int yuv;
             if (texture == NULL || texture->view == NULL) {
+                continue;
+            }
+            pixel_format = texture->pixel_format != 0 ? texture->pixel_format
+                                                      : batch->format;
+            yuv = video_is_yuv(pixel_format);
+            if (yuv && texture->view2 == NULL) {
                 continue;
             }
             if (!set_scissor(gpu, batch->clip_x, batch->clip_y, batch->clip_w,
                              batch->clip_h)) {
                 continue;
             }
-            gpu->context->lpVtbl->PSSetShaderResources(gpu->context, 0, 1,
-                                                       &texture->view);
+            video_params_update(gpu, pixel_format,
+                                texture->color != 0 ? texture->color
+                                                    : batch->color,
+                                batch->rotation_deg, texture->src_w,
+                                texture->src_h, texture->tex_w,
+                                texture->tex_h, yuv);
+            if (yuv) {
+                ID3D11ShaderResourceView *views[2];
+                views[0] = texture->view;
+                views[1] = texture->view2;
+                gpu->context->lpVtbl->PSSetShaderResources(gpu->context, 0, 2,
+                                                           views);
+                gpu->context->lpVtbl->PSSetShader(gpu->context,
+                                                  gpu->video_yuv_ps, NULL, 0);
+            } else {
+                gpu->context->lpVtbl->PSSetShaderResources(
+                    gpu->context, 0, 1, &texture->view);
+                gpu->context->lpVtbl->PSSetShader(gpu->context,
+                                                  gpu->video_rgba_ps, NULL, 0);
+            }
             gpu->context->lpVtbl->Draw(gpu->context, (UINT)batch->count,
                                        (UINT)batch->first);
+        }
+        /* The YUV pixel shader reads t1; unbind both so the glyph atlas and
+         * later passes cannot inherit a stale plane view. */
+        {
+            ID3D11ShaderResourceView *none[2] = { NULL, NULL };
+            gpu->context->lpVtbl->PSSetShaderResources(gpu->context, 0, 2,
+                                                       none);
         }
     }
 
@@ -2321,6 +3212,16 @@ static void renderer_destroy(void *context)
     }
     wn_free_(gpu->images);
     video_textures_destroy(gpu);
+    video_imports_destroy(gpu);
+    com_release((IUnknown *)gpu->video_params);
+    com_release((IUnknown *)gpu->video_layout);
+    com_release((IUnknown *)gpu->video_yuv_ps);
+    com_release((IUnknown *)gpu->video_rgba_ps);
+    com_release((IUnknown *)gpu->video_vs);
+    com_release((IUnknown *)gpu->vp);
+    com_release((IUnknown *)gpu->vp_enum);
+    com_release((IUnknown *)gpu->video_context);
+    com_release((IUnknown *)gpu->video_device);
     com_release((IUnknown *)gpu->wic);
     com_release((IUnknown *)gpu->raster);
     com_release((IUnknown *)gpu->blend);

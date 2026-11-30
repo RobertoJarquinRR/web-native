@@ -68,8 +68,9 @@ typedef struct {
     int count;
     float clip_x, clip_y, clip_w, clip_h;
     uint64_t texture;
-    uint32_t format;   /* wn_pixel_format */
+    uint32_t format;   /* wn_pixel_format (WN_PIXEL_NATIVE for imported) */
     uint32_t color;    /* WN_MEDIA_COLOR(...) */
+    uint32_t rotation_deg; /* container rotation applied by the shader */
     uint32_t flags;    /* WN_VIDEO_BATCH_* */
 } wn_video_batch;
 

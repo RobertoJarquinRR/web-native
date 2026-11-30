@@ -1029,6 +1029,7 @@ static void push_video_frame(wn_core *c, int node, const wn_rect *clip)
     if (c->video_batch_count > 0) {
         wn_video_batch *last = &c->video_batches[c->video_batch_count - 1];
         if (last->texture == m->frame_texture &&
+            last->rotation_deg == m->frame_rotation &&
             last->clip_x == clip->x && last->clip_y == clip->y &&
             last->clip_w == clip->w && last->clip_h == clip->h) {
             last->count += vertices;
@@ -1046,6 +1047,7 @@ static void push_video_frame(wn_core *c, int node, const wn_rect *clip)
     batch->texture = m->frame_texture;
     batch->format = m->frame_format;
     batch->color = m->frame_color;
+    batch->rotation_deg = m->frame_rotation;
     batch->flags = 0;
     push_image_textured(c, x, y, w, h, u0, v0, u1, v1, radius);
 }

@@ -33,8 +33,13 @@ int wn_media_test_live_frames(void);
 /* Test-only: sleeps this long inside read() so close/seek can be exercised
  * while the worker is truly decoding. 0 restores the default. */
 void wn_media_test_set_read_delay_ms(int delay_ms);
-/* Test-only: WN_PIXEL_RGBA8 (default) or WN_PIXEL_BGRA8 output. */
+/* Test-only: WN_PIXEL_RGBA8 (default), WN_PIXEL_BGRA8, WN_PIXEL_NV12 or
+ * WN_PIXEL_P010 output. */
 void wn_media_test_set_pixel_format(uint32_t format);
+/* Test-only: color metadata used to encode YUV (WN_MEDIA_COLOR). */
+void wn_media_test_set_color(uint32_t color);
+/* Test-only: frame rotation metadata: 0, 90, 180 or 270. */
+void wn_media_test_set_rotation(uint32_t rotation_deg);
 
 const wn_media_provider_ops *wn_media_test_ops(void);
 

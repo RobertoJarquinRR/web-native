@@ -89,6 +89,24 @@ E5a añade el hilo por sesión y el decodificador real:
   `C:\Users\Rober\AppData\Local\Temp\opencode\media-fixtures`; son locales y no
   entran al repo. `media_test` sigue siendo el golden determinista.
 
+E5c añade la ruta de color y hardware:
+
+- `media_color_test.c` + `verify_media_color.py`: barras sintéticas NV12 y
+  P010 con `media_test` y el sink D3D11 offscreen. Cubre BT.709 limited/full,
+  BT.601 limited, BT.2020 limited, P010 10-bit y rotación 90/180/270; el
+  verificador comprueba 100 sondas RGB contra la fuente (tolerancia 3–5
+  códigos). PNGs `out/color_*.png`.
+- `media_bench.c` (E5c): reporta formato negociado, `native_imports`,
+  `import_ms_*`, `upload_ms_*`, CPU del proceso y FPS. La ruta hardware usa
+  D3D11VA + `ID3D11VideoProcessor`; `WN_MEDIA_MF_SOFTWARE=1` fuerza NV12 de
+  sistema para comparar. PNGs `out/bench-hw-*` y `out/bench-soft-*`.
+- `media_mf_smoke.c` sigue capturando los PNGs reales `mf_*.png`; la ruta
+  NV12 se ve en el mismo sink.
+- Evidencia medida (Intel HD, 3 s): 1080p 29.9 fps con import típico 0.37 ms,
+  CPU 1.6 % y peor frame de UI 1.5 ms; software NV12 1080p 29.9 fps con subida
+  típica 1.4 ms y CPU 61–76 %. Detalle en `docs/media-v1.md` §4.3.2 y
+  `docs/media-roadmap.md` §3.2.
+
 ## `dump`
 
 `dump/canonical.txt` es el golden de la proyección de texto del blob canónico
