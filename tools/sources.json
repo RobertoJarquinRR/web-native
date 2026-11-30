@@ -3,6 +3,8 @@
   "description": "Single source manifest for the engine. Paths are relative to the repository root; groups are sorted; sets are ordered group lists. CMake (src/runtime/CMakeLists.txt) and tools/wn_cli consume it, and tools/quality/check_sources.py verifies completeness. Add a new translation unit to its group instead of editing the consumers.",
   "groups": {
     "core": [
+      "src/runtime/core/hit/geometry.c",
+      "src/runtime/core/hit/nodes.c",
       "src/runtime/core/hit_test.c",
       "src/runtime/core/input.c",
       "src/runtime/core/kind_ops.c",
@@ -13,6 +15,11 @@
       "src/runtime/core/model/state.c",
       "src/runtime/core/model/text.c",
       "src/runtime/core/paint.c",
+      "src/runtime/core/paint/clip.c",
+      "src/runtime/core/paint/glyphs.c",
+      "src/runtime/core/paint/overlay.c",
+      "src/runtime/core/paint/primitives.c",
+      "src/runtime/core/paint/state.c",
       "src/runtime/core/scroll.c",
       "src/runtime/core/wn_core.c",
       "src/runtime/document/wn_blob.c",
