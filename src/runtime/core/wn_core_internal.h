@@ -19,8 +19,9 @@
 
 /* The on-disk node record is a fixed contract shared with the Rust writer and
  * the blob loader. A field added without bumping both sides must fail here. */
-/* Blob v8 appends the per-node class mask: 14 * 4 = 56 bytes (252 + 56). */
-_Static_assert(sizeof(WnBlobNode) == 308, "WnBlobNode must stay 308 bytes (v8)");
+/* Blob v8 appends the per-node class mask (14 * 4 = 56 bytes); blob v9 appends
+ * four 16-byte min/max boxes: 252 + 56 + 64 = 372. */
+_Static_assert(sizeof(WnBlobNode) == 372, "WnBlobNode must stay 372 bytes (v9)");
 
 #define WN_MAX_CLASSES 8
 
@@ -345,6 +346,10 @@ struct wn_core {
 
     int dirty;
     int needs_layout;
+    /* Blob v9: nonzero while flex measures an item's content base. Min/max
+     * clamping is suspended so the flex base size is the content size, not
+     * the clamped hypothetical size (CSS Flexbox 9.2/9.7). */
+    int layout_no_bounds;
 
     /* ABI v8: provider registry (always contains media_null as the last,
      * non-removable entry) and the ordered media-event ring drained by the
@@ -374,6 +379,20 @@ struct wn_core {
  * build_hierarchy() is only the initial O(n) pass over the compiled document. */
 void build_hierarchy(wn_core *c);
 void layout_page(wn_core *c, float viewport_w, float viewport_h);
+
+/* Blob v9 min/max constraints. The min helpers return -1 when the property
+ * is not declared; the max helpers do the same. Percentages resolve against
+ * basis; a negative basis (indefinite height) makes a percentage constraint
+ * inert, as CSS does for auto-height containing blocks. The clamp helpers
+ * take and return a border-box size. Implemented in core/layout.c; the
+ * intrinsic width (kind_ops.h) and the flex, block and absolute passes share
+ * them. */
+float wn_layout_min_width(const wn_core *c, int node, float basis);
+float wn_layout_max_width(const wn_core *c, int node, float basis);
+float wn_layout_min_height(const wn_core *c, int node, float basis);
+float wn_layout_max_height(const wn_core *c, int node, float basis);
+float wn_layout_clamp_width(const wn_core *c, int node, float width, float basis);
+float wn_layout_clamp_height(const wn_core *c, int node, float height, float basis);
 void ensure_layout_for_hit(wn_core *core);
 /* Rebuilds the derived WN_STATE_FOCUS_WITHIN bits from the FOCUSED mask. */
 void wn_core_refresh_focus_within(wn_core *c);

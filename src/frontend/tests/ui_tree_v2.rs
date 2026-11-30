@@ -669,7 +669,7 @@ fn opacity_is_parsed_clamped_and_not_inherited() {
     tree.write_blob(&blob).unwrap();
     let bytes = fs::read(&blob).unwrap();
     assert_eq!(&bytes[0..4], b"WNUI");
-    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 8);
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 9);
 }
 
 #[test]

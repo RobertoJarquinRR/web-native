@@ -87,8 +87,8 @@ el mismo loader (`wn_document_load_blob_memory`).
 
 ### Documento compilado (`.wnui`)
 
-El árbol se serializa a un blob v8: cabecera de 32 bytes (`WNUI`, versión 8) y
-secciones de nodos, nombres, strings, inputs, states, text_extras y media. Cada nodo mide 252 bytes e
+El árbol se serializa a un blob v9: cabecera de 32 bytes (`WNUI`, versión 9) y
+secciones de nodos, nombres, strings, inputs, states, text_extras y media. Cada nodo mide 372 bytes (máscara de clases + min/max-width/height) e
 incluye `position` + `inset[4]`/`inset_mask` (relative/absolute) y `z_index`
 (sentinel INT32_MIN = auto). No hay glifos,
 runs, atlas ni piscina ASCII: el texto de los inputs también lo shapea el

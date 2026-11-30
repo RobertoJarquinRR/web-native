@@ -87,11 +87,15 @@ WnContainingBlock containing_block_viewport(float width, float height)
  * clamped to the containing block width. */
 static float absolute_auto_width(wn_core *c, int node, float cb_w)
 {
+    /* Shrink-to-fit = max(min-content, min(max-content, available)), then the
+     * v9 min/max clamp: a min-width larger than the containing block still
+     * wins, as in CSS. */
     float width = wn_intrinsic_width(c, node, cb_w);
     if (!(width > 0.0f)) {
         width = 0.0f;
     }
-    return fminf(width, cb_w);
+    width = fminf(width, cb_w);
+    return wn_layout_clamp_width(c, node, width, cb_w);
 }
 
 /* Scroll offsets accumulated from the absolute node's parent up to (and
@@ -149,6 +153,9 @@ static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *
     } else {
         w_outer = cb_w * n->width_pct * 0.01f + WN_DECL_W(n);
     }
+    /* Blob v9: the used border-box width is clamped before a right/bottom
+     * anchor derives its x, so max-width/min-width place the box correctly. */
+    w_outer = wn_layout_clamp_width(c, node, w_outer, cb_w);
 
     if (height_auto && has_top && has_bottom) {
         forced_h = fmaxf(cb_h - top - bottom - n->margin[0] - n->margin[2], 0.0f);

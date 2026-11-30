@@ -645,10 +645,39 @@ static void run_v8_class_checks(void)
     {
         unsigned char *copy = copy_bytes(blob, size);
         WnBlobHeader *header = (WnBlobHeader *)copy;
+        header->version = WN_BLOB_VERSION_V8;
+        check("v8 in the v9 reader is rejected with a typed error",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V8,
+                                  "version 8"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobHeader *header = (WnBlobHeader *)copy;
         header->version = WN_BLOB_VERSION_V7;
-        check("v7 in the v8 reader is rejected",
+        check("v7 in the v9 reader is rejected",
               class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V7,
                                   "version 7"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[0].min_width.flags = WN_BLOB_BOX_DECLARED;
+        nodes[0].min_width.rel_unit = 9u;
+        check("a corrupt v9 min/max box is rejected without crashing",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NONE, "unit 9"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[0].max_height.flags = WN_BLOB_BOX_DECLARED;
+        nodes[0].max_height.value = -1.0f;
+        check("a negative v9 box value is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NONE, "invalid px"));
         free(copy);
     }
     {

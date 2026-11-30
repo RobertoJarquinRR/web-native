@@ -47,36 +47,36 @@ CXX_SUFFIXES = (".cpp", ".cc", ".cxx")
 # compares the builtin and file renders, but that comparison alone is
 # tautological (both sides use the same emission).
 PINNED_BLOBS = {
-    "canonical": "4992d701784bdfd55fe5f22f4712873e8733fa5660f7cd30a2fab2e98affa6e7",
-    "input": "d4ae8e75c9a5d6d217ad893bb392f289010a4c418663f07157e5b04141e74451",
-    "fidelity": "801e9f5c4336747d96854fa6ab57c4e12154876af4d7d49e9cb5b3a0af91aab6",
-    "pilot": "de03e92b18c375cdf3177503b90325a8909fffe5c974b308c8fc11e8d10a3a02",
-    "dynamic": "4164c2e55ed4eb3027a66053854d6acf85bc298ce4821bc6324dd1a4c1405f6b",
-    "cache": "b00271aad5d251007eff65449a94509a2cc6f4098ce58a52257bb7fc5c39dd8b",
+    "canonical": "ee91b8451df981adb4aa85be7988e47b0b731e20832907e51325044717d86c65",
+    "input": "3209f7aa36caf7906948e034a37720ced36a414c9823d9cf511c124894869eed",
+    "fidelity": "adb25af30cea720b53387609d553bf64cb554a0bb4dc5c5a24f8df3f9a26be2d",
+    "pilot": "2fda5002a1cf222d075e2706e933fc79112bc41ad489131314c67d9cce08ca70",
+    "dynamic": "2e3bc0aef755e9a06bec807ff465aec520ff7ea7244104ee4f5ce420a6e01da6",
+    "cache": "5d0914f4a52ca67c3cff1edacd046495833a3198559191ab7e31c179f98fe6f7",
     # CSS suite fixtures (HTML/CSS -> blob, same pinning rule as the corpus).
-    "css_card": "43fd2cf82220f1c9f896b67f86f636c9225a2458089dcb576fcbd1173f42e323",
-    "css_control": "1734bf317b1c9dae3fa0523f7fc1e2bb8ea69e5b6092adde7d1f3b569e988d0f",
-    "css_none": "950c35da804597f901d5d3d1907acf1f4c8a8e6465e6c6b4665c571bf64554b8",
+    "css_card": "6d74c7b327a9fa23e2a5957df3e546c34b59516ee89efb41f950f40d12b73921",
+    "css_control": "0b123662fc0abf15e5b254fe9e102b04b60524a747f1955d7f86b2de8df525b2",
+    "css_none": "6e7adaef0893bd6019568a7cedf50cfdc616a37fa4f2c0665b165781e8aac257",
     # E8 native <video controls> fixture (HTML/CSS -> blob, 1280x720).
-    "media_controls": "97b40fb3176da9fe1889c048b456db0034780ae787b9a2af070a0c7d277d2f12",
+    "media_controls": "f629227c994e42f00690102a6a6784fadf19932c40c88e255de0a6fb7ec686ab",
     # Group-opacity pixel fixtures (emitted by the css suite, verified there).
-    "opacity": "9a546429eb3090ce0d1dba5e200e2568871467b5628ed694d7aa7d395554a186",
-    "opacity_deep": "466ccf2de66badf88e24447a86471b41f96c600f843c52e344eee902e1778d8b",
+    "opacity": "0c9153a91a64dd9c8906911927728c9c05860c6f7f055033e74a6ac126d2899e",
+    "opacity_deep": "fdb5adadf1292273eb08341772f9b4d3ee81ea3897e41020c3241e8f1e2a0395",
     # Position fixture (relative/absolute boxes, verified on d3d11 + wgpu).
-    "position": "7ed98c4845fd473657f6e18664b78a201b99acdcf960ad26e0c2d864f1bc3a12",
+    "position": "87275451832bc2f1e6b7857903e84c384b086aea25e73da4c402bc96e3150d85",
     # Fixed / sticky / static-item z-index fixtures (v4 position + v5 z-index).
-    "fixed": "ce96de682f3a5f1245436ed0efd244f0093334f13d46ed330078ef10c23c1c63",
-    "sticky": "ff0193aa2c61e2cacd6530a39639de905d7f2bae0da9001bb30d9fbdc2d2efae",
-    "zitem": "14fc378b08d2d764af698d22b1518cc45fc6be158c82372713b72f6bd14dd2bf",
+    "fixed": "16fad4526dce6a878d92bfc1ddf3e7eaa8eb94167f2237316c661e9c105da18f",
+    "sticky": "ceda87a5d3e91435e5a76f393f44c2a896dc00e80bec4604d0b20e30d3c5aa9a",
+    "zitem": "6606383fed2448d91cab62f7a0fdd766d3eb856345b38e502675276590a212d5",
     # z-index / stacking-context fixture (blob v5, d3d11 + wgpu).
-    "z": "c492875487082e9e6bcd9b2f87530642ff577f6676456103ab914e379f2cbad4",
+    "z": "59a158c8a415aa6d68c74958608292ec6c0c4350d169afcece4a37cfbc88da8c",
     # CSS state fixture (blob v6, d3d11 + wgpu).
-    "state": "7e77b668ab077a8ec144ee9ed0756cb54d3041fdf48d54007495afacea817170",
+    "state": "c9664c86e2b596725fbbab7c1356ade59a3d076bda8a75b4a6d95d8a9cb61b7b",
     # Extended state fixture: nth-child, focus-visible/within, state weight,
     # ellipsis (blob v6 additive, d3d11 + wgpu).
-    "state_ext": "a914384fabe4226a574cbe2f4b295f897fc973856de8bbb8cccbda19a245e037",
+    "state_ext": "2eae5e792adc7edd7f74c94531149a6a476757bf399a2a143a2b1715cf233272",
     # Media fixture: kind 6 video nodes + the optional media section (blob v8).
-    "media": "75d2580c32478cee85123947361518eb7c5ca0a4c2ecbecd02ecf0338f96f0d9",
+    "media": "d3c0052de802a8389032d4e232037f2e06f9188580c17f39ce6869691e38cbf1",
 }
 
 
@@ -636,7 +636,7 @@ def run_css() -> int:
         _run(card_exe, ["--document", str(z_blob),
                         "--render", "400", "690", str(png)],
              page, environment)
-        # 110 checks: format wnui/8, twenty-seven z-index dump values, the
+        # 110 checks: format wnui/9, twenty-seven z-index dump values, the
         # layout report, thirty-three exact rects, the PNG size and
         # forty-seven analytic color probes (siblings, swapped order, auto/0,
         # step 8, equal z, negative, trapped child, opacity+z, nested,
@@ -713,7 +713,7 @@ def run_css() -> int:
         for node_id, mask in force:
             arguments += ["--force-state", f"{node_id}:{mask}"]
         _run(card_exe, arguments, page, environment)
-        # 31 checks: capture size, the wnui/8 dump + four state styles, the
+        # 31 checks: capture size, the wnui/9 dump + four state styles, the
         # text/JSON initial_state (disabled/none), and background+border for
         # nine nodes on each backend.
         _expect_reported_checks(
@@ -781,7 +781,7 @@ def run_css() -> int:
         for node_id, mask in force:
             arguments += ["--force-state", f"{node_id}:{mask}"]
         _run(card_exe, arguments, page, environment)
-        # 17 checks: capture + wnui/8, the four new dump fields (visible,
+        # 17 checks: capture + wnui/9, the four new dump fields (visible,
         # within, weight, text-flags), JSON weight/text_flags, nine pixel probes
         # (nth row, focus pair, within, weight, ellipsis) and the real
         # single-line truncation (one-line run + glyph_vertices below the full
@@ -952,6 +952,20 @@ def run_fidelity() -> int:
     pct_text = _run(pct_exe, [], out)
     _expect(pct_text, ["text_pct_height_test: PASS"], "TEXT percentage height test")
     _expect_checks(pct_text, "TEXT percentage height test", 9)
+
+    log_step("fidelity: blob v9 min/max box constraints")
+    minmax_exe = out / "layout_minmax_test.exe"
+    _compile(
+        minmax_exe,
+        [_suite_dir("core") / "layout_minmax_test.c", *[runtime / source for source in CORE_SOURCES]],
+        [get_paths().root / "include", runtime, out / "emit"],
+        CORE_LIBS,
+    )
+    minmax_text = _run(minmax_exe, [], out)
+    _expect(minmax_text, ["layout_minmax_test: PASS"], "min/max constraint test")
+    # 9 checks: build/load/create, six rects, then min-over-max, percentage
+    # basis, em/rem/vh, vw and the un-clamped containing block.
+    _expect_checks(minmax_text, "min/max constraint test", 9)
 
     log_step("fidelity: scroll service (x/y clamp, wheel, into-view)")
     scroll_exe = out / "scroll_test.exe"
@@ -2032,7 +2046,7 @@ def run_media() -> int:
              CORE_LIBS)
     dump_text = _run(dump_exe, [str(blob)], out)
     _expect(dump_text, [
-        "format=wnui/8",
+        "format=wnui/9",
         " kind=video ",
         'media node=1 src="clips/poster.mp4" poster="posters/poster.png" '
         "flags=controls,autoplay,loop,muted preload=metadata",
@@ -2112,7 +2126,7 @@ def run_dump() -> int:
 
     log_step("dump: canonical JSON projection")
     document = json.loads(_run(exe, ["--json", str(canonical)], out))
-    if document.get("format") != "wnui/8":
+    if document.get("format") != "wnui/9":
         raise CliError(f"unexpected dump format: {document.get('format')!r}")
     if document.get("viewport") != {"width": 960, "height": 640}:
         raise CliError(f"unexpected dump viewport: {document.get('viewport')!r}")
@@ -2124,7 +2138,7 @@ def run_dump() -> int:
     log_step("dump: class table projection")
     classes_text = _run(exe, ["--classes", str(canonical)], out)
     _expect(classes_text, [
-        "format=wnui/8 classes=",
+        "format=wnui/9 classes=",
         "class id=1 name=",
         "declarations=",
         "sections classes=",
@@ -2204,7 +2218,7 @@ def run_layout_conformance() -> int:
     # the same commit as the layout fix; a drop fails the gate.
     _expect(
         text,
-        ["layout conformance: 104/180 passed, 1102 skipped, 76 failed"],
+        ["layout conformance: 123/180 passed, 1102 skipped, 57 failed"],
         "layout conformance score",
     )
     log_info("layout conformance: report written to out/report.md")

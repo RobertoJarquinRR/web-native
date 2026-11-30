@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "document/wn_blob.h"
+#include "document/wn_document_format.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -31,9 +32,14 @@ typedef struct {
 
 struct wn_document;
 
-/* Checks magic and the version rule. v8 is the only accepted version; v7 gets
- * WN_BLOB_ERROR_VERSION_V7 with a message that says to recompile. Resets the
- * typed error slot. Returns 1 when the header is accepted. */
+/* Blob v9: validates one min/max box (flags, one value lane, finite and
+ * non-negative numbers). Returns 0 and records a message on failure. */
+int wn_blob_node_boxes(const WnBlobNode *src, UiNode *dst, uint32_t node,
+                       const char *origin);
+
+/* Checks magic and the version rule. v9 is the only accepted version; v8 and
+ * v7 get WN_BLOB_ERROR_VERSION_V8/_V7 with a message that says to recompile.
+ * Resets the typed error slot. Returns 1 when the header is accepted. */
 int wn_blob_check_header(const WnBlobHeader *header, const char *origin);
 
 /* Validates the three v8 sections and every node's class mask against
