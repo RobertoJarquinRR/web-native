@@ -31,10 +31,10 @@ fn node_with_id<'a>(tree: &'a Tree, element_id: &str) -> &'a frontend_rust::Node
         .unwrap_or_else(|| panic!("no node #{element_id}"))
 }
 
-/// Blob v7 `WnBlobNode`: the ARGB background sits after parent/kind/direction/
-/// justify/align/wrap, the four sizes, margin[4] and padding[4].
-const NODE_RECORD_SIZE: usize = 252;
-const BACKGROUND_OFFSET: usize = 72;
+/// The record size and the background offset come from the crate: a format
+/// change must not leave a copied number behind in a test.
+const NODE_RECORD_SIZE: usize = frontend_rust::NODE_RECORD_SIZE;
+const BACKGROUND_OFFSET: usize = frontend_rust::NODE_BACKGROUND_OFFSET;
 
 fn nodes_offset(blob: &[u8]) -> usize {
     let section_count = u32::from_le_bytes(blob[8..12].try_into().unwrap()) as usize;

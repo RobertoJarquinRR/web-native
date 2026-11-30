@@ -28,6 +28,15 @@ const BLOB_HEADER_SIZE: usize = 32;
 const BLOB_SECTION_SIZE: usize = 16;
 
 const SECTION_NODES: u32 = 1;
+
+/// Size of one `WnBlobNode` record in the v8 NODES section (252 bytes in v7
+/// plus the 56-byte class mask). Tests must import this instead of copying the
+/// number, or a format change silently mis-reads every record.
+pub const NODE_RECORD_SIZE: usize = 308;
+
+/// Offset of the ARGB `background` field inside a node record. The v8 mask is
+/// appended at the end, so this offset is unchanged from v7.
+pub const NODE_BACKGROUND_OFFSET: usize = 72;
 const SECTION_NAMES: u32 = 2;
 const SECTION_STRINGS: u32 = 3;
 const SECTION_INPUTS: u32 = 4;

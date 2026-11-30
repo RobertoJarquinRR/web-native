@@ -13,7 +13,7 @@ use frontend_rust::build_tree;
 
 // Blob v8 `WnBlobNode`: 308 bytes (v5 record + v8 class mask); `overflow` is
 // the i32 right after the four grid/gap fields, at byte 128 of the record.
-const NODE_RECORD_SIZE: usize = 308;
+const NODE_RECORD_SIZE: usize = frontend_rust::NODE_RECORD_SIZE;
 const OVERFLOW_OFFSET: usize = 128;
 const OVERFLOW_HIDDEN: i32 = 1;
 
