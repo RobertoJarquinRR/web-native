@@ -12,7 +12,7 @@ src/runtime/renderer_wgpu.c 2505 wgpu mirror of D3D11; split in M6
 src/runtime/media/media_mf.c 2435 Media Foundation provider; split in M3
 src/runtime/wn_view.c 2424 embedded API composition; split in M5
 src/runtime/core/layout.c 2114 layout engine; split in M4
-src/runtime/core/wn_core.c 1965 core model and builtin; split in M5
+src/runtime/core/wn_core.c 1013 builtin, lifecycle and style/geometry overrides; model moved to core/model (M3a)
 src/runtime/core/input.c 1721 text input editor; split in M5
 src/runtime/core/paint.c 1655 paint and display list; split in M4
 src/frontend/src/style/color.rs 1349 frontend color parser; split after the runtime waves
