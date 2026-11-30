@@ -25,7 +25,7 @@ RUNTIME_SOURCES = (
     "media/media_null.c",
     "media/media_core.c",
     "media/media_controls.c",
-    "media/media_subtitles.c",
+    "media/subtitles/parse.c",
     "wn_view.c",
     "wn_app.c",
     "renderer_wgpu.c",
@@ -1827,7 +1827,7 @@ def run_media() -> int:
     _compile(
         subs_exe,
         [suite / "subtitles_test.c",
-         runtime / "media" / "media_subtitles.c",
+         runtime / "media" / "subtitles" / "parse.c",
          runtime / "wn_common.c"],
         [get_paths().root / "include", runtime],
     )
