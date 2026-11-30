@@ -1,7 +1,7 @@
 # Calidad y carriles del motor
 
 Este documento describe los gates baratos que protegen el refactor modular.
-Los tres scripts viven en `tools/quality/`, solo usan la biblioteca estándar de
+Los cuatro scripts viven en `tools/quality/`, solo usan la biblioteca estándar de
 Python y no hacen red, ni escriben código, ni modifican sus propios baselines.
 
 Se ejecutan antes de cada commit y en el job `quality` de
@@ -111,7 +111,7 @@ Sin argumentos resuelve la merge-base con `origin/main` o `main`, luego
 1. Partir el archivo y verificar el gate de comportamiento de la ola.
 2. Bajar el techo en `file-size-exceptions.txt` o borrar la entrada.
 3. Borrar de `boundary-exceptions.txt` las aristas que la ola haya eliminado.
-4. Ejecutar los tres scripts y commitear la evidencia con el cambio.
+4. Ejecutar los cuatro scripts y commitear la evidencia con el cambio.
 
 Nunca se sube un techo ni se añade una excepción nueva dentro de una ola de
 refactor: eso requiere una decisión de revisión separada.

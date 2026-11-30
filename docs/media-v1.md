@@ -1792,8 +1792,8 @@ src/runtime/
     media_subass.c             libass (opcional)
     demux_mkv.c                EBML Matroska/WebM (baseline)
     dec_vpx.c, dec_dav1d.c     baseline libre (opcional)
-  renderer_d3d11.c             sink RGBA + upload (en el mismo TU)
-  renderer_d3d11_video.c       (E5c) NV12/P010, shaders YUV, import D3D11VA
+  renderer/d3d11/video.c       sink RGBA + upload
+  renderer/d3d11/video_import.c  (E5c) NV12/P010, shaders YUV, import D3D11VA
   renderer_wgpu_video.c        fase D
   plugin/
     ffmpeg/wn_media_ffmpeg.c   objetivo DLL separado (LGPL)
@@ -1898,7 +1898,7 @@ resuelve regenerando, nunca a mano.
   `malloc`/`free`. Registrado **solo** por los tests; el CMake de producto no
   lo compila.
 - **Sink RGBA D3D11** (E4): `wn_video_sink_ops` en `wn_renderer.h`,
-  implementación en `renderer_d3d11.c`, id opaco por frame,
+  implementación en `renderer/d3d11/video.c`, id opaco por frame,
   `release_texture`, `wn_video_batch` en la display list y dibujo del cuadro
   con `object-fit` `fill/cover/contain`. wgpu devuelve `video_sink = NULL`:
   el nodo sigue pintando póster/placeholder (declarado E4b, sin fingir).
