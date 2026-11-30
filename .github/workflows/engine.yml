@@ -100,5 +100,8 @@ jobs:
       - name: Module boundaries
         run: python tools/quality/check_boundaries.py
 
+      - name: Source manifest
+        run: python tools/quality/check_sources.py
+
       - name: Diff hygiene
         run: python tools/quality/check_hygiene.py --range HEAD^..HEAD

@@ -8,7 +8,7 @@ link or name a host application.
 ## Layout
 
 - `src/runtime/` - engine: `core/`, `document/`, `media/`, `text/`,
-  `renderer_d3d11.c`, `renderer_wgpu.c`, `wn_view.c`, `wn_app.c`,
+  `renderer/d3d11/`, `renderer_wgpu.c`, `wn_view.c`, `wn_app.c`,
   `host_win32.c`.
 - `src/runtime/tools/runtime/` - internal reference driver modules;
   `src/runtime/runtime_r2.c` is only the CLI and mode dispatch.
@@ -34,8 +34,12 @@ Quality gates (run before every commit):
 ```powershell
 python tools/quality/check_sizes.py
 python tools/quality/check_boundaries.py
+python tools/quality/check_sources.py
 python tools/quality/check_hygiene.py
 ```
+
+Source lists live once in `tools/sources.json`; CMake and `suites.py` read
+it and fail on an unknown or missing entry.
 
 ## Ownership and worktrees
 

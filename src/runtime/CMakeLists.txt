@@ -38,42 +38,66 @@ else()
     set(WN_WGPU_DEFINE WN_WGPU=0)
 endif()
 
-set(WN_RUNTIME_SOURCES
-    wn_common.c
-    core/wn_core.c
-    core/layout.c
-    core/kind_ops.c
-    core/paint.c
-    core/input.c
-    core/hit_test.c
-    core/scroll.c
-    document/wn_blob.c
-    media/media_registry.c
-    media/media_null.c
-    media/media_core.c
-    media/media_controls.c
-    media/subtitles/pool.c
-    media/subtitles/parse.c
-    media/subtitles/index.c
-    media/subtitles/io.c
-    media/subtitles/api.c
-    text/text_runtime.c
-    text/text_atlas.c
-    text/text_directwrite.cpp
-    wn_view.c
-    wn_app.c
-    host_win32.c
-    renderer_d3d11.c
-)
-
-if(WN_WGPU)
-    list(APPEND WN_RUNTIME_SOURCES renderer_wgpu.c)
-else()
-    list(APPEND WN_RUNTIME_SOURCES renderer_wgpu_stub.c)
+# Single source manifest shared with tools/wn_cli/suites.py. Groups are
+# repository-relative and explicit (no globs), so a new file must be declared.
+set(WN_SOURCES_MANIFEST "${WN_REPO_ROOT}/tools/sources.json")
+if(NOT EXISTS "${WN_SOURCES_MANIFEST}")
+    message(FATAL_ERROR "source manifest not found: ${WN_SOURCES_MANIFEST}")
 endif()
+file(READ "${WN_SOURCES_MANIFEST}" WN_SOURCES_JSON)
+
+# wn_manifest_group(<out> <group>): absolute paths of one manifest group.
+function(wn_manifest_group out_var group_name)
+    string(JSON entry_count ERROR_VARIABLE json_error LENGTH
+        "${WN_SOURCES_JSON}" groups "${group_name}")
+    if(json_error)
+        message(FATAL_ERROR "tools/sources.json: unknown group '${group_name}'")
+    endif()
+    set(entries)
+    if(entry_count GREATER 0)
+        math(EXPR last "${entry_count} - 1")
+        foreach(index RANGE ${last})
+            string(JSON entry GET "${WN_SOURCES_JSON}" groups "${group_name}" ${index})
+            if(NOT EXISTS "${WN_REPO_ROOT}/${entry}")
+                message(FATAL_ERROR "tools/sources.json: group '${group_name}' "
+                    "lists a missing file: ${entry}")
+            endif()
+            list(APPEND entries "${WN_REPO_ROOT}/${entry}")
+        endforeach()
+    endif()
+    set(${out_var} "${entries}" PARENT_SCOPE)
+endfunction()
+
+# wn_manifest_set(<out> <set>): every group of one set, in set order.
+function(wn_manifest_set out_var set_name)
+    string(JSON group_count ERROR_VARIABLE json_error LENGTH
+        "${WN_SOURCES_JSON}" sets "${set_name}")
+    if(json_error)
+        message(FATAL_ERROR "tools/sources.json: unknown set '${set_name}'")
+    endif()
+    set(entries)
+    if(group_count GREATER 0)
+        math(EXPR last "${group_count} - 1")
+        foreach(index RANGE ${last})
+            string(JSON group_name GET "${WN_SOURCES_JSON}" sets "${set_name}" ${index})
+            wn_manifest_group(group_entries "${group_name}")
+            list(APPEND entries ${group_entries})
+        endforeach()
+    endif()
+    set(${out_var} "${entries}" PARENT_SCOPE)
+endfunction()
+
+wn_manifest_set(WN_ENGINE_SOURCES "engine")
+if(WN_WGPU)
+    wn_manifest_group(WN_WGPU_SOURCES "renderer_wgpu")
+else()
+    wn_manifest_group(WN_WGPU_SOURCES "renderer_wgpu_stub")
+endif()
+set(WN_RUNTIME_SOURCES ${WN_ENGINE_SOURCES} ${WN_WGPU_SOURCES})
 
 if(WN_MEDIA_MF)
-    list(APPEND WN_RUNTIME_SOURCES media/media_mf.c)
+    wn_manifest_group(WN_MEDIA_MF_SOURCES "media_mf")
+    list(APPEND WN_RUNTIME_SOURCES ${WN_MEDIA_MF_SOURCES})
     set(WN_MEDIA_MF_DEFINE WN_MEDIA_MF=1)
 else()
     set(WN_MEDIA_MF_DEFINE WN_MEDIA_MF=0)
@@ -102,7 +126,9 @@ target_compile_definitions(wn_runtime_obj PUBLIC
 if(MSVC)
     target_compile_options(wn_runtime_obj PRIVATE /W3)
 
-    set_source_files_properties(renderer_d3d11.c PROPERTIES
+    # The D3D11 backend keeps its /W4 /WX contract after the module split.
+    wn_manifest_group(WN_RENDERER_D3D11_SOURCES "renderer_d3d11")
+    set_source_files_properties(${WN_RENDERER_D3D11_SOURCES} PROPERTIES
         COMPILE_OPTIONS "/W4;/WX"
     )
 endif()
@@ -158,18 +184,8 @@ set_target_properties(webnative PROPERTIES
 
 target_link_libraries(webnative PRIVATE ${WN_LINK_LIBS})
 
-add_executable(runtime_r2
-    runtime_r2.c
-    tools/runtime/state.c
-    tools/runtime/support.c
-    tools/runtime/render.c
-    tools/runtime/report.c
-    tools/runtime/fixtures.c
-    tools/runtime/states.c
-    tools/runtime/window.c
-    tools/runtime/demo_dynamic.c
-    tools/runtime/input.c
-)
+wn_manifest_set(WN_TOOL_SOURCES "runtime_tools")
+add_executable(runtime_r2 ${WN_TOOL_SOURCES})
 
 add_executable(abi_smoke 
     examples/abi_smoke.c
@@ -195,9 +211,8 @@ add_executable(abi_header_check_cpp
     examples/abi_header_check.cpp
 )
 
-add_executable(wnui-dump
-    tools/wn_dump.c
-)
+wn_manifest_set(WN_DUMP_SOURCES "dump")
+add_executable(wnui-dump ${WN_DUMP_SOURCES})
 
 target_include_directories(wnui-dump PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"

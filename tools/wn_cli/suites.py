@@ -9,60 +9,23 @@ from pathlib import Path
 from typing import Sequence
 
 from .core import CliError, check_binary, get_build_env, get_paths, get_python_exe, log_info, log_step, run_cmd
+from .sources import load_manifest, manifest_group, manifest_set
 
-SUBTITLE_SOURCES = (
-    "media/subtitles/pool.c",
-    "media/subtitles/parse.c",
-    "media/subtitles/index.c",
-    "media/subtitles/io.c",
-    "media/subtitles/api.c",
-)
+# tools/sources.json is the only list of engine translation units. CMake reads
+# the same groups/sets; suites.py only chooses the renderer and provider
+# variants that the build configuration asks for.
+_MANIFEST = load_manifest()
+SUBTITLE_SOURCES = manifest_set(_MANIFEST, "subtitles")
+CORE_SOURCES = manifest_set(_MANIFEST, "core")
+MEDIA_MF_SOURCES = manifest_group(_MANIFEST, "media_mf")
 
-RUNTIME_SOURCES = (
-    "runtime_r2.c",
-    "tools/runtime/state.c",
-    "tools/runtime/support.c",
-    "tools/runtime/render.c",
-    "tools/runtime/report.c",
-    "tools/runtime/fixtures.c",
-    "tools/runtime/states.c",
-    "tools/runtime/window.c",
-    "tools/runtime/demo_dynamic.c",
-    "tools/runtime/input.c",
-    "core/wn_core.c",
-    "core/layout.c",
-    "core/kind_ops.c",
-    "core/paint.c",
-    "core/input.c",
-    "core/hit_test.c",
-    "core/scroll.c",
-    "wn_common.c",
-    "document/wn_blob.c",
-    "media/media_registry.c",
-    "media/media_null.c",
-    "media/media_core.c",
-    "media/media_controls.c",
-    *SUBTITLE_SOURCES,
-    "wn_view.c",
-    "wn_app.c",
-    "renderer_wgpu.c",
-    "renderer_d3d11.c",
-    "host_win32.c",
-    "text/text_runtime.c",
-    "text/text_atlas.c",
-    "text/text_directwrite.cpp",
-)
-# renderer_wgpu.c is replaced by a link-time stub when wgpu is disabled.
-RUNTIME_SOURCES_NO_WGPU = tuple(
-    "renderer_wgpu_stub.c" if source == "renderer_wgpu.c" else source
-    for source in RUNTIME_SOURCES
-)
-CORE_SOURCES = ("core/wn_core.c", "core/layout.c", "core/kind_ops.c", "core/paint.c",
-                "core/input.c", "core/hit_test.c", "core/scroll.c", "wn_common.c",
-                "document/wn_blob.c", "media/media_registry.c", "media/media_null.c",
-                "media/media_core.c", "media/media_controls.c",
-                "text/text_runtime.c", "text/text_atlas.c",
-                "text/text_directwrite.cpp")
+
+def _renderer_sources() -> tuple[str, ...]:
+    # renderer_wgpu.c is replaced by a link-time stub when wgpu is disabled.
+    group = "renderer_wgpu" if wgpu_available() else "renderer_wgpu_stub"
+    return manifest_group(_MANIFEST, group)
+
+
 CORE_LIBS = ("dwrite.lib",)
 RUNTIME_LIBS = (
     "d3d11.lib",
@@ -179,9 +142,10 @@ def wgpu_available() -> bool:
 
 def runtime_sources(skip_main: bool = False) -> list[Path]:
     runtime = get_paths().runtime
-    names = RUNTIME_SOURCES if wgpu_available() else RUNTIME_SOURCES_NO_WGPU
-    selected = names[1:] if skip_main else names
-    return [runtime / name for name in selected]
+    names = manifest_set(_MANIFEST, "runtime") + _renderer_sources()
+    if skip_main:
+        names = tuple(name for name in names if name != "runtime_r2.c")
+    return [runtime / name for name in names]
 
 
 def runtime_includes(*extra: Path) -> list[Path]:
@@ -1864,7 +1828,7 @@ def run_media() -> int:
             mf_exe,
             [suite / "media_mf_smoke.c",
              *runtime_sources(skip_main=True),
-             runtime / "media" / "media_mf.c"],
+             *[runtime / source for source in MEDIA_MF_SOURCES]],
             includes,
             [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
             defines=["WN_MEDIA_MF=1"],
@@ -1896,7 +1860,7 @@ def run_media() -> int:
                 bench_exe,
                 [suite / "media_bench.c",
                  *runtime_sources(skip_main=True),
-                 runtime / "media" / "media_mf.c"],
+                 *[runtime / source for source in MEDIA_MF_SOURCES]],
                 includes,
                 [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
                 defines=["WN_MEDIA_MF=1"],
@@ -1931,7 +1895,7 @@ def run_media() -> int:
                 snap_exe,
                 [suite / "media_snapshot_test.c",
                  *runtime_sources(skip_main=True),
-                 runtime / "media" / "media_mf.c"],
+                 *[runtime / source for source in MEDIA_MF_SOURCES]],
                 includes,
                 [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
                 defines=["WN_MEDIA_MF=1"],

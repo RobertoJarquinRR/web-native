@@ -10,8 +10,35 @@ Se ejecutan antes de cada commit y en el job `quality` de
 ```powershell
 python tools/quality/check_sizes.py
 python tools/quality/check_boundaries.py
+python tools/quality/check_sources.py
 python tools/quality/check_hygiene.py
 ```
+
+## Manifiesto de fuentes (`check_sources.py`)
+
+`tools/sources.json` es la única lista de unidades de traducción del motor.
+La consumen CMake (`src/runtime/CMakeLists.txt`) y `tools/wn_cli/suites.py`;
+ninguno mantiene ya su propia copia de las listas de renderer, core o
+herramientas.
+
+- `groups`: nombre estable -> lista ordenada de rutas relativas al repo.
+- `sets`: nombre estable -> grupos en orden; el consumidor elige el set y,
+  cuando corresponde, añade el grupo de la variante (`renderer_wgpu`,
+  `renderer_wgpu_stub`, `media_mf`).
+- `standalone_groups`: grupos que solo compone un consumidor concreto
+  (variantes de backend y el proveedor de test); así un nombre mal escrito no
+  queda huérfano en silencio.
+- No hay globs: un archivo nuevo se declara en su grupo. Los grupos están
+  ordenados y sin duplicados para que el manifiesto sea determinista.
+
+El checker falla si el manifiesto no existe, si una ruta no apunta a un
+archivo, si un grupo o set es desconocido, si una entrada está duplicada o
+fuera de orden, si un grupo no lo referencia ningún set ni la lista de
+standalone, y si un `.c/.cpp` de producto bajo `src/runtime` (sin
+`tests/`, `examples/`, `generated/` ni `build/`) no aparece exactamente
+una vez. CMake y `suites.py` fallan de la misma forma al cargar el
+manifiesto, así que un archivo olvidado rompe el build en vez de desaparecer
+del binario.
 
 ## Tamaño de archivo (`check_sizes.py`)
 

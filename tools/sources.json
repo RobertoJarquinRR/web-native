@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "description": "Single source manifest for the engine. Paths are relative to the repository root; groups are sorted; sets are ordered group lists. CMake (src/runtime/CMakeLists.txt) and tools/wn_cli consume it, and tools/quality/check_sources.py verifies completeness. Add a new translation unit to its group instead of editing the consumers.",
+  "groups": {
+    "core": [
+      "src/runtime/core/hit_test.c",
+      "src/runtime/core/input.c",
+      "src/runtime/core/kind_ops.c",
+      "src/runtime/core/layout.c",
+      "src/runtime/core/paint.c",
+      "src/runtime/core/scroll.c",
+      "src/runtime/core/wn_core.c",
+      "src/runtime/document/wn_blob.c",
+      "src/runtime/media/media_controls.c",
+      "src/runtime/media/media_core.c",
+      "src/runtime/media/media_null.c",
+      "src/runtime/media/media_registry.c",
+      "src/runtime/text/text_atlas.c",
+      "src/runtime/text/text_directwrite.cpp",
+      "src/runtime/text/text_runtime.c",
+      "src/runtime/wn_common.c"
+    ],
+    "subtitles": [
+      "src/runtime/media/subtitles/api.c",
+      "src/runtime/media/subtitles/index.c",
+      "src/runtime/media/subtitles/io.c",
+      "src/runtime/media/subtitles/parse.c",
+      "src/runtime/media/subtitles/pool.c"
+    ],
+    "renderer_d3d11": [
+      "src/runtime/renderer_d3d11.c"
+    ],
+    "tool_main": [
+      "src/runtime/runtime_r2.c"
+    ],
+    "tool_runtime": [
+      "src/runtime/tools/runtime/demo_dynamic.c",
+      "src/runtime/tools/runtime/fixtures.c",
+      "src/runtime/tools/runtime/input.c",
+      "src/runtime/tools/runtime/render.c",
+      "src/runtime/tools/runtime/report.c",
+      "src/runtime/tools/runtime/state.c",
+      "src/runtime/tools/runtime/states.c",
+      "src/runtime/tools/runtime/support.c",
+      "src/runtime/tools/runtime/window.c"
+    ],
+    "tool_dump": [
+      "src/runtime/tools/wn_dump.c"
+    ],
+    "view": [
+      "src/runtime/wn_view.c"
+    ],
+    "app": [
+      "src/runtime/wn_app.c"
+    ],
+    "host": [
+      "src/runtime/host_win32.c"
+    ],
+    "renderer_wgpu": [
+      "src/runtime/renderer_wgpu.c"
+    ],
+    "renderer_wgpu_stub": [
+      "src/runtime/renderer_wgpu_stub.c"
+    ],
+    "media_mf": [
+      "src/runtime/media/media_mf.c"
+    ],
+    "media_test": [
+      "src/runtime/media/media_test.c"
+    ]
+  },
+  "sets": {
+    "engine": [
+      "core",
+      "subtitles",
+      "view",
+      "app",
+      "host",
+      "renderer_d3d11"
+    ],
+    "runtime": [
+      "tool_main",
+      "tool_runtime",
+      "core",
+      "subtitles",
+      "view",
+      "app",
+      "host",
+      "renderer_d3d11"
+    ],
+    "runtime_tools": [
+      "tool_main",
+      "tool_runtime"
+    ],
+    "core": [
+      "core"
+    ],
+    "subtitles": [
+      "subtitles"
+    ],
+    "dump": [
+      "tool_dump"
+    ]
+  },
+  "standalone_groups": [
+    "renderer_wgpu",
+    "renderer_wgpu_stub",
+    "media_mf",
+    "media_test"
+  ]
+}
