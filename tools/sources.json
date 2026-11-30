@@ -92,7 +92,12 @@
     ],
     "view": [
       "src/runtime/media_composition.c",
-      "src/runtime/wn_view.c"
+      "src/runtime/view/api.c",
+      "src/runtime/view/input.c",
+      "src/runtime/view/lifecycle.c",
+      "src/runtime/view/media.c",
+      "src/runtime/view/node.c",
+      "src/runtime/view/render.c"
     ],
     "app": [
       "src/runtime/wn_app.c",
