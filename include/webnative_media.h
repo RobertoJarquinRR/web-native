@@ -18,8 +18,10 @@
  *
  * E4 implements the provider ABI, the registry, media_null, the inline session
  * driver (state machine, seek/loop/autoplay, events) and an RGBA8 frame sink.
- * Real demuxers/decoders, audio, subtitles, NV12/P010 and NV12 shaders are
- * later phases; the ABI here does not change for them.
+ * E5a/E5c add the real Media Foundation decoder and the NV12/P010/D3D11VA
+ * paths; E5b adds the audio output (receive_audio is now consumed by the
+ * session, and the WN_MEDIA_OPEN_AUDIO_* flags select auto/muted/silent).
+ * The provider ABI version does not change for any of them.
  */
 #ifndef WEBNATIVE_MEDIA_H
 #define WEBNATIVE_MEDIA_H
@@ -290,8 +292,16 @@ typedef struct wn_media_open_desc {
 } wn_media_open_desc;
 
 #define WN_MEDIA_OPEN_VIDEO_OFF 0x01u
-#define WN_MEDIA_OPEN_AUDIO_OFF 0x02u
+#define WN_MEDIA_OPEN_AUDIO_OFF 0x02u  /* silent: no audio decode, no sink */
 #define WN_MEDIA_OPEN_LOOP      0x04u
+/* E5b audio intent (additive flags, no struct or version change):
+ *   AUTO  (0x00) decode and render through the device sink when one exists;
+ *   MUTED (0x08) decode and clock the audio, device gain is zero, so unmute
+ *                needs no reopen and the A/V clock does not jump;
+ *   OFF   (0x02) no audio at all; the session uses the virtual clock.
+ * A provider that does not implement audio simply ignores AUTO/MUTED. */
+#define WN_MEDIA_OPEN_AUDIO_AUTO   0x00u
+#define WN_MEDIA_OPEN_AUDIO_MUTED  0x08u
 
 /* ------------------------------------------------ provider operations */
 

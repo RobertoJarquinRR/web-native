@@ -138,6 +138,121 @@ int wn_core_media_metrics(const struct wn_core *core, int node,
 void wn_media_diag_set_hardware(int hardware);
 int wn_media_diag_hardware(void);
 
+/* ===================================================================== E5b
+ * Audio output (internal, not public ABI).
+ *
+ * The sink is a platform device writer; the session owns one per live
+ * <video> node and drives it only from the media thread (write/flush/close),
+ * while gain, pause, state and clock are safe to query or set from the UI
+ * thread. The engine resamples/remixes to the device mix format before
+ * write(); the sink always receives interleaved float32. A build or machine
+ * without a sink keeps playing video silently and reports WN_AUDIO_UNAVAILABLE
+ * through wn_core_media_audio_info(). */
+#define WN_MEDIA_AUDIO_SINK_ABI 1u
+
+typedef struct wn_audio_sink_ops {
+    uint32_t struct_size;
+    uint32_t abi_version;              /* WN_MEDIA_AUDIO_SINK_ABI */
+    const char *name;
+    /* Opens the default device. The requested values are advisory (the
+     * device mix format wins); format() reports what write() must produce. */
+    int (*open)(void *context, int32_t sample_rate, int32_t channels,
+                uint32_t sample_format, uint32_t channel_mask);
+    /* Negotiated sink format: interleaved float32 at rate/channels. */
+    void (*format)(void *context, int32_t *rate, int32_t *channels,
+                   uint32_t *sample_format, uint32_t *channel_mask);
+    /* Copies interleaved float32 into the device ring. May block while the
+     * ring is full (bounded by the ring capacity, never the UI thread). */
+    int (*write)(void *context, const wn_audio_frame *frame);
+    int (*pause)(void *context, int paused);
+    /* Drops queued audio and re-anchors the audible clock on the next write. */
+    int (*flush)(void *context);
+    int (*set_gain)(void *context, float gain);   /* 0..1, next buffer */
+    /* Audible position in the stream timeline, or -1 before the first write. */
+    int64_t (*clock_us)(void *context);
+    int64_t (*latency_us)(void *context);
+    int (*state)(void *context);                  /* WN_AUDIO_SINK_* */
+    void (*close)(void *context);                 /* frees the context */
+} wn_audio_sink_ops;
+
+#define WN_AUDIO_SINK_OK          0
+#define WN_AUDIO_SINK_UNDERRUN    1
+#define WN_AUDIO_SINK_DEVICE_LOST 2
+#define WN_AUDIO_SINK_ERROR       3
+
+/* Typed engine-side audio state (reported internally; no public ABI change). */
+typedef enum wn_audio_state {
+    WN_AUDIO_UNAVAILABLE = 0,  /* no stream, no backend/device: silent video */
+    WN_AUDIO_READY = 1,        /* sink open, no frame written yet */
+    WN_AUDIO_PLAYING = 2,      /* sink open and the device is running */
+    WN_AUDIO_PAUSED = 3,       /* sink open, device stopped */
+    WN_AUDIO_DEVICE_LOST = 4,  /* device invalidated; reopening */
+    WN_AUDIO_FAILED = 5        /* gave up; session continues silently */
+} wn_audio_state;
+
+/* One per-session device backend. create() allocates the sink context and
+ * returns its ops; the ops' close() owns and frees that context. */
+typedef struct wn_audio_backend {
+    uint32_t struct_size;
+    const char *name;
+    int (*create)(const wn_audio_sink_ops **out_ops, void **out_context);
+} wn_audio_backend;
+
+/* Deterministic linear resampler + channel remap, integer-exact positions.
+ * Source: interleaved s16 or f32 at src_rate/src_channels. Destination:
+ * interleaved float32 at dst_rate/dst_channels. State is carried across
+ * calls, so a stream is continuous sample-block to sample-block. */
+typedef struct wn_audio_converter {
+    int32_t src_rate;
+    int32_t src_channels;
+    int32_t dst_rate;
+    int32_t dst_channels;
+    uint32_t src_format;      /* wn_sample_format */
+    uint64_t out_index;       /* output frames produced since init */
+    uint64_t src_base;        /* global source index of the next buffer */
+    float prev[8];            /* previous source frame, dest channels */
+    int32_t have_prev;
+} wn_audio_converter;
+
+void wn_media_audio_converter_init(wn_audio_converter *c, int32_t src_rate,
+                                   int32_t src_channels, uint32_t src_format,
+                                   int32_t dst_rate, int32_t dst_channels);
+/* Maximum frames wn_media_audio_convert() can emit for src_frames. */
+int32_t wn_media_audio_converter_capacity(const wn_audio_converter *c,
+                                          int32_t src_frames);
+/* Returns the number of destination frames written (<= dst_capacity). */
+int32_t wn_media_audio_convert(wn_audio_converter *c, const void *src,
+                               int32_t src_frames, float *dst,
+                               int32_t dst_capacity);
+
+/* Internal audio report for diagnostics and the media suites. */
+typedef struct wn_media_audio_info {
+    uint32_t struct_size;
+    int32_t  present;          /* the open file declares an audio stream */
+    int32_t  state;            /* wn_audio_state */
+    int32_t  source_rate, source_channels;
+    uint32_t source_format;    /* wn_sample_format of decoder output */
+    int32_t  device_rate, device_channels;
+    uint32_t device_format;    /* wn_sample_format accepted by write() */
+    int64_t  latency_us;
+    int64_t  clock_us;         /* last audible clock, -1 before the first write */
+    int32_t  underruns;
+    int32_t  resyncs;          /* sustained A/V drift beyond the bound */
+    int32_t  device_changes;   /* LOST events reported to the host */
+    int64_t  max_drift_us;     /* max |presented pts - audio clock| */
+    int32_t  opened;           /* sink open (1) or not (0) */
+    int32_t  muted;            /* gain forced to zero */
+} wn_media_audio_info;
+
+struct wn_core;
+int wn_core_media_audio_info(const struct wn_core *core, int node,
+                             wn_media_audio_info *out);
+/* Installed by the compiled composition (media_composition.c). NULL keeps
+ * every session silent and on the virtual clock. */
+const wn_audio_backend *wn_media_core_audio_backend(const struct wn_core *core);
+void wn_media_core_set_audio_backend(struct wn_core *core,
+                                     const wn_audio_backend *backend);
+
 #if defined(__cplusplus)
 }
 #endif

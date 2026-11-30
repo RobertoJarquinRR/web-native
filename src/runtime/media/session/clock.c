@@ -6,6 +6,7 @@
  * This unit owns that read and every anchor/position computation of the
  * session engine, so play, pause and seek share one arithmetic.
  */
+#include "media/audio/audio_internal.h"
 #include "session_internal.h"
 
 int64_t wn_core_media_now_us(const wn_core *core)
@@ -38,6 +39,27 @@ int64_t wn_media_clock_us(const wn_core *core, WnMediaNode *m,
     }
     if (m->state != WN_MEDIA_STATE_PLAYING) {
         return m->position_us;
+    }
+    /* E5b: with a running sink the audible position is the master. The sink
+     * anchors on the first frame after open/seek and reports the device's
+     * played frames, so the clock never advances on written-but-unplayed
+     * data. A sink that is not master (no device, muted output with the
+     * device stopped, underrun/error) falls through to the virtual clock,
+     * which is exactly the E4 behaviour when audio is absent. */
+    if (wn_media_audio_master(s)) {
+        int64_t audible = wn_media_audio_clock(s);
+        if (audible >= 0) {
+            if (m->duration_us > 0 && audible > m->duration_us) {
+                audible = m->duration_us;
+            }
+            if (audible < 0) {
+                audible = 0;
+            }
+            /* Keep the diagnostics in step with the exact value the video
+             * scheduler used on this tick (wn_core_media_audio_info). */
+            s->audio.clock_us = audible;
+            return audible;
+        }
     }
     position = s->anchor_position_us + (now_us - s->anchor_wall_us);
     if (position < 0) {

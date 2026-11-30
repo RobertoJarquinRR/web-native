@@ -14,6 +14,9 @@
 #if defined(WN_MEDIA_MF) && WN_MEDIA_MF
 #  include "media/media_mf.h"
 #endif
+#if defined(_WIN32)
+#  include "media/audio/audio_wasapi.h"
+#endif
 
 int wn_media_composition_apply(wn_core *core)
 {
@@ -24,6 +27,11 @@ int wn_media_composition_apply(wn_core *core)
     (void)wn_core_register_media_provider(core, wn_media_mf_ops(),
                                           wn_media_mf_context(),
                                           WN_MEDIA_PRIORITY_COMPILED);
+#endif
+    /* E5b: the audio sink is a compiled capability, like the decoder. The
+     * session stays silent (and on the virtual clock) when it is NULL. */
+#if defined(_WIN32)
+    wn_media_core_set_audio_backend(core, wn_media_audio_wasapi_backend());
 #endif
     return 0;
 }

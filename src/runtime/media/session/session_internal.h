@@ -43,6 +43,10 @@ int wn_media_core_preload_auto(const wn_core *core, int node);
 int wn_media_core_preload_metadata(const wn_core *core, int node);
 const wn_video_sink_ops *wn_media_core_sink(const wn_core *core);
 void *wn_media_core_sink_context(const wn_core *core);
+/* E5b: optional audio backend installed by the view (NULL = silent video). */
+const wn_audio_backend *wn_media_core_audio_backend(const wn_core *core);
+void wn_media_core_set_audio_backend(wn_core *core,
+                                     const wn_audio_backend *backend);
 int wn_media_core_threads(const wn_core *core);
 void wn_media_core_set_threads(wn_core *core, int enabled);
 int wn_media_core_thread_leaks(const wn_core *core);

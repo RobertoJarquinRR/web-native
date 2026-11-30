@@ -55,6 +55,57 @@ typedef struct {
     int used;
 } WnMediaFrameSlot;
 
+/* E5b per-session audio output. All sink calls except gain/pause/state/clock
+ * happen on the media thread; the UI side owns the events and the clock
+ * selection. Zeroed by calloc and torn down by wn_media_audio_close(). */
+typedef struct {
+    const wn_audio_backend *backend;  /* snapshot at open (may be NULL) */
+    const wn_audio_sink_ops *ops;     /* live sink, NULL when closed */
+    void *context;
+
+    int enabled;              /* decode audio for this session (mode != OFF) */
+    int present;              /* info.audio.type == WN_STREAM_AUDIO */
+    int muted;                /* open intent: gain 0, still decoded */
+    int open;                 /* sink open and usable */
+    int paused;               /* device stopped */
+    int failed;               /* gave up after the retry budget */
+    int want;                 /* decode/write is expected (PLAYING) */
+    float gain;               /* effective 0..1 (muted => 0) */
+    int retry_count;
+    int recover_request;      /* worker must close/reopen the sink */
+    int64_t retry_at_us;
+
+    int32_t stream_index;     /* provider audio stream index, -1 unknown */
+    int32_t src_rate, src_channels;
+    uint32_t src_format;      /* wn_sample_format of the last decoded frame */
+    uint32_t src_mask;
+    int32_t dev_rate, dev_channels;
+    uint32_t dev_format;
+    uint32_t dev_mask;
+
+    int converter_valid;
+    wn_audio_converter converter;
+    float *scratch;           /* interleaved f32 for write() */
+    int32_t scratch_capacity; /* destination frames */
+
+    int32_t sink_state;       /* WN_AUDIO_SINK_* */
+    int32_t state;            /* wn_audio_state */
+    int64_t clock_us;         /* last audible clock read */
+    int64_t latency_us;
+    int64_t written_frames;   /* destination frames handed to the sink */
+    int32_t underruns;
+    int32_t device_changes;
+    int32_t resyncs;
+    int64_t max_drift_us;
+    int64_t drift_since_us;
+    int64_t last_drift_us;
+
+    int lost_pending;         /* UI tick must emit AUDIO_DEVICE_LOST */
+    int restored_pending;     /* UI tick must emit AUDIO_DEVICE_RESTORED */
+    int was_master;           /* previous clock selection (re-anchor edge) */
+    char detail[WN_MEDIA_EVENT_DETAIL]; /* last typed reason */
+} WnMediaAudio;
+
 typedef struct {
     const wn_media_provider_ops *ops;
     void *context;
@@ -132,6 +183,11 @@ typedef struct {
     int worker_event_head;
     int worker_event_tail;
     int worker_event_count;
+
+    /* E5b audio output. Declared by value so the session layout is fixed
+     * across translation units; the sink context it points to is heap
+     * allocated per session and released by wn_media_audio_close(). */
+    WnMediaAudio audio;
 } WnMediaSession;
 
 typedef struct {

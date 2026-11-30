@@ -363,6 +363,9 @@ struct wn_core {
      * clock). Both are installed by the view and cleared before teardown. */
     const wn_video_sink_ops *media_sink;
     void *media_sink_context;
+    /* E5b audio backend (WASAPI on Windows), installed by the composition.
+     * NULL keeps the session silent and on the virtual clock. */
+    const wn_audio_backend *media_audio_backend;
     int64_t (*media_now_us)(void *context);
     void *media_now_context;
 };

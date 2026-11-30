@@ -40,6 +40,8 @@
       "src/runtime/core/wn_core.c",
       "src/runtime/document/wn_blob.c",
       "src/runtime/document/wn_document_classes.c",
+      "src/runtime/media/audio/audio_convert.c",
+      "src/runtime/media/audio/audio_session.c",
       "src/runtime/media/media_controls.c",
       "src/runtime/media/media_core.c",
       "src/runtime/media/media_null.c",
@@ -109,6 +111,7 @@
       "src/runtime/renderer_wgpu_stub.c"
     ],
     "media_mf": [
+      "src/runtime/media/mf/audio.c",
       "src/runtime/media/mf/decoder.c",
       "src/runtime/media/mf/formats.c",
       "src/runtime/media/mf/provider.c",
@@ -116,6 +119,11 @@
     ],
     "media_test": [
       "src/runtime/media/media_test.c"
+    ],
+    "media_audio": [
+      "src/runtime/media/audio/audio_wasapi.c",
+      "src/runtime/media/audio/audio_wasapi_notify.c",
+      "src/runtime/media/audio/audio_wasapi_ring.c"
     ]
   },
   "sets": {
@@ -125,7 +133,8 @@
       "view",
       "app",
       "host",
-      "renderer_d3d11"
+      "renderer_d3d11",
+      "media_audio"
     ],
     "runtime": [
       "tool_main",
@@ -135,7 +144,8 @@
       "view",
       "app",
       "host",
-      "renderer_d3d11"
+      "renderer_d3d11",
+      "media_audio"
     ],
     "runtime_tools": [
       "tool_main",

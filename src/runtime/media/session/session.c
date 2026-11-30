@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "media/audio/audio_internal.h"
 #include "session_internal.h"
 
 #if defined(_WIN32)
@@ -58,6 +59,7 @@ void wn_media_session_destroy(wn_core *core, WnMediaNode *m)
 #endif
     /* Release every queued lease before the provider goes away: a provider may
      * recycle decoded buffers per session, so frames must not outlive close. */
+    wn_media_audio_close(s);
     wn_media_clear_queue(s);
     if (s->session != NULL && s->ops != NULL && s->ops->close != NULL) {
         s->ops->close(s->context, s->session);
@@ -169,7 +171,13 @@ int wn_media_open_chain_refs(const WnMediaProviderRef *refs, int count,
         memset(&desc, 0, sizeof(desc));
         desc.struct_size = (uint32_t)sizeof(desc);
         desc.path_utf8 = src;
-        desc.flags = WN_MEDIA_OPEN_AUDIO_OFF |
+        /* E5b: AUTO decodes and renders, MUTED decodes with gain 0 (the
+         * device clock stays master, so unmute needs no reopen), OFF is the
+         * silent path used when no audio backend is installed. */
+        desc.flags = (s->audio.enabled
+                          ? (s->audio.muted ? WN_MEDIA_OPEN_AUDIO_MUTED
+                                            : WN_MEDIA_OPEN_AUDIO_AUTO)
+                          : WN_MEDIA_OPEN_AUDIO_OFF) |
                      (loop ? WN_MEDIA_OPEN_LOOP : 0u);
         if (s->allowed_formats != 0) {
             desc.allowed_formats = s->allowed_formats;
@@ -225,6 +233,7 @@ void wn_media_session_start_playing(wn_core *core, int node, WnMediaNode *m,
     s->anchor_wall_us = now_us;
     s->last_progress_position_us = m->position_us;
     m->state = WN_MEDIA_STATE_PLAYING;
+    wn_media_audio_play(s, 1);
 }
 
 /* Copies the deterministic provider chain into the session. Returns 0 on
@@ -296,6 +305,19 @@ void wn_media_begin_open(wn_core *core, int node, WnMediaNode *m)
     }
     m->session = s;
     s->queue_capacity = WN_MEDIA_VIDEO_QUEUE;
+    {
+        const char *audio_env = getenv("WN_MEDIA_AUDIO");
+        int audio_off = audio_env != NULL &&
+                        (strcmp(audio_env, "off") == 0 ||
+                         strcmp(audio_env, "0") == 0);
+        wn_media_audio_begin(core, s,
+                             !audio_off &&
+                                 wn_media_core_audio_backend(core) != NULL,
+                             m->muted);
+        /* A host that set volume/mute before open() keeps that intent: the
+         * setter only had the node, not the sink. */
+        s->audio.gain = m->muted ? 0.0f : m->volume;
+    }
     s->first_frame_wall_us = wn_core_media_now_us(core);
     s->thread_src = wn_strdup_(src);
     s->thread_loop = m->loop;
@@ -406,6 +428,7 @@ void wn_media_begin_open(wn_core *core, int node, WnMediaNode *m)
     s->anchor_position_us = m->position_us;
     s->anchor_wall_us = now_us;
     s->last_progress_position_us = m->position_us;
+    wn_media_audio_detail(s, &info, detail, sizeof(detail));
     wn_media_event_push(core, node, WN_MEDIA_EVENT_OPENED, m->state,
                         WN_MEDIA_OK, m->position_us, m->duration_us, detail);
     wn_media_core_dirty(core);
@@ -447,9 +470,11 @@ static void media_tick_playing(wn_core *core, int node, WnMediaNode *m,
                     s->ops->seek(s->context, s->session, 0, 0);
                 }
                 wn_media_clear_queue(s);
+                s->worker_pending_valid = 0;
                 s->serial += 1;
                 s->eof = 0;
             }
+            wn_media_audio_flush(s);
             s->anchor_position_us = restart;
             s->anchor_wall_us = now_us;
             s->last_progress_position_us = restart;
@@ -460,6 +485,8 @@ static void media_tick_playing(wn_core *core, int node, WnMediaNode *m,
         m->state = WN_MEDIA_STATE_ENDED;
         m->position_us = m->duration_us > 0 ? m->duration_us
                                              : s->anchor_position_us;
+        wn_media_audio_play(s, 0);
+        wn_media_audio_flush(s);
         wn_media_event_push(core, node, WN_MEDIA_EVENT_ENDED, m->state,
                             WN_MEDIA_OK, m->position_us, m->duration_us, NULL);
         wn_media_core_dirty(core);
@@ -514,9 +541,11 @@ static void media_tick_buffering(wn_core *core, int node, WnMediaNode *m,
                     s->ops->seek(s->context, s->session, 0, 0);
                 }
                 wn_media_clear_queue(s);
+                s->worker_pending_valid = 0;
                 s->serial += 1;
                 s->eof = 0;
             }
+            wn_media_audio_flush(s);
             s->anchor_position_us = 0;
             s->anchor_wall_us = now_us;
             s->last_progress_position_us = 0;
@@ -636,6 +665,9 @@ void wn_core_media_tick(wn_core *core)
         if (s->threaded && wn_media_thread_sync(core, index, m, s, now_us)) {
             continue;
         }
+        /* E5b: poll the sink on the UI thread so LOST/RESTORED are delivered
+         * from the same thread as every other media event (3.8). */
+        wn_media_audio_tick(core, index, m, s, now_us);
         switch (m->state) {
         case WN_MEDIA_STATE_PLAYING:
             media_tick_playing(core, index, m, s, now_us);

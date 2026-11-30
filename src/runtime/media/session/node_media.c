@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "media/audio/audio_internal.h"
 #include "session_internal.h"
 
 WnMediaNode *wn_media_node(wn_core *core, int node)
@@ -89,6 +90,9 @@ void wn_media_apply_open_info(wn_core *core, WnMediaNode *m,
     float iw, ih;
     m->duration_us = info != NULL ? info->duration_us : 0;
     m->stream_flags = info != NULL ? info->flags : 0;
+    if (m->session != NULL) {
+        wn_media_audio_apply_info(m->session, info);
+    }
     if (info == NULL || info->video.type != WN_STREAM_VIDEO) {
         return;
     }
@@ -167,30 +171,59 @@ int wn_media_pump_decode(wn_core *core, int node, WnMediaNode *m,
     if (s->ops == NULL || s->session == NULL) {
         return 0;
     }
-    while (s->frame_count < s->queue_capacity && !s->eof && guard++ < 32) {
+    while (!s->eof && guard++ < 64) {
         wn_media_packet packet;
         wn_media_status status;
         int receive_guard = 0;
-        memset(&packet, 0, sizeof(packet));
-        packet.struct_size = (uint32_t)sizeof(packet);
-        status = s->ops->read(s->context, s->session, &packet);
-        if (status == WN_MEDIA_AGAIN) {
-            break;
+
+        if (s->worker_pending_valid) {
+            packet = s->worker_packet;
+            if (packet.type != WN_STREAM_AUDIO &&
+                s->frame_count >= s->queue_capacity) {
+                break; /* hold the video packet until the ring drains */
+            }
+            s->worker_pending_valid = 0;
+        } else {
+            memset(&packet, 0, sizeof(packet));
+            packet.struct_size = (uint32_t)sizeof(packet);
+            status = s->ops->read(s->context, s->session, &packet);
+            if (status == WN_MEDIA_AGAIN) {
+                break;
+            }
+            if (status == WN_MEDIA_EOF) {
+                s->eof = 1;
+                break;
+            }
+            if (status == WN_MEDIA_CANCELLED) {
+                return produced;
+            }
+            if (status != WN_MEDIA_OK) {
+                wn_media_session_fail(core, node, m, (int)status,
+                                      "media read failed");
+                return -1;
+            }
         }
-        if (status == WN_MEDIA_EOF) {
-            s->eof = 1;
-            break;
-        }
-        if (status == WN_MEDIA_CANCELLED) {
-            return produced;
-        }
-        if (status != WN_MEDIA_OK) {
-            wn_media_session_fail(core, node, m, (int)status,
-                                  "media read failed");
-            return -1;
+
+        if (packet.type == WN_STREAM_AUDIO) {
+            int audio_status = 0;
+            int step = wn_media_audio_decode_packet(s, &packet, &audio_status);
+            if (step < 0) {
+                wn_media_session_fail(core, node, m, audio_status,
+                                      "media audio decode failed");
+                return -1;
+            }
+            if (step > 0) {
+                break; /* provider asked to retry */
+            }
+            continue;
         }
         if (packet.type != 0 && packet.type != WN_STREAM_VIDEO) {
-            continue; /* E4 has no audio path */
+            continue;
+        }
+        if (s->frame_count >= s->queue_capacity) {
+            s->worker_packet = packet;
+            s->worker_pending_valid = 1;
+            break;
         }
         {
             double decode_ms;
@@ -262,15 +295,16 @@ int wn_media_pump_decode(wn_core *core, int node, WnMediaNode *m,
 }
 
 /* Drops frames already behind the presentation window and counts them. */
-static void media_drop_late(WnMediaNode *m, WnMediaSession *s, int64_t clock_us)
+static void media_drop_late(WnMediaNode *m, WnMediaSession *s, int64_t clock_us,
+                            int64_t late_us)
 {
     int64_t late_before;
     int keep = 0;
     int i;
-    if (m->frame_interval_us <= 0) {
+    if (late_us <= 0) {
         return;
     }
-    late_before = clock_us - 2 * m->frame_interval_us;
+    late_before = clock_us - late_us;
     for (i = 0; i < s->frame_count; ++i) {
         if (s->frames[i].frame.pts_us < late_before) {
             wn_media_frame_release(&s->frames[i]);
@@ -368,7 +402,18 @@ int wn_core_media_present(wn_core *core)
             lead = 2 * m->frame_interval_us;
         }
         target = clock_us + lead;
-        media_drop_late(m, s, clock_us);
+        {
+            /* Audio master: a frame more than 40 ms behind the audible
+             * position is dropped instead of shown late (the A/V bound in
+             * docs/media-v1.md 5.2). Without audio the historical
+             * two-frame window is unchanged, so the E4 tests keep their
+             * exact drop accounting. */
+            int64_t late_us = 2 * m->frame_interval_us;
+            if (wn_media_audio_master(s)) {
+                late_us = 40000;
+            }
+            media_drop_late(m, s, clock_us, late_us);
+        }
         if (s->frame_count == 0) {
             wn_media_unlock(s);
             continue;
@@ -405,6 +450,28 @@ int wn_core_media_present(wn_core *core)
                sizeof(s->frames[0]));
         s->frame_count -= 1;
         was_seeking = m->state == WN_MEDIA_STATE_SEEKING;
+        if (wn_media_audio_master(s)) {
+            /* A/V bound (5.2): the offset is measured when the frame is
+             * actually chosen, against the audible clock of that instant.
+             * The drop window above keeps a presented frame within 40 ms;
+             * sustained separation is counted as one resync. */
+            int64_t drift = frame.pts_us - clock_us;
+            int64_t magnitude = drift < 0 ? -drift : drift;
+            s->audio.last_drift_us = drift;
+            if (magnitude > s->audio.max_drift_us) {
+                s->audio.max_drift_us = magnitude;
+            }
+            if (magnitude > 40000) {
+                if (s->audio.drift_since_us == 0) {
+                    s->audio.drift_since_us = now_us;
+                } else if (now_us - s->audio.drift_since_us >= 500000) {
+                    s->audio.resyncs += 1;
+                    s->audio.drift_since_us = 0;
+                }
+            } else {
+                s->audio.drift_since_us = 0;
+            }
+        }
         wn_media_unlock(s);
 
         if (wn_media_core_sink(core) != NULL) {
@@ -577,6 +644,7 @@ int wn_core_media_set_volume(wn_core *core, int node, float gain)
         return -1;
     }
     m->volume = gain;
+    wn_media_audio_set_gain(core, m, m->session);
     /* The native bar paints the live gain: a paused session would keep the
      * old slider until something else dirtied the frame. */
     wn_media_core_dirty(core);
@@ -590,6 +658,7 @@ int wn_core_media_set_muted(wn_core *core, int node, int muted)
         return -1;
     }
     m->muted = muted != 0 ? 1u : 0u;
+    wn_media_audio_set_gain(core, m, m->session);
     wn_media_core_dirty(core);
     return 0;
 }

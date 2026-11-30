@@ -403,6 +403,9 @@ wn_media_status mf_read_info(IMFSourceReader *reader, const char *path,
         (rotation == 90 || rotation == 270) ? (int32_t)width : (int32_t)height;
     out->video.rotation_deg = rotation;
     out->video.color = color;
+    /* E5b: the audio stream is metadata only at probe time; the session opens
+     * a sink only when this says WN_STREAM_AUDIO. */
+    mf_read_audio_info(reader, out);
     return WN_MEDIA_OK;
 }
 
@@ -417,12 +420,16 @@ static void mf_caps(void *context, wn_media_caps *out)
     memset(out, 0, sizeof(*out));
     out->struct_size = (uint32_t)sizeof(*out);
     out->flags = WN_MEDIA_CAP_ASYNC | WN_MEDIA_CAP_SEEK |
-                 WN_MEDIA_CAP_HW_DECODE;
+                 WN_MEDIA_CAP_HW_DECODE | WN_MEDIA_CAP_AUDIO;
     out->containers = WN_MEDIA_BIT(WN_CONTAINER_MP4) |
                       WN_MEDIA_BIT(WN_CONTAINER_MKV) |
                       WN_MEDIA_BIT(WN_CONTAINER_AVI);
     out->video_codecs = WN_MEDIA_BIT(WN_CODEC_H264) |
                         WN_MEDIA_BIT(WN_CODEC_HEVC);
+    out->audio_codecs = WN_MEDIA_BIT(WN_CODEC_AAC) |
+                        WN_MEDIA_BIT(WN_CODEC_MP3) |
+                        WN_MEDIA_BIT(WN_CODEC_FLAC) |
+                        WN_MEDIA_BIT(WN_CODEC_VORBIS);
     out->pixel_formats = WN_MEDIA_BIT(WN_PIXEL_RGBA8) |
                          WN_MEDIA_BIT(WN_PIXEL_BGRA8) |
                          WN_MEDIA_BIT(WN_PIXEL_NV12) |
@@ -430,6 +437,7 @@ static void mf_caps(void *context, wn_media_caps *out)
                          WN_MEDIA_BIT(WN_PIXEL_NATIVE);
     out->max_video_width = 4096;
     out->max_video_height = 4096;
+    out->max_audio_channels = 8;
 }
 
 /* --------------------------------------------------------------- probe */
@@ -560,14 +568,25 @@ static wn_media_status mf_open_reader(const wn_media_open_desc *desc,
         status = mf_status(hr);
         goto fail;
     }
-    hr = mf_select_video(state->reader);
-    if (FAILED(hr)) {
-        status = mf_status(hr);
-        goto fail;
+    {
+        int want_audio = (desc->flags & WN_MEDIA_OPEN_AUDIO_OFF) == 0;
+        hr = mf_select_streams(state->reader, 1, want_audio);
+        if (FAILED(hr)) {
+            status = mf_status(hr);
+            goto fail;
+        }
     }
     status = mf_read_info(state->reader, desc->path_utf8, &state->info, &bit10);
     if (status != WN_MEDIA_OK) {
         goto fail;
+    }
+    /* E5b: audio is optional. A file without an audio track, or a decoder
+     * that cannot produce PCM/float, keeps video playing silently. */
+    if ((desc->flags & WN_MEDIA_OPEN_AUDIO_OFF) == 0 &&
+        state->info.audio.type == WN_STREAM_AUDIO) {
+        if (FAILED(mf_set_audio_output(state))) {
+            state->audio_enabled = 0;
+        }
     }
     state->width = state->info.video.width;
     state->height = state->info.video.height;
@@ -607,9 +626,11 @@ static wn_media_status mf_open_reader(const wn_media_open_desc *desc,
         goto fail;
     }
     if (getenv("WN_MEDIA_LOG") != NULL) {
-        printf("mf: open %dx%d output=%d bit10=%d hardware=%d dxgi=%d\n",
+        printf("mf: open %dx%d output=%d bit10=%d hardware=%d dxgi=%d "
+               "audio=%d/%d Hz/%d ch\n",
                state->width, state->height, state->output, state->bit10,
-               state->hardware, state->dxgi_manager != NULL);
+               state->hardware, state->dxgi_manager != NULL,
+               state->audio_enabled, state->audio_rate, state->audio_channels);
     }
     *out = state;
     return WN_MEDIA_OK;
@@ -710,6 +731,8 @@ static wn_media_status mf_close(void *context, wn_media_session *session)
     }
     mf_pool_unref(state->pool);
     state->pool = NULL;
+    mf_pool_unref(state->audio_pool);
+    state->audio_pool = NULL;
     if (state->mf_started) {
         MFShutdown();
         state->mf_started = 0;
