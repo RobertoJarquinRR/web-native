@@ -260,12 +260,19 @@ typedef void (*wn_event_cb)(void *userdata, const wn_event *event);
  * declares intent (`src`, `poster`, `controls`, `autoplay`, `loop`, `muted`,
  * `preload`); playback state belongs to the live core, never to the blob.
  *
- * This phase implements the element (layout/paint, poster/placeholder) and the
- * provider seam. There is no decoder, audio sink or player UI in the engine:
- * with the built-in media_null provider (always present) an open request ends
- * in WN_MEDIA_EVENT_ERROR with WN_MEDIA_UNSUPPORTED_CONTAINER, and that is a
- * normal, testable path. A host may register a provider for a later session
- * driver, but this build does not decode frames yet.
+ * At ABI 8 the engine ships the complete video path: the element
+ * (layout/paint, poster/placeholder), the provider seam, a session state
+ * machine with an inline loop for tests and one worker thread per session in
+ * the product build, the RGBA/BGRA and NV12/P010 sinks, native `controls`
+ * painting, and a built-in Windows provider (H.264/HEVC video, hardware
+ * decode surfaces where available). media_null is always present and never
+ * claims a file: without a real provider an open request ends in
+ * WN_MEDIA_EVENT_ERROR with WN_MEDIA_UNSUPPORTED_CONTAINER, and that is a
+ * normal, testable path. A host may register another provider.
+ *
+ * Audio output is not implemented: playback is silent, and volume/muted only
+ * change session state (docs/media-v1.md 5). The SRT/WebVTT subtitle parser
+ * exists internally, but no track is selectable and there is no overlay.
  *
  * Media events are a separate family from wn_event: the fields (state, error,
  * position, duration) are explicit instead of overloading `key`/`target_id`.
@@ -644,7 +651,10 @@ WN_API wn_status wn_app_set_font_family(wn_app *app, const char *family,
  * WN_MEDIA_UNSUPPORTED_CONTAINER from the next render/tick; nothing pretends
  * to play. set_source replaces the runtime source and returns to IDLE; the
  * document is never modified. Subtitle selection/delay are part of the
- * contract but return WN_ERR_UNSUPPORTED in this phase (no subtitle pipeline).
+ * contract but return WN_ERR_UNSUPPORTED in this phase: the engine parses
+ * SRT/WebVTT internally, but no track is exposed or drawn (no overlay yet).
+ * A seek while IDLE fixes the start position that the next open honors;
+ * position_us alone is never carried from a previous (closed) session.
  *
  * wn_node_media_get_state is a copied struct, never a pointer into the engine,
  * and is valid in every state. volume is 0..1; muted starts from the document

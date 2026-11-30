@@ -119,14 +119,16 @@ del documento:
 ### 1.4 El audio no se pinta
 
 El audio **no entra en la display list**, no genera vértices, no toca el
-atlas ni las texturas. Tiene su propio camino:
+atlas ni las texturas. Su camino (diseño de E5b, todavía no implementado) es:
 
 ```
 paquete → decode → resample → ring SPSC → sink (WASAPI/miniaudio) → dispositivo
 ```
 
-El único contacto entre audio y pintado es el **reloj**: el sink de audio
-publica la posición audible y el vídeo se agenda contra ella (§3.7, §5.2).
+Mientras no haya sink de audio, el reloj es virtual (§3.7) y la reproducción es
+silenciosa. Cuando exista, el único contacto entre audio y pintado será el
+**reloj**: el sink de audio publica la posición audible y el vídeo se agenda
+contra ella (§3.7, §5.2).
 
 ---
 
@@ -766,11 +768,11 @@ Invariantes:
 |---|---|---|
 | `wn_media_registry` | `wn_view` | se crea con la vista, se destruye al final |
 | mapa nodo→sesión | hilo de UI | sin locks; una entrada por nodo `video` vivo |
-| estado de la sesión (fuente de verdad) | hilo de UI | única escritura; el hilo de media solo publica flags atómicos |
+| estado de la sesión (fuente de verdad) | hilo de UI | única escritura; el hilo de media publica `eof`, frames y eventos bajo el mutex de la sesión |
 | hilo de media (1 por sesión) | runtime | llama **todas** las ops del proveedor, serializadas |
 | `video_ready` (ring de 6 frames) | media → UI | SPSC; el UI consume, el media produce |
-| `audio_ready` (ring ~200 ms) | media → sink | SPSC; única sincronización permitida en el módulo |
-| `events` (ring de 64) | media → UI | MPSC con contadores atómicos |
+| `audio_ready` (ring ~200 ms) | media → sink | SPSC; **E5b, no implementado** |
+| `events` (ring de 16 en el core, 64 en el worker) | media → UI | MPSC bajo el mutex de la sesión |
 | textura del frame actual | renderer | el sink la posee; el motor solo guarda el id |
 
 Reglas:
@@ -782,8 +784,9 @@ Reglas:
 2. Todas las ops de proveedor se llaman desde el hilo de media, una cada vez.
    Un proveedor con hilos internos (Media Foundation) sigue obligado a
    aceptar llamadas solo desde ese hilo.
-3. La única sincronización del módulo son los anillos SPSC de audio y vídeo y
-   el anillo de eventos. El core y `wn_view_render` siguen sin locks.
+3. La única sincronización del módulo es el mutex corto por sesión que protege
+   los anillos de vídeo y eventos (E5a) y, cuando exista audio (E5b), los
+   anillos SPSC. El core y `wn_view_render` siguen sin locks.
 4. `close()` señala cancelación (`CANCELLED` en `read`/`decode`), espera al
    hilo de media como máximo 500 ms y, si no termina, lo desasocia y filtra
    (`wn_media_thread_leaks++` en stats) antes que colgar la UI. Un proveedor
@@ -808,8 +811,8 @@ Presupuestos de cola:
 |---|---|---|
 | paquetes | 32 | el hilo de media para de leer (backpressure del demuxer) |
 | vídeo decodificado | 6 frames (tope duro 64 MB) | se descarta el **más viejo** (`dropped++`) |
-| audio | 200 ms | el hilo de media espera (nunca se descarta audio ya decodificado) |
-| eventos | 64 | se descarta el más viejo y se incrementa `events_dropped` |
+| audio | 200 ms (E5b, no implementado) | el hilo de media espera (nunca se descarta audio ya decodificado) |
+| eventos | 16 en el core / 64 en el worker | se descarta el más viejo |
 
 Implementación E5a/E5a1: los anillos son estructuras acotadas protegidas por un
 mutex corto por sesión; el hilo de media **nunca** llama al proveedor con el
@@ -1404,6 +1407,10 @@ no desde el frame escalado:
 
 ## 5. Audio
 
+> **Estado:** E5b no está implementado. Esta sección es el diseño acordado: en
+> el árbol no hay sink de audio, resampler ni reloj de audio, y la sesión abre
+> siempre con `WN_MEDIA_OPEN_AUDIO_OFF`. El reloj es virtual (§3.7).
+
 ### 5.1 Cadena
 
 ```
@@ -1417,8 +1424,9 @@ audio packet → decode (proveedor) → resample/convert (runtime)
 - Resampler: lineal en fase B; sinc (polyphase corto) en fase C si la deriva
   A/V lo exige. Se documenta la calidad y el coste.
 - WASAPI en modo **shared**, event-driven (`IAudioClient3`,
-  `SetDefaultPeriodInSharedMode`), buffer ~10 ms. Backend por defecto en
-  Windows (`src/runtime/media/audio_wasapi.c`).
+  `SetDefaultPeriodInSharedMode`), buffer ~10 ms. Backend previsto por
+  defecto en Windows (`src/runtime/media/audio_wasapi.c`; el archivo todavía
+  no existe).
 - `miniaudio` es una alternativa opcional (`WN_MEDIA_AUDIO=miniaudio`) para
   hosts que no quieren COM o para portar a macOS/Linux; misma vtable.
 - Un archivo solo-audio usa el mismo nodo `video` con la caja/póster y el
@@ -1883,7 +1891,8 @@ resuelve regenerando, nunca a mano.
 
 **Implementado**
 
-- **Driver de sesión** en `src/runtime/media/media_core.c`: una sesión por nodo
+- **Driver de sesión** en `src/runtime/media/` (`media_core.c` y, tras el
+  refactor M3b, `media/session/`): una sesión por nodo
   `video` vivo, máquina de estados completa, reloj virtual anclado,
   PROGRESS a 4 Hz, eventos `OPENED/FIRST_FRAME/STATE/PROGRESS/ENDED/ERROR`,
   `loop` en EOF, `play()` desde ENDED a 0, seek con flush+serial+filtro de
@@ -1923,12 +1932,14 @@ resuelve regenerando, nunca a mano.
 
 **Implementado**
 
-- **Hilo de media por sesión** en `media_core.c`: `WN_MEDIA_THREADS=1` es el
-  default de producto y `wn_core_set_media_threads()` permite al test activarlo.
-  El worker hace `probe`/`open`/`read`/`decode`/`receive_video`/`seek`/`flush`/
-  `close`; la UI no llama al proveedor. Anillos acotados: vídeo 3 (descarta el
-  más viejo), eventos 64 (descarta el más viejo), un paquete en curso con
-  *pace* de 250 ms sobre el reloj para que un decoder rápido no corra hasta EOF.
+- **Hilo de media por sesión** en `media/session/worker.c`:
+  `WN_MEDIA_THREADS=1` es el default de producto y
+  `wn_core_set_media_threads()` permite al test activarlo. El worker hace
+  `probe`/`open`/`read`/`decode`/`receive_video`/`seek`/`flush`/`close`; la UI no
+  llama al proveedor. Anillos acotados: vídeo 6 (descarta el más viejo), eventos
+  16 en el core y 64 en el worker (descartan el más viejo), un paquete en curso
+  con *pace* de 500 ms sobre el reloj para que un decoder rápido no corra hasta
+  EOF.
 - **Serial por seek/flush:** la UI incrementa `serial`, limpia la cola y publica
   el comando; el worker hace `flush`+`seek`, descarta frames `< target`, y el
   present descarta cualquier slot con serial viejo. No hay frame obsoleto tras
