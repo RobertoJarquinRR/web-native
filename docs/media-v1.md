@@ -1,6 +1,6 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT) y E8a (controles nativos de video) implementadas. El elemento video, el blob v7, la seccion media, el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, y el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) estan en el arbol. No hay audio WASAPI, overlay de subtitulos, HDR ni el resto de la fase E8b. Cualquier implementacion que contradiga este documento es un bug, no una variante.
+> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5b (audio WASAPI, resampler, reloj maestro), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT) y E8a (controles nativos de video) implementadas. El elemento video, el blob v7, la seccion media, el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) y el sink de audio WASAPI con resampler y reloj de audio (E5b) estan en el arbol. No hay overlay de subtitulos, HDR ni el resto de la fase E8b. Cualquier implementacion que contradiga este documento es un bug, no una variante.
 >
 > **Plan de ejecución:** `docs/media-roadmap.md` secuencia las olas E5–E8,
 > sus gates y las estimaciones con agentes. Este documento sigue siendo el
@@ -119,16 +119,16 @@ del documento:
 ### 1.4 El audio no se pinta
 
 El audio **no entra en la display list**, no genera vértices, no toca el
-atlas ni las texturas. Su camino (diseño de E5b, todavía no implementado) es:
+atlas ni las texturas. Su camino (implementado en E5b, §5.1) es:
 
 ```
 paquete → decode → resample → ring SPSC → sink (WASAPI/miniaudio) → dispositivo
 ```
 
-Mientras no haya sink de audio, el reloj es virtual (§3.7) y la reproducción es
-silenciosa. Cuando exista, el único contacto entre audio y pintado será el
-**reloj**: el sink de audio publica la posición audible y el vídeo se agenda
-contra ella (§3.7, §5.2).
+Sin un dispositivo o con `WN_MEDIA_OPEN_AUDIO_OFF`, el reloj es virtual (§3.7)
+y la reproducción es silenciosa. Con sink (E5b), el único contacto entre audio
+y pintado es el **reloj**: el sink publica la posición audible y el vídeo se
+agenda contra ella (§3.7, §5.2).
 
 ---
 
@@ -771,7 +771,7 @@ Invariantes:
 | estado de la sesión (fuente de verdad) | hilo de UI | única escritura; el hilo de media publica `eof`, frames y eventos bajo el mutex de la sesión |
 | hilo de media (1 por sesión) | runtime | llama **todas** las ops del proveedor, serializadas |
 | `video_ready` (ring de 6 frames) | media → UI | SPSC; el UI consume, el media produce |
-| `audio_ready` (ring ~200 ms) | media → sink | SPSC; **E5b, no implementado** |
+| `audio_ready` (ring 200 ms) | media → sink | SPSC dentro del sink; el hilo de render lo drena (§5.1) |
 | `events` (ring de 16 en el core, 64 en el worker) | media → UI | MPSC bajo el mutex de la sesión |
 | textura del frame actual | renderer | el sink la posee; el motor solo guarda el id |
 
@@ -785,8 +785,8 @@ Reglas:
    Un proveedor con hilos internos (Media Foundation) sigue obligado a
    aceptar llamadas solo desde ese hilo.
 3. La única sincronización del módulo es el mutex corto por sesión que protege
-   los anillos de vídeo y eventos (E5a) y, cuando exista audio (E5b), los
-   anillos SPSC. El core y `wn_view_render` siguen sin locks.
+   los anillos de vídeo y eventos (E5a) y el ring SPSC del sink de audio
+   (E5b). El core y `wn_view_render` siguen sin locks.
 4. `close()` señala cancelación (`CANCELLED` en `read`/`decode`), espera al
    hilo de media como máximo 500 ms y, si no termina, lo desasocia y filtra
    (`wn_media_thread_leaks++` en stats) antes que colgar la UI. Un proveedor
@@ -811,7 +811,7 @@ Presupuestos de cola:
 |---|---|---|
 | paquetes | 32 | el hilo de media para de leer (backpressure del demuxer) |
 | vídeo decodificado | 6 frames (tope duro 64 MB) | se descarta el **más viejo** (`dropped++`) |
-| audio | 200 ms (E5b, no implementado) | el hilo de media espera (nunca se descarta audio ya decodificado) |
+| audio | 200 ms (E5b, dentro del sink) | el hilo de media espera (nunca se descarta audio ya decodificado) |
 | eventos | 16 en el core / 64 en el worker | se descarta el más viejo |
 
 Implementación E5a/E5a1: los anillos son estructuras acotadas protegidas por un
@@ -1407,81 +1407,160 @@ no desde el frame escalado:
 
 ## 5. Audio
 
-> **Estado:** E5b no está implementado. Esta sección es el diseño acordado: en
-> el árbol no hay sink de audio, resampler ni reloj de audio, y la sesión abre
-> siempre con `WN_MEDIA_OPEN_AUDIO_OFF`. El reloj es virtual (§3.7).
+> **Estado:** **E5b implementado** (2026-11-30). El árbol ya tiene sink WASAPI
+> shared, resampler, reloj de audio, política de drift, eventos de dispositivo
+> y el fallback silencioso. La ABI pública (v8, provider 1) y el blob no
+> cambiaron; sólo se añadieron dos flags de apertura documentados en §5.5.
+> Evidencia reproducible en §5.6 y en `docs/media-roadmap.md` §5.
 
 ### 5.1 Cadena
 
 ```
-audio packet → decode (proveedor) → resample/convert (runtime)
-             → ring SPSC (200 ms) → sink → WASAPI shared / miniaudio
+audio packet → decode (proveedor) → resample/remix (runtime)
+             → write float32 (hilo de media) → ring 200 ms (sink)
+             → render thread → WASAPI shared → dispositivo
 ```
 
-- Formato de dispositivo preferido: 48 000 Hz, `F32`, máscara de canal del
-  sink (estéreo por defecto). El runtime convierte desde el formato del
-  decodificador (S16/F32, cualquier rate, 1..8 canales).
-- Resampler: lineal en fase B; sinc (polyphase corto) en fase C si la deriva
-  A/V lo exige. Se documenta la calidad y el coste.
-- WASAPI en modo **shared**, event-driven (`IAudioClient3`,
-  `SetDefaultPeriodInSharedMode`), buffer ~10 ms. Backend previsto por
-  defecto en Windows (`src/runtime/media/audio_wasapi.c`; el archivo todavía
-  no existe).
-- `miniaudio` es una alternativa opcional (`WN_MEDIA_AUDIO=miniaudio`) para
-  hosts que no quieren COM o para portar a macOS/Linux; misma vtable.
-- Un archivo solo-audio usa el mismo nodo `video` con la caja/póster y el
-  sink de audio como reloj. No se pinta nada por frame.
+Módulos (todos internos, sin ABI nueva):
+
+| Unidad | Responsabilidad |
+|---|---|
+| `media/audio/audio_convert.c` | Resampler lineal y remezcla de canales, puro y determinista |
+| `media/audio/audio_session.c` | Estado por sesión, apertura perezosa, reloj, eventos LOST/RESTORED, fallback |
+| `media/audio/audio_wasapi.c` | Sink WASAPI shared event-driven, ring, render thread, `IMMNotificationClient` |
+| `media/mf/audio.c` | Segundo stream del `SourceReader`, salida float32/PCM16, `receive_audio` |
+
+- **Formato del dispositivo:** se consulta `GetMixFormat` al abrir y se acepta
+  F32 o PCM16; el runtime convierte siempre a **float32 intercalado** a la
+  frecuencia y canales del mix. En la máquina de referencia: 48 000 Hz, 2
+  canales, F32, latencia 22 000 µs.
+- **Resampler:** interpolación lineal entre las dos muestras fuente vecinas.
+  La posición de salida `n` es `n * src_rate / dst_rate` en aritmética
+  entera, así que un stream de 60 s no acumula error de redondeo; el estado
+  (una muestra de historia) se conserva entre llamadas. Remezcla: mono se
+  duplica, cualquier formato a mono promedia, 5.1 (FL FR FC LFE BL BR) se
+  pliega a estéreo a −3 dB (LFE descartado), el resto copia canales comunes y
+  repite el último para los extra. Coste medido: un frame AAC de 1024 muestras
+  se convierte en microsegundos; no hay dependencia externa.
+- **Sink:** WASAPI **shared** con `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` y el
+  periodo por defecto del motor (~10 ms). `write()` copia al ring de 200 ms
+  y bloquea al hilo de media si está lleno (nunca al de UI). Un hilo de render
+  espera el evento, copia al buffer del dispositivo, aplica la ganancia
+  vigente y rellena con silencio si falta audio (contado como underrun).
+- **Apertura:** el sink se crea y abre perezosamente con el **primer frame de
+  audio**; si no hay stream, no hay backend, no hay dispositivo o falla el
+  `open`, la sesión sigue reproduciendo vídeo en silencio (§5.4).
+- **Hilos:** todas las llamadas COM (open/write/flush/close) viven en el hilo
+  de media y en el hilo de render del sink. El hilo de UI sólo usa valores
+  atómicos (`state`, gain, pausa, flush) y una copia cacheada del reloj; nunca
+  llama a `GetPosition` ni libera interfaces. Esto es obligatorio porque el
+  host puede inicializar su hilo como STA.
+- **Cola:** 200 ms en el sink. El worker adelanta el audio como máximo 150 ms
+  sobre el reloj (el vídeo conserva su lead de 500 ms) para que el mismo hilo
+  no se quede bloqueado en un ring lleno y el vídeo no baje a ~10 fps.
 
 ### 5.2 El sink de audio es el reloj maestro
 
-`clock_us()` devuelve la **posición audible**, no la escrita:
-
 ```
-position_us = anchor_pts_us + played_frames / sample_rate * 1e6
-played_frames = IAudioClock::GetPosition()      (WASAPI)
+position_us = anchor_pts_us + (GetPosition() - anchor_pos) * 1e6 / GetFrequency()
 ```
 
-- `anchor_pts_us` es el `pts` del primer frame escrito tras `open`/`seek`/
-  re-ancla.
-- La latencia del dispositivo (`latency_us()`) **no** se suma al reloj: ya está
-  dentro de `GetPosition`. Se usa solo para decidir el `render_lead_us` del
-  vídeo y para el scrubber.
-- En `pause`, el sink se pausa y el reloj se congela.
-- En `seek`, se hace `flush`, se re-ancla con el `pts` del primer frame nuevo y
-  se descarta todo lo anterior.
-- Deriva: si `|video_pts - audio_clock| > 40 ms` de forma sostenida durante
-  500 ms, el scheduler descarta o repite un frame de vídeo (nunca toca el
-  audio). Se cuenta en `av_resyncs`.
+- `anchor_pts_us` es el PTS del primer frame escrito tras abrir, `flush` o
+  `seek`; `anchor_pos` es `GetPosition()` en ese instante.
+- **No se asume que `GetPosition` esté en frames.** En la máquina de
+  referencia `GetFrequency() = 384 000` (bytes por segundo para 48 kHz
+  estéreo F32); dividir por el sample rate hacía que el reloj corriera cuatro
+  veces rápido. Se usa siempre `GetFrequency()`.
+- El hilo de render publica el reloj audible en un atómico; el hilo de UI lee
+  esa copia (como máximo un periodo de ~10 ms de antigüedad) y nunca hace una
+  llamada COM cruzada.
+- La latencia (`GetStreamLatency`) **no** se suma: ya está dentro de
+  `GetPosition`. Se publica en `wn_media_audio_info.latency_us` y en el
+  detalle de `RESTORED`.
+- **Maestro = audio** cuando hay stream, el sink está abierto, no está en
+  pausa y su estado es `WN_AUDIO_SINK_OK`. En el resto (sin backend,
+  dispositivo perdido, pausa, error) manda el reloj virtual de §3.7, sin
+  salto: al perder el maestro se re-ancla en la última posición audible.
+- **Underrun:** el render rellena con silencio y el reloj sigue avanzando con
+  la posición real del dispositivo; no se congela el vídeo ni se salta hacia
+  delante. Los underruns se cuentan en `wn_media_audio_info.underruns`.
+- **Drift y drop:** con audio maestro, un frame de vídeo con `pts < clock −
+  40 ms` se descarta (antes de presentar); si la cola está vacía, el último
+  frame presentado se queda en pantalla (no se pinta negro) y el estado pasa a
+  `BUFFERING` hasta tener dos frames. Si `|pts − audio_clock| > 40 ms` de
+  forma sostenida durante 500 ms se cuenta un `resync` (diagnóstico). El audio
+  nunca se toca. Sin audio, la ventana histórica de dos frames no cambia, así
+  que las suites E4 conservan su contabilidad exacta.
+- `seek`: `flush` del sink (Stop/Reset/Start en el render thread), se vacía el
+  ring y el siguiente frame re-ancla el reloj con su PTS. `pause`: se para el
+  dispositivo y el reloj audible se congela; `play` lo reanuda.
 
 ### 5.3 Cambio de dispositivo
 
-- Un `IMMNotificationClient` en el sink detecta
-  `AUDCLNT_E_DEVICE_INVALIDATED`/`OnDefaultDeviceChanged`.
-- Secuencia: `state = BUFFERING`, `AUDIO_DEVICE_LOST`, `close` del sink,
-  reapertura del dispositivo por defecto, `flush` del ring, re-ancla en la
-  posición actual, `AUDIO_DEVICE_RESTORED`.
-- Mientras no hay audio, el maestro pasa a reloj virtual (§3.7) sin salto: la
-  posición se conserva.
-- Si la reapertura falla 3 veces, el vídeo sigue con reloj virtual y el audio
-  queda deshabilitado para esa sesión (`detail` en el evento). No se
-  destruye la sesión.
+- Un `IMMNotificationClient` registrado por el sink marca `lost` ante
+  `OnDefaultDeviceChanged(eRender)`, `OnDeviceStateChanged` no activo u
+  `OnDeviceRemoved`; el bucle de render también convierte
+  `AUDCLNT_E_DEVICE_INVALIDATED` en `DEVICE_LOST`.
+- Secuencia en la sesión: el hilo de UI detecta el estado lost y emite
+  `WN_MEDIA_EVENT_AUDIO_DEVICE_LOST`; el hilo de media cierra el sink e
+  intenta `create + open` hasta **3 veces**. Si acierta emite
+  `AUDIO_DEVICE_RESTORED` (con formato y latencia en `detail`), vacía el ring
+  y re-ancla el reloj. Si falla, el vídeo sigue con reloj virtual y el audio
+  queda `FAILED` para esa sesión; una nueva apertura del nodo lo reintenta.
+- El estado inicial sin dispositivo **no es un error de sesión**: se emite un
+  `AUDIO_DEVICE_LOST` con `detail = "no audio device (open failed); playing
+  silently"` (el único canal host-visible sin ABI nueva) y el vídeo continúa.
+  Sin stream de audio no se emite nada; el detalle de `OPENED` dice
+  "; no audio".
 
 ### 5.4 `muted`, solo vídeo y solo audio
 
 | Caso | Decode de audio | Sink | Reloj |
 |---|---|---|---|
-| audio normal | sí | abierto, ganancia 1 | audio |
-| `muted` desde el inicio | **no** | no se abre | virtual |
-| `muted` tras `play` | no | se cierra tras `flush` | virtual, re-ancla |
-| `unmute` | sí | se abre | audio, re-ancla |
+| audio normal | sí | abierto, ganancia = volumen | audio |
+| `muted` desde el inicio | sí | abierto, ganancia 0 | audio |
+| `muted` en runtime | sí | abierto, ganancia 0 en el siguiente buffer | audio |
+| `unmute` | sí | ganancia restaurada, sin reabrir | audio |
+| sin backend / `AUDIO_OFF` | no | no | virtual |
 | sin stream de audio | no | no | virtual |
-| solo audio | sí | abierto | audio |
+| dispositivo perdido/FAILED | sí (se descarta) | no | virtual |
+| solo audio | **no soportado aún** | — | — |
 
-`muted` implica no decodificar audio: es la diferencia con "volumen 0", que
-mantiene el dispositivo y el reloj. Se documenta porque cambia el consumo de
-CPU y el comportamiento en `unmute` (una re-ancla, sin salto audible).
+**Desviación deliberada respecto al borrador anterior:** `muted` mantiene el
+decode y el dispositivo abierto con ganancia 0, en lugar de cerrar el sink. Así
+`set_muted`/volumen surten efecto en el siguiente buffer (requisito de E5b) y
+el desmutear no re-ancla el reloj ni provoca un salto. El camino "sin decode"
+sigue existiendo como `WN_MEDIA_OPEN_AUDIO_OFF`, que es el que se usa cuando
+no hay backend instalado. **Solo audio** sigue bloqueado por el proveedor MF,
+que exige un stream de vídeo en `probe/open`; el sink y el reloj ya lo
+soportarían.
 
----
+### 5.5 Flags de apertura
+
+```c
+#define WN_MEDIA_OPEN_AUDIO_AUTO  0x00u  /* decode + sink si hay dispositivo */
+#define WN_MEDIA_OPEN_AUDIO_OFF   0x02u  /* silencio: sin decode ni sink */
+#define WN_MEDIA_OPEN_AUDIO_MUTED 0x08u  /* decode + sink con ganancia 0 */
+```
+
+La sesión elige: `MUTED` si el nodo arranca muteado, `OFF` si no hay backend
+instalado (o `WN_MEDIA_AUDIO=off`), `AUTO` en el resto. Son bits aditivos en
+`wn_media_open_desc.flags`; ningún struct ni versión cambia. Un proveedor que
+no implemente audio ignora los bits y sigue sirviendo vídeo.
+
+### 5.6 Evidencia
+
+| Prueba | Resultado |
+|---|---|
+| `media_audio_test` (51 checks, sin dispositivo) | Tono 440 Hz S16 mono 44.1k → F32 estéreo 48k: 48 000 frames, RMS 0.354 ±0.01, frecuencia 440 ±2; split calls sin discontinuidad; remezcla 2→1 y 5.1→2. Flags AUTO/MUTED/OFF, formato del sink, ganancia/mute en el siguiente buffer, reloj maestro, LOST/RESTORED, fallback FAILED y 60 s simulados a 60 fps con deriva máxima **16.666 ms** y sin resync |
+| `media_audio_device_test` (11 checks) | Dispositivo real por defecto: mix 48 000 Hz/2/F32, latencia 22 000 µs, 20 bloques de 20 ms aceptados, reloj audible avanzó 800 ms (incluye el lead del dispositivo) |
+| `media_audio_av_test` (7 checks, 60 s reales) | `av-60s.mp4` (H.264 640×360/30 + AAC 48k estéreo) con worker + WASAPI: 1 770 frames presentados en 62 s, offset por frame máx **16.292 ms** (p99 15.604 ms), **deriva acumulada 3.646 ms** en 60 s, 0 underruns, 0 resyncs |
+| `media_mf_smoke` | 25 checks (AAC de `test-h264-aac.mp4` decodificado y escrito al dispositivo) |
+
+La deriva acumulada se mide como `(último_pts_vídeo − primer_pts) −
+(último_reloj_audio − primer_reloj)`; es la magnitud que crece si los dos
+timelines se separan. El offset por frame incluye la cuantización de un frame
+(33 ms a 30 fps) y se queda por debajo de un frame en la medición real.
 
 ## 6. Subtítulos
 
@@ -1567,7 +1646,7 @@ pintado: son una capa de presentación con su propio timing.
 ### 7.4 Media Foundation (opcional, Windows) — implementado en E5a/E5c
 
 - Proveedor `media_mf` que usa el decodificador del sistema: H.264/HEVC y AAC
-  (ignorado hasta E5b).
+  (E5b: el stream de audio se decodifica y se entrega al sink).
 - **Salida NV12/P010 primero (E5c):** el reader se crea con
   `MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING` (fallback a
   `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`) y se negocia `MFVideoFormat_NV12`;
@@ -1665,7 +1744,9 @@ vtable o un backend falso, y el backend real queda como smoke.
 | `tests/media/media_blob_test.c` | blob v7: `src = 0` aceptado; src vacío/con esquema, flags, reserved, preload y asociación rechazados |
 | `tests/media/media_layout_test.c` | layout `object-fit` + `300×150` default + póster; ningún batch con `texture == 0` |
 | `tests/media/media_controls_test.c` + `verify_media_controls.py` | **E8**: barra nativa — layout a 960 y 160 px, regiones play/mute/seek/volumen, play/pause real, seek con click/drag y clamp, volumen/mute, Space con foco, sin fall-through al DOM, estados IDLE/ERROR y PNGs 1280×720 + 160×90 |
-| `tests/media/clock_test.c` | **pendiente (E5)**: sink de audio falso y reloj de audio |
+| `tests/media/media_audio_test.c` | **E5b**: resampler determinista (440 Hz, longitud, RMS, split), flags AUTO/MUTED/OFF, formato del sink, gain/mute en el siguiente buffer, reloj maestro, LOST/RESTORED, fallback FAILED y 60 s simulados con deriva < 20 ms |
+| `tests/media/media_audio_av_test.c` | **E5b**: 60 s reales por MF + WASAPI; deriva acumulada y offset por frame |
+| `tests/media/media_audio_device_test.c` | **E5b**: smoke del dispositivo por defecto (formato, latencia, reloj) con SKIP tipado |
 | `tests/media/drop_test.c` | **pendiente (E5)**: 23.976/24/25/29.97/60 con reloj falso |
 | `tests/media/upload_test.c` | **pendiente (E5)**: NV12/P010/RGBA con readback |
 
@@ -1753,7 +1834,7 @@ actualizado.
 
 Gate B: los tests de §8.1 en verde en D3D11 (el sink wgpu es E4b); `ctest`
 pasa sin proveedor real; el frame sintético se ve en un PNG offscreen y no hay
-fuga de `wn_frame_lease`. La deriva A/V de 60 s es E5 (no hay audio todavía).
+fuga de `wn_frame_lease`. La deriva A/V de 60 s se mide en E5b (§5.6).
 
 ### Fase C — D3D11VA zero-copy
 
@@ -1793,8 +1874,9 @@ src/runtime/
     media_mf.c                 proveedor Media Foundation (E5a, Windows)
     media_mf.h                 vtable interna del proveedor MF
     video_sink.c               (E5) despacho al sink, ids de textura, ring
-    audio_sink.c               (E5b) despacho al sink, selección de backend
-    audio_wasapi.c             (E5b) WASAPI shared, IMMNotificationClient
+    audio/audio_convert.c      (E5b) resampler lineal + remezcla de canales
+    audio/audio_session.c      (E5b) estado por sesión, reloj, LOST/RESTORED
+    audio/audio_wasapi.c       (E5b) WASAPI shared, ring, IMMNotificationClient
     audio_miniaudio.c          opcional
     subtitles/                 cues, SRT/VTT, seek/sync
     media_subass.c             libass (opcional)
@@ -1967,7 +2049,8 @@ resuelve regenerando, nunca a mano.
 
 **Pendiente para E5b/E5c**
 
-- Audio WASAPI, resampler, reloj maestro de audio, underrun y deriva A/V (E5b).
+- E5b (audio): **implementado** — sink WASAPI, resampler, reloj maestro,
+  underrun, LOST/RESTORED y fallback silencioso; queda audio-only (§5.6).
 - NV12/P010, shaders YUV, rotación de contenido, D3D11VA e import nativo (E5c).
 - Matriz MKV/HEVC/AV1 y decodificadores no soportados por MF (E6).
 - Subtítulos y UI de reproducción del host (A11/E7).

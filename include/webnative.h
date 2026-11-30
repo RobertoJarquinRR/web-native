@@ -274,9 +274,13 @@ typedef void (*wn_event_cb)(void *userdata, const wn_event *event);
  * WN_MEDIA_EVENT_ERROR with WN_MEDIA_UNSUPPORTED_CONTAINER, and that is a
  * normal, testable path. A host may register another provider.
  *
- * Audio output is not implemented: playback is silent, and volume/muted only
- * change session state (docs/media-v1.md 5). The SRT/WebVTT subtitle parser
- * exists internally, but no track is selectable and there is no overlay.
+ * Audio output is implemented (E5b): a WASAPI shared sink is opened lazily,
+ * the audible device position is the master clock, volume/muted apply on the
+ * next buffer, and AUDIO_DEVICE_LOST/RESTORED are emitted on device changes.
+ * Without a backend or device the engine plays video silently and reports the
+ * typed audio state internally (docs/media-v1.md 5). The SRT/WebVTT subtitle
+ * parser exists internally, but no track is selectable and there is no
+ * overlay.
  *
  * Media events are a separate family from wn_event: the fields (state, error,
  * position, duration) are explicit instead of overloading `key`/`target_id`.

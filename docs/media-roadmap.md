@@ -1,6 +1,6 @@
 # Media roadmap after E4
 
-> **Status:** E3a (video element, blob v7, media ABI), E4 (inline session, media_test, RGBA sink), E5a (worker + Media Foundation H.264), E5a1 (texture ring, BGRA, pooled decode, metrics), E5a.2 (one-shot snapshot), E5c (NV12/P010 planes, YUV shaders, D3D11VA import, rotation), E7a (SRT/WebVTT parser, cue index and lookup) and E8a (native video controls) are implemented. This document is the execution plan for the remaining media work.
+> **Status:** E3a (video element, blob v7, media ABI), E4 (inline session, media_test, RGBA sink), E5a (worker + Media Foundation H.264), E5a1 (texture ring, BGRA, pooled decode, metrics), E5a.2 (one-shot snapshot), E5b (WASAPI shared audio, resampler, audio master clock, device change), E5c (NV12/P010 planes, YUV shaders, D3D11VA import, rotation), E7a (SRT/WebVTT parser, cue index and lookup) and E8a (native video controls) are implemented. This document is the execution plan for the remaining media work.
 > `docs/media-v1.md` remains the contract; this file only sequences it.
 >
 > **Rule:** a wave is done only with build, tests, real evidence (frame PNG or
@@ -16,7 +16,7 @@
 | Session | one worker thread per session (production), inline mode for tests; 6-frame ring with a 64 MB cap and seek/decode/upload metrics |
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
 | Frames | NV12/P010 two-plane upload through a 4-slot ring + YUV shader; BGRA8/RGBA8 fallback; D3D11VA surfaces imported through `ID3D11VideoProcessor`; `wn_video_batch` on D3D11 |
-| Audio | none (E5b) |
+| Audio | E5b: WASAPI shared sink, linear resampler, audible master clock, device loss/recovery, silent fallback; audio-only still needs an MF audio-only open |
 | Subtitles | E7a: SRT/WebVTT parser + cue index in `media/subtitles/`; no overlay, no ASS/PGS |
 | Video controls | E8a: engine-painted bar (play/pause, time/duration, seek, mute, volume), pointer drag and Space, disabled/error states; no host overlay |
 | App player | none; `PlaybackCoordinator` + external fallback only |
@@ -52,7 +52,7 @@ they are not promises.
 | **E5a1** | Texture ring, BGRA path, pooled decode, 6-frame queue, seek/queue/decode metrics, real 1080p/720p bench | E5a | 0.5–1 d | **DONE** — 1080p goes from 20.8 to ~28 fps and 720p reaches 30 fps; upload/UI/seek numbers published, remaining limits in §3.1 |
 | **E5a.2** | One-shot `wn_media_snapshot_file` (BGRA8, lease, box scale) + real-file pixel/latency suite | E5a1 | 1–2 d | **DONE** — 320×180 thumbnails at 2 s/5 s, typed failures, no leaks, measured latency in `docs/media-thumbnails.md`; app cache still pending |
 | **A11** | `<video>` in the gallery document, controls, coordinator binding, states | E4; can run with E5a | 1–2 d | App shows a real player; without a provider it reports unavailable |
-| **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | Video + audio stay within 20 ms over 60 s |
+| **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | **DONE** — real 60 s playback drifts 3.6 ms (max per-frame offset 16.3 ms), 0 underruns/resyncs; 51 deterministic + 11 device + 7 A/V checks |
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | **DONE** — 1080p 29.9 fps, GPU import ~0.4 ms, software NV12 upload ~1.4 ms typical, color bars BT.601/709/2020 and rotation verified |
 | **E6** | Optional FFmpeg LGPL provider, allowlist load, packaging | E5a/E5c | 3–6 d | MKV/HEVC/AV1 fixture matrix passes with the plugin, and the app still starts without it |
 | **E7a** | SRT/VTT parser, cue index, signed delay, seek lookup | E5b | 0.5 d | **DONE** — deterministic parse of SRT/VTT, offsets and seek lookups gated by the `media` suite; no overlay |
@@ -110,11 +110,11 @@ Implemented in this wave:
 
 - HEVC without the Windows codec pack, MKV if the OS splitter is absent.
 - Hardware zero-copy, NV12, HDR.
-- Audio (E5b).
+- Audio-only files (E5b leaves them blocked in the MF provider).
 
 ### Remaining after E5a
 
-- E5b: WASAPI, resampler, audio master clock, device change.
+- E5b: **DONE** — WASAPI shared, resampler, audio master clock, device change; see §5.
 - E5c: **DONE** — NV12/P010, YUV shaders, rotation, D3D11VA import; see §3.2.
 - A11: real player UI in the gallery app (separate repository).
 
@@ -288,11 +288,58 @@ rotations 90/180/270).
 
 ## 5. E5b — audio and A/V sync
 
-- WASAPI shared mode, ~10 ms buffer, linear resampler.
-- Audio sink is the master clock when audio exists; wall clock otherwise.
-- Underrun policy, device change, `muted`, volume, video-only/audio-only.
-- Measure drift for 60 s and assert < 20 ms.
-- Without WASAPI, video still plays silent and reports the audio state.
+### Status: DONE (2026-11-30)
+
+Implemented in this wave:
+
+- `media/audio/audio_wasapi.c`: WASAPI **shared**, event-driven, engine period
+  (~10 ms), 200 ms ring and a render thread. `GetMixFormat` negotiation to
+  F32/PCM16, gain applied on the next buffer, `IMMNotificationClient` plus
+  `AUDCLNT_E_DEVICE_INVALIDATED` for device loss. COM stays on the media and
+  render threads; the UI only reads atomics (including a cached audible clock).
+- `media/audio/audio_convert.c`: deterministic linear resampler with exact
+  integer positions and explicit mono/stereo/5.1 remapping. No external
+  dependency.
+- `media/audio/audio_session.c`: lazy open on the first audio frame, typed
+  `wn_audio_state`, LOST/RESTORED edges, 3-attempt reopen while the session is
+  alive, silent fallback, and the clock/gain/volume/mute seams.
+- `media/mf/audio.c`: the same `SourceReader` exposes the first audio stream
+  (`ANY_STREAM`); float32 output with a PCM16 fallback, pooled audio frames,
+  audio EOS that does not end the video.
+- `clock.c`: the audible position is the master while playing; the virtual
+  clock is unchanged when there is no sink, no stream, the node is silent
+  (`AUDIO_OFF`), the device is lost or the session is paused.
+- Drift policy: 40 ms late-window for video against the audio clock, hold the
+  last frame on an empty queue, 500 ms sustained-separation resync counter.
+- Open flags: `WN_MEDIA_OPEN_AUDIO_AUTO/MUTED/OFF` (additive, no ABI bump).
+  `muted` keeps the device open at gain 0 so volume/mute apply in the next
+  buffer and unmute never re-anchors.
+
+### Measured (Intel HD Graphics + "High Definition Audio Device", shared 48 kHz stereo)
+
+| Test | Result |
+|---|---|
+| `media_audio_test` (51 checks, no device) | 440 Hz tone 44.1k S16 mono → 48k F32 stereo: 48 000 frames, RMS 0.354, 440 Hz; 60 s simulated at 60 fps: max per-frame offset **16.666 ms**, no resync |
+| `media_audio_device_test` (11 checks) | mix 48 000 Hz/2/F32, latency **22 000 µs**, 20×20 ms written, audible clock advanced 800 ms |
+| `media_audio_av_test` (7 checks, real 60 s) | `av-60s.mp4` H.264 640×360/30 + AAC 48k stereo, worker path: 1 770 frames in 62 s, per-frame offset max **16.292 ms** (p99 15.604), **accumulated drift 3.646 ms**, underruns 0, resyncs 0 |
+
+The accumulated drift is `(last video pts − first pts) − (last audio clock −
+first clock)`, i.e. the separation of the two timelines, not the one-frame
+quantisation. `media_mf_smoke` now also decodes the AAC track of
+`test-h264-aac.mp4` and writes it to the device (25 checks).
+
+### Remaining limits (honest)
+
+- **Audio-only** files still fail in the MF provider: `probe/open` require a
+  video stream. The sink, the clock and the session seams are ready; an
+  audio-only open needs `mf_read_info`/`read` to accept a missing video
+  stream and the session to reach ENDED on audio EOF.
+- Device loss is exercised by the fake sink and the notification client is
+  wired, but a real unplug/replug was not reproduced on this machine; the
+  reopen path is covered deterministically.
+- The mix format is limited to F32/PCM16, 1..8 channels, 8 kHz..192 kHz. Other
+  shared-mode formats report a typed failure and fall back to silent video.
+- No audio effects, equalizer, playback rate or track selection (E6/E7+).
 
 ## 6. E5c — color and hardware
 
@@ -398,8 +445,7 @@ inside the `media` suite:
 ### Limits
 
 - 1080p/720p decode and upload limits from E5a1 are unchanged.
-- No audio sink, so mute/volume update the session state but there is no audible
-  output until E5b.
+- The audio sink exists (E5b): mute/volume reach the device on the next buffer.
 - The bar is not a DOM node: no accessibility tree entry beyond the `video`
   element and no text selection.
 
