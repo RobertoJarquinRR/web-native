@@ -28,7 +28,41 @@ int wn_d3d11_set_scissor(WnD3D11 *gpu, float x, float y, float w, float h)
     return 1;
 }
 
-static void draw_solid_range(WnD3D11 *gpu, const wn_paint_range *range)
+/* Plain quads and rounded shapes share the solid vertex buffer and stride, so
+ * a span only needs an input layout + shader switch. Runs of equal kind collapse
+ * into one Draw; a page without rounded boxes issues exactly the old call. */
+void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_vertex *vertices,
+                              int first, int count)
+{
+    int i = 0;
+    if (vertices == NULL || first < 0 || count <= 0 ||
+        gpu->uploaded_vertices <= 0) {
+        return;
+    }
+    while (i < count) {
+        int shape = vertices[first + i].mode != 0.0f;
+        int end = i + 1;
+        while (end < count &&
+               (vertices[first + end].mode != 0.0f) == shape) {
+            ++end;
+        }
+        if (shape) {
+            gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->shape_layout);
+            gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->shape_vs, NULL, 0);
+            gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->shape_ps, NULL, 0);
+        } else {
+            gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->solid_layout);
+            gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->solid_vs, NULL, 0);
+            gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->solid_ps, NULL, 0);
+        }
+        gpu->context->lpVtbl->Draw(gpu->context, (UINT)(end - i),
+                                   (UINT)(first + i));
+        i = end;
+    }
+}
+
+static void draw_solid_range(WnD3D11 *gpu, const wn_display_list *list,
+                             const wn_paint_range *range)
 {
     UINT stride;
     UINT offset = 0;
@@ -40,13 +74,9 @@ static void draw_solid_range(WnD3D11 *gpu, const wn_paint_range *range)
         return;
     }
     stride = (UINT)sizeof(wn_vertex);
-    gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->solid_layout);
     gpu->context->lpVtbl->IASetVertexBuffers(gpu->context, 0, 1,
                                              &gpu->solid_buffer, &stride, &offset);
-    gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->solid_vs, NULL, 0);
-    gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->solid_ps, NULL, 0);
-    gpu->context->lpVtbl->Draw(gpu->context, (UINT)range->count,
-                               (UINT)range->first);
+    wn_d3d11_draw_solid_span(gpu, list->vertices, range->first, range->count);
 }
 
 static void draw_image_range(WnD3D11 *gpu, const wn_paint_draw *draw)
@@ -138,15 +168,16 @@ static void draw_video_range(WnD3D11 *gpu, const wn_paint_draw *draw)
 /* One paint item in the layered replay, in the same pass order the flat
  * renderer uses: solids (background, shadow, input decorations, scrollbars),
  * then the video frame or image, then the native controls overlay, then text. */
-void wn_d3d11_draw_paint_item(WnD3D11 *gpu, const wn_paint_draw *draw)
+void wn_d3d11_draw_paint_item(WnD3D11 *gpu, const wn_display_list *list,
+                              const wn_paint_draw *draw)
 {
-    draw_solid_range(gpu, &draw->solid);
-    draw_solid_range(gpu, &draw->decoration);
-    draw_solid_range(gpu, &draw->input_body);
-    draw_solid_range(gpu, &draw->scrollbar);
+    draw_solid_range(gpu, list, &draw->solid);
+    draw_solid_range(gpu, list, &draw->decoration);
+    draw_solid_range(gpu, list, &draw->input_body);
+    draw_solid_range(gpu, list, &draw->scrollbar);
     draw_video_range(gpu, draw);
     draw_image_range(gpu, draw);
-    draw_solid_range(gpu, &draw->control);
+    draw_solid_range(gpu, list, &draw->control);
     draw_glyph_range(gpu, &draw->control_glyph);
     draw_glyph_range(gpu, &draw->glyph);
     draw_glyph_range(gpu, &draw->input_glyph);
@@ -208,7 +239,8 @@ int wn_d3d11_render_layered(WnD3D11 *gpu, const wn_display_list *list)
         const wn_paint_command *command = &list->commands[i];
         if (command->kind == WN_PAINT_CMD_DRAW) {
             if (command->item >= 0 && command->item < list->draw_count) {
-                wn_d3d11_draw_paint_item(gpu, &list->draws[command->item]);
+                wn_d3d11_draw_paint_item(gpu, list,
+                                        &list->draws[command->item]);
             }
             continue;
         }

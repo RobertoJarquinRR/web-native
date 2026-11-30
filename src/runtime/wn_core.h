@@ -23,10 +23,36 @@
 extern "C" {
 #endif
 
-/* Solid quad vertex: vec2 clip position + unorm8x4 color (12 bytes). */
+/* Shape kinds carried in wn_vertex.mode. A square quad stays on the plain
+ * solid pipeline; the two SDF kinds are drawn by the rounded-shape pipeline,
+ * which evaluates the distance field per pixel instead of tessellating the
+ * corners. */
+#define WN_SHAPE_QUAD 0.0f
+#define WN_SHAPE_FILL 1.0f
+#define WN_SHAPE_RING 2.0f
+
+/* Solid vertex: vec2 clip position + unorm8x4 color + optional rounded-shape
+ * parameters (44 bytes).
+ *
+ * A plain quad leaves the shape block zero (WN_SHAPE_QUAD); the solid
+ * pipeline ignores it. For WN_SHAPE_FILL/WN_SHAPE_RING the pixel shader
+ * evaluates sdRoundedBox over `rect` in view pixels:
+ *   rect        - x0, y0, x1, y1 of the outer box, after the item transform
+ *   radius      - corner radius in pixels
+ *   half_width  - ring band half width (0 for a filled box)
+ *   aa          - antialias width in pixels (0 keeps a hard edge)
+ *   mode        - WN_SHAPE_* as a float so both GPU backends share one
+ *                 four-float attribute block.
+ * The struct stays 4-byte aligned with no padding; the renderers assert the
+ * offsets they bind. */
 typedef struct {
     float x, y;
     uint8_t r, g, b, a;
+    float rect[4];
+    float radius;
+    float half_width;
+    float aa;
+    float mode;
 } wn_vertex;
 
 /* Textured glyph vertex: vec2 clip position + vec2 uv + unorm8x4 (20 bytes). */

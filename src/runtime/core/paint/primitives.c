@@ -180,6 +180,14 @@ static void push_vertex(wn_core *c, float x, float y, float vw, float vh,
     v->g = g;
     v->b = b;
     v->a = a;
+    v->rect[0] = 0.0f;
+    v->rect[1] = 0.0f;
+    v->rect[2] = 0.0f;
+    v->rect[3] = 0.0f;
+    v->radius = 0.0f;
+    v->half_width = 0.0f;
+    v->aa = 0.0f;
+    v->mode = WN_SHAPE_QUAD;
 }
 
 void push_quad(wn_core *c, float x, float y, float w, float h,
@@ -214,9 +222,10 @@ void push_quad(wn_core *c, float x, float y, float w, float h,
     push_vertex(c, x, y1, vw, vh, r, g, b, a);
 }
 
-/* 8 segments per corner, clockwise from the top-right arc.
- * A zero/negative radius falls back to the exact 6-vertex push_quad path so
- * pages without border-radius keep byte-identical geometry. */
+/* Rounded corners are a signed distance field, not a polygon: a rounded box
+ * costs one quad (6 vertices) and the pixel shader keeps the 1 px band around
+ * the analytic edge. The polygon below survives only for the textured image
+ * clip, which needs UVs along the outline. */
 #define WN_CORNER_SEGMENTS 8
 #define WN_ROUND_POINTS (4 * (WN_CORNER_SEGMENTS + 1))
 #define WN_PI_ 3.14159265358979323846f
@@ -254,15 +263,94 @@ static void rounded_outline(float x, float y, float w, float h, float radius,
     }
 }
 
+/* Antialias width in pixels stored on every SDF vertex. */
+#define WN_SDF_AA_PX 1.0f
+
+/* Shape vertex: `rect` is in view pixels after the item transform so the
+ * shader can evaluate the field against SV_Position. Identity (the only
+ * transform the paint list produces today) skips the float math entirely. */
+static void push_shape_vertex(wn_core *c, float x, float y,
+                              float rx0, float ry0, float rx1, float ry1,
+                              float radius, float half_width, float mode,
+                              float vw, float vh,
+                              uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    wn_vertex *v;
+    paint_map_point(c, &x, &y);
+    ensure_vertex_capacity(c, c->vertex_count + 1);
+    if (c->vertex_count >= c->vertex_capacity) {
+        return;
+    }
+    v = &c->vertices[c->vertex_count++];
+    v->x = (x / vw) * 2.0f - 1.0f;
+    v->y = 1.0f - (y / vh) * 2.0f;
+    v->r = r;
+    v->g = g;
+    v->b = b;
+    v->a = a;
+    v->rect[0] = rx0;
+    v->rect[1] = ry0;
+    v->rect[2] = rx1;
+    v->rect[3] = ry1;
+    v->radius = radius;
+    v->half_width = half_width;
+    v->aa = WN_SDF_AA_PX;
+    v->mode = mode;
+}
+
+/* One quad covering the outer box; the shader clips the corners. A nonzero
+ * `half_width` turns it into a hollow ring: the band |sd| <= half_width around
+ * the box inset by half_width, i.e. the same outer/inner pair the tessellated
+ * ring used to draw. */
+static void push_shape_quad(wn_core *c, float x, float y, float w, float h,
+                            float radius, float half_width, float mode,
+                            float vw, float vh,
+                            uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    static const float corner_u[6] = { 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f };
+    static const float corner_v[6] = { 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f };
+    float rx0 = x, ry0 = y, rx1 = x + w, ry1 = y + h;
+    int i;
+    if (!paint_transform_identity(c)) {
+        float sx, sy;
+        paint_map_point(c, &rx0, &ry0);
+        paint_map_point(c, &rx1, &ry1);
+        if (rx1 < rx0) {
+            float swap = rx0;
+            rx0 = rx1;
+            rx1 = swap;
+        }
+        if (ry1 < ry0) {
+            float swap = ry0;
+            ry0 = ry1;
+            ry1 = swap;
+        }
+        sx = w > 0.0f ? (rx1 - rx0) / w : 1.0f;
+        sy = h > 0.0f ? (ry1 - ry0) / h : 1.0f;
+        radius *= fminf(sx, sy);
+    }
+    /* Reserve the whole quad before writing (a partial one would paint a
+     * degenerate triangle if the growth failed mid-way). */
+    ensure_vertex_capacity(c, c->vertex_count + 6);
+    if (c->vertex_count + 6 > c->vertex_capacity) {
+        return;
+    }
+    for (i = 0; i < 6; ++i) {
+        push_shape_vertex(c, x + corner_u[i] * w, y + corner_v[i] * h,
+                          rx0, ry0, rx1, ry1, radius, half_width, mode,
+                          vw, vh, r, g, b, a);
+    }
+}
+
+/* Filled rounded box: one SDF quad. A zero/negative radius keeps the exact
+ * 6-vertex push_quad path so pages without border-radius stay byte-identical
+ * (and keep the cheaper solid pipeline). */
 void push_rounded_quad(wn_core *c, float x, float y, float w, float h,
                               float radius, float vw, float vh,
                               unsigned int argb)
 {
-    float points[WN_ROUND_POINTS][2];
-    float cx, cy;
     uint8_t a, r, g, b;
     float limit;
-    int i;
     if (w <= 0.0f || h <= 0.0f) {
         return;
     }
@@ -281,19 +369,8 @@ void push_rounded_quad(wn_core *c, float x, float y, float w, float h,
     r = (uint8_t)((argb >> 16) & 0xFFu);
     g = (uint8_t)((argb >> 8) & 0xFFu);
     b = (uint8_t)(argb & 0xFFu);
-    ensure_vertex_capacity(c, c->vertex_count + WN_ROUND_POINTS * 3);
-    if (c->vertex_count + WN_ROUND_POINTS * 3 > c->vertex_capacity) {
-        return;
-    }
-    rounded_outline(x, y, w, h, radius, points);
-    cx = x + w * 0.5f;
-    cy = y + h * 0.5f;
-    for (i = 0; i < WN_ROUND_POINTS; ++i) {
-        int next = (i + 1) % WN_ROUND_POINTS;
-        push_vertex(c, cx, cy, vw, vh, r, g, b, a);
-        push_vertex(c, points[i][0], points[i][1], vw, vh, r, g, b, a);
-        push_vertex(c, points[next][0], points[next][1], vw, vh, r, g, b, a);
-    }
+    push_shape_quad(c, x, y, w, h, radius, 0.0f, WN_SHAPE_FILL,
+                    vw, vh, r, g, b, a);
 }
 
 void push_box_shape(wn_core *c, float x, float y, float w, float h,
@@ -310,15 +387,15 @@ void wn_paint_box(wn_core *c, float x, float y, float w, float h,
 }
 
 /* Hollow rounded ring (input focus ring): band between the outer rounded rect
- * and the same rect inset by `ring`. A square box keeps the exact 4-quad path
+ * and the same rect inset by `ring`. The SDF form centers the band on the rect
+ * inset by half the ring width, which reproduces the old inner radius
+ * (radius - ring, clamped) exactly. A square box keeps the exact 4-quad path
  * so inputs without border-radius stay byte-identical. */
 void push_rounded_ring(wn_core *c, float x, float y, float w, float h,
                               float radius, float ring, unsigned int argb)
 {
-    float outer[WN_ROUND_POINTS][2];
-    float inner[WN_ROUND_POINTS][2];
     uint8_t a, r, g, b;
-    int i;
+    float limit;
     if (w <= 0.0f || h <= 0.0f || ring <= 0.0f) {
         return;
     }
@@ -335,49 +412,18 @@ void push_rounded_ring(wn_core *c, float x, float y, float w, float h,
         push_quad(c, x + w - ring, y, ring, h, vw, vh, argb);
         return;
     }
-    {
-        float inner_w = w - ring * 2.0f;
-        float inner_h = h - ring * 2.0f;
-        float inner_radius = radius - ring;
-        float limit = 0.5f * fminf(w, h);
-        if (radius > limit) {
-            radius = limit;
-        }
-        if (inner_w <= 0.0f || inner_h <= 0.0f) {
-            return;
-        }
-        if (inner_radius < 0.0f) {
-            inner_radius = 0.0f;
-        }
-        limit = 0.5f * fminf(inner_w, inner_h);
-        if (inner_radius > limit) {
-            inner_radius = limit;
-        }
-        rounded_outline(x, y, w, h, radius, outer);
-        rounded_outline(x + ring, y + ring, inner_w, inner_h, inner_radius, inner);
+    if (w - ring * 2.0f <= 0.0f || h - ring * 2.0f <= 0.0f) {
+        return;
+    }
+    limit = 0.5f * fminf(w, h);
+    if (radius > limit) {
+        radius = limit;
     }
     r = (uint8_t)((argb >> 16) & 0xFFu);
     g = (uint8_t)((argb >> 8) & 0xFFu);
     b = (uint8_t)(argb & 0xFFu);
-    ensure_vertex_capacity(c, c->vertex_count + WN_ROUND_POINTS * 6);
-    if (c->vertex_count + WN_ROUND_POINTS * 6 > c->vertex_capacity) {
-        return;
-    }
-    for (i = 0; i < WN_ROUND_POINTS; ++i) {
-        int next = (i + 1) % WN_ROUND_POINTS;
-        push_vertex(c, outer[i][0], outer[i][1], (float)c->width,
-                    (float)c->height, r, g, b, a);
-        push_vertex(c, outer[next][0], outer[next][1], (float)c->width,
-                    (float)c->height, r, g, b, a);
-        push_vertex(c, inner[i][0], inner[i][1], (float)c->width,
-                    (float)c->height, r, g, b, a);
-        push_vertex(c, inner[next][0], inner[next][1], (float)c->width,
-                    (float)c->height, r, g, b, a);
-        push_vertex(c, outer[next][0], outer[next][1], (float)c->width,
-                    (float)c->height, r, g, b, a);
-        push_vertex(c, inner[i][0], inner[i][1], (float)c->width,
-                    (float)c->height, r, g, b, a);
-    }
+    push_shape_quad(c, x, y, w, h, radius, ring * 0.5f, WN_SHAPE_RING,
+                    (float)c->width, (float)c->height, r, g, b, a);
 }
 
 /* Approximate the first non-inset box-shadow with three translucent layers:

@@ -26,6 +26,58 @@ static const char *kSolidShader =
     "  return input.color;\n"
     "}\n";
 
+/* Rounded shapes: the quad covers the whole rect and the pixel shader keeps
+ * the analytic rounded-box edge. Corner AA is 1 px wide and driven by fwidth,
+ * but only inside the corner quadrant (q.x > 0 && q.y > 0): the straight
+ * edges keep the exact pixel-center rule the rasterizer applied to the old
+ * tessellated polygon, so a fill only changes at its corners. A ring uses
+ * abs(sd) - half_width around the box inset by half_width. */
+static const char *kShapeShader =
+    "struct VSIn {\n"
+    "  float2 pos : POSITION;\n"
+    "  float4 color : COLOR0;\n"
+    "  float4 rect : TEXCOORD0;\n"
+    "  float4 params : TEXCOORD1;\n"
+    "};\n"
+    "struct VSOut {\n"
+    "  float4 pos : SV_Position;\n"
+    "  float4 color : COLOR0;\n"
+    "  float4 rect : TEXCOORD0;\n"
+    "  float4 params : TEXCOORD1;\n"
+    "};\n"
+    "VSOut vs_main(VSIn input) {\n"
+    "  VSOut output;\n"
+    "  output.pos = float4(input.pos, 0.0, 1.0);\n"
+    "  output.color = input.color;\n"
+    "  output.rect = input.rect;\n"
+    "  output.params = input.params;\n"
+    "  return output;\n"
+    "}\n"
+    "float4 ps_main(VSOut input) : SV_Target {\n"
+    "  float2 half_size = (input.rect.zw - input.rect.xy) * 0.5;\n"
+    "  float2 center = input.rect.xy + half_size;\n"
+    "  float2 p = input.pos.xy - center;\n"
+    "  float radius = input.params.x;\n"
+    "  float half_width = input.params.y;\n"
+    "  float aa = input.params.z;\n"
+    "  bool ring = input.params.w > 1.5;\n"
+    "  float2 b = half_size;\n"
+    "  float r = radius;\n"
+    "  if (ring) { b -= half_width; r -= half_width; }\n"
+    "  r = max(r, 0.0);\n"
+    "  float2 q = abs(p) - b + r;\n"
+    "  float sd = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
+    "  float d = ring ? abs(sd) - half_width : sd;\n"
+    "  float coverage;\n"
+    "  if (aa > 0.0 && q.x > 0.0 && q.y > 0.0) {\n"
+    "    float w = max(fwidth(d), 1e-5) * aa;\n"
+    "    coverage = 1.0 - smoothstep(-0.5 * w, 0.5 * w, d);\n"
+    "  } else {\n"
+    "    coverage = d <= 0.0 ? 1.0 : 0.0;\n"
+    "  }\n"
+    "  return float4(input.color.rgb, input.color.a * coverage);\n"
+    "}\n";
+
 static const char *kTextShader =
     "Texture2D atlas_texture : register(t0);\n"
     "SamplerState atlas_sampler : register(s0);\n"
@@ -309,6 +361,13 @@ int wn_d3d11_create_pipelines(WnD3D11 *gpu)
         { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 }
     };
+    /* Same stride as a solid vertex; the SDF block rides behind the color. */
+    static const D3D11_INPUT_ELEMENT_DESC shape_elements[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0 }
+    };
     static const D3D11_INPUT_ELEMENT_DESC text_elements[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 },
@@ -323,6 +382,11 @@ int wn_d3d11_create_pipelines(WnD3D11 *gpu)
     if (create_pipeline(gpu, kSolidShader, solid_elements,
                         (UINT)(sizeof(solid_elements) / sizeof(solid_elements[0])),
                         &gpu->solid_vs, &gpu->solid_ps, &gpu->solid_layout) != 0) {
+        return 1;
+    }
+    if (create_pipeline(gpu, kShapeShader, shape_elements,
+                        (UINT)(sizeof(shape_elements) / sizeof(shape_elements[0])),
+                        &gpu->shape_vs, &gpu->shape_ps, &gpu->shape_layout) != 0) {
         return 1;
     }
     if (create_pipeline(gpu, kTextShader, text_elements,

@@ -32,7 +32,10 @@
 #include "wn_renderer.h"
 #include "wn_internal.h"
 
-_Static_assert(sizeof(wn_vertex) == 12, "wn_vertex must stay 12 bytes");
+_Static_assert(sizeof(wn_vertex) == 44, "wn_vertex must stay 44 bytes");
+_Static_assert(offsetof(wn_vertex, rect) == 12, "shape rect offset");
+_Static_assert(offsetof(wn_vertex, radius) == 28, "shape params offset");
+_Static_assert(offsetof(wn_vertex, mode) == 40, "shape mode offset");
 _Static_assert(sizeof(wn_glyph_vertex) == 20, "wn_glyph_vertex must stay 20 bytes");
 _Static_assert(sizeof(wn_image_vertex) == 20, "wn_image_vertex must stay 20 bytes");
 
@@ -111,6 +114,12 @@ typedef struct {
     ID3D11InputLayout *solid_layout;
     ID3D11Buffer *solid_buffer;
     UINT solid_capacity;
+
+    /* Rounded shapes share the solid vertex buffer and stride; only the input
+     * layout and the pixel shader differ (the SDF pass). */
+    ID3D11VertexShader *shape_vs;
+    ID3D11PixelShader *shape_ps;
+    ID3D11InputLayout *shape_layout;
 
     ID3D11VertexShader *text_vs;
     ID3D11PixelShader *text_ps;
@@ -226,7 +235,12 @@ int wn_d3d11_ensure_layer_target(WnD3D11 *gpu, int depth);
 
 /* draw.c */
 int wn_d3d11_set_scissor(WnD3D11 *gpu, float x, float y, float w, float h);
-void wn_d3d11_draw_paint_item(WnD3D11 *gpu, const wn_paint_draw *draw);
+/* Draws one solid vertex span, splitting it into plain-quad and rounded-shape
+ * runs (both pipelines share the vertex buffer and stride). */
+void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_vertex *vertices,
+                              int first, int count);
+void wn_d3d11_draw_paint_item(WnD3D11 *gpu, const wn_display_list *list,
+                              const wn_paint_draw *draw);
 int wn_d3d11_render_layered(WnD3D11 *gpu, const wn_display_list *list);
 
 /* render.c */

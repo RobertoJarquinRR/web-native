@@ -66,25 +66,23 @@ int wn_d3d11_render(void *context, const wn_display_list *list)
             return 1;
         }
     } else {
-    if (gpu->uploaded_vertices > 0) {
+    if (gpu->uploaded_vertices > 0 && list != NULL) {
         int b;
         stride = (UINT)sizeof(wn_vertex);
-        gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->solid_layout);
         gpu->context->lpVtbl->IASetVertexBuffers(gpu->context, 0, 1, &gpu->solid_buffer,
                                                  &stride, &offset);
-        gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->solid_vs, NULL, 0);
-        gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->solid_ps, NULL, 0);
-        if (list != NULL && list->solid_batch_count > 0) {
+        if (list->solid_batch_count > 0) {
             for (b = 0; b < list->solid_batch_count; ++b) {
                 const wn_draw_batch *batch = &list->solid_batches[b];
                 if (wn_d3d11_set_scissor(gpu, batch->clip_x, batch->clip_y, batch->clip_w,
                                 batch->clip_h)) {
-                    gpu->context->lpVtbl->Draw(gpu->context, (UINT)batch->count,
-                                               (UINT)batch->first);
+                    wn_d3d11_draw_solid_span(gpu, list->vertices, batch->first,
+                                             batch->count);
                 }
             }
         } else {
-            gpu->context->lpVtbl->Draw(gpu->context, (UINT)gpu->uploaded_vertices, 0);
+            wn_d3d11_draw_solid_span(gpu, list->vertices, 0,
+                                     gpu->uploaded_vertices);
         }
     }
 
@@ -185,18 +183,15 @@ int wn_d3d11_render(void *context, const wn_display_list *list)
         list->overlay_batch_count > 0) {
         int b;
         stride = (UINT)sizeof(wn_vertex);
-        gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->solid_layout);
         gpu->context->lpVtbl->IASetVertexBuffers(gpu->context, 0, 1,
                                                  &gpu->solid_buffer, &stride,
                                                  &offset);
-        gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->solid_vs, NULL, 0);
-        gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->solid_ps, NULL, 0);
         for (b = 0; b < list->overlay_batch_count; ++b) {
             const wn_draw_batch *batch = &list->overlay_batches[b];
             if (wn_d3d11_set_scissor(gpu, batch->clip_x, batch->clip_y, batch->clip_w,
                             batch->clip_h)) {
-                gpu->context->lpVtbl->Draw(gpu->context, (UINT)batch->count,
-                                           (UINT)batch->first);
+                wn_d3d11_draw_solid_span(gpu, list->vertices, batch->first,
+                                         batch->count);
             }
         }
     }

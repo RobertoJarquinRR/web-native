@@ -7,7 +7,7 @@
 # not be added here without an explicit review decision: split it instead.
 # See docs/quality.md and tools/quality/check_sizes.py.
 src/frontend/src/cli/subset.rs 2572 frontend CLI subset; split after the runtime waves
-src/runtime/renderer_wgpu.c 2505 wgpu mirror of D3D11; split in M6
+src/runtime/renderer_wgpu.c 2483 wgpu mirror of D3D11; split in M6
 src/runtime/wn_view.c 2424 embedded API composition; split in M5
 src/runtime/core/wn_core.c 940 builtin, lifecycle and style/geometry overrides; model moved to core/model (M3a)
 src/frontend/src/style/color.rs 1349 frontend color parser; split after the runtime waves
