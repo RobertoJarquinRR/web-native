@@ -1,9 +1,23 @@
 /*
- * flex.c - flex lines, wrapping, grow/shrink/basis and alignment.
+ * flex.c - flex lines, wrapping, flexible lengths and cross-axis alignment.
  *
- * Keeps the documented R2 behaviour: same wrap shrink rule, same margin:auto
- * handling and the same line measurement order. Items are measured at (0,0),
- * broken into lines, grown, then placed and translated into position.
+ * Follows CSS Flexible Box Layout section 9:
+ *   - 9.3 line breaking: items accumulate until the next outer main size would
+ *     overflow a definite main size; only then does a line start. Wrapping no
+ *     longer shrinks items to hide an overflow.
+ *   - 9.4/9.6 cross sizing: a line's cross size is its largest outer cross size
+ *     (border box plus cross margins). A single line with a definite cross size
+ *     takes the container's inner cross size. Multi-line containers share the
+ *     leftover cross space between lines under the default align-content:
+ *     stretch. align-items: stretch gives an auto cross size the line size
+ *     minus the item's cross margins and lays the item out again with that
+ *     definite size, so its descendants stretch too.
+ *   - 9.7 resolving flexible lengths: the iterative freeze loop with scaled
+ *     shrink factors (flex-shrink * flex base size), the min/max floor and the
+ *     "flex factor sum below one" rule. Margins are part of every outer
+ *     contribution.
+ * min:auto uses the content-based minimum size of 4.5, approximated by a
+ * min-content walk that treats percentages as auto.
  */
 #include <math.h>
 #include <stdlib.h>
@@ -11,58 +25,455 @@
 #include "core/kind_ops.h"
 #include "core/layout_internal.h"
 
-static float align_offset(int align, float extent, float size)
+/* Margin sides: 0 top, 1 right, 2 bottom, 3 left. Main/cross invert with the
+ * flex direction. */
+static int main_start_side(int row) { return row ? 3 : 0; }
+static int main_end_side(int row) { return row ? 1 : 2; }
+static int cross_start_side(int row) { return row ? 0 : 3; }
+static int cross_end_side(int row) { return row ? 2 : 1; }
+
+/* A margin:auto contributes zero while flexible lengths are resolved; the
+ * leftover space is handed to the auto margins during placement. */
+static float margin_len(const UiNode *n, int side)
 {
-    if (align == ALIGN_CENTER) {
-        return (extent - size) * 0.5f;
-    }
-    if (align == ALIGN_END) {
-        return extent - size;
-    }
-    return 0.0f;
+    return WN_MARGIN_AUTO(n, side) ? 0.0f : n->margin[side];
+}
+
+static float main_margin_sum(const UiNode *n, int row)
+{
+    return margin_len(n, main_start_side(row)) +
+           margin_len(n, main_end_side(row));
+}
+
+static float cross_margin_sum(const UiNode *n, int row)
+{
+    return margin_len(n, cross_start_side(row)) +
+           margin_len(n, cross_end_side(row));
 }
 
 static void justify_offsets(int justify, float free, int count, float gap,
                             float *start, float *spacing)
 {
+    *start = 0.0f;
+    *spacing = gap;
     if (count <= 1) {
-        *start = (justify == JUSTIFY_CENTER) ? free * 0.5f
-               : (justify == JUSTIFY_END) ? free : 0.0f;
-        *spacing = gap;
+        if (justify == JUSTIFY_CENTER) {
+            *start = free * 0.5f;
+        } else if (justify == JUSTIFY_END) {
+            *start = free;
+        }
         return;
     }
     if (justify == JUSTIFY_CENTER) {
         *start = free * 0.5f;
-        *spacing = gap;
     } else if (justify == JUSTIFY_END) {
         *start = free;
-        *spacing = gap;
-    } else if (justify == JUSTIFY_SPACE_BETWEEN) {
-        *start = 0.0f;
+    } else if (justify == JUSTIFY_SPACE_BETWEEN && free > 0.0f) {
         *spacing = gap + free / (float)(count - 1);
-    } else {
-        *start = 0.0f;
-        *spacing = gap;
     }
 }
+
+/* Cross-axis offset of an item's border box inside its line, margins and
+ * margin:auto included (CSS 9.6). extent is the line's outer cross size. */
+static float cross_offset(int align, const UiNode *n, int row, float extent,
+                          float size, float m_start, float m_end)
+{
+    int start_auto = WN_MARGIN_AUTO(n, cross_start_side(row));
+    int end_auto = WN_MARGIN_AUTO(n, cross_end_side(row));
+    if (start_auto || end_auto) {
+        float slack = extent - size - m_start - m_end;
+        if (slack < 0.0f) {
+            slack = 0.0f;
+        }
+        if (start_auto && end_auto) {
+            return m_start + slack * 0.5f;
+        }
+        return start_auto ? m_start + slack : m_start;
+    }
+    {
+        float outer = size + m_start + m_end;
+        if (align == ALIGN_CENTER) {
+            return (extent - outer) * 0.5f + m_start;
+        }
+        if (align == ALIGN_END) {
+            return extent - outer + m_start;
+        }
+    }
+    return m_start;
+}
+
+/* Min-content width of a node's contents, ignoring the node's own width. Used
+ * by the content-based automatic minimum size (CSS 4.5): a percentage child
+ * against an auto-sized ancestor behaves as auto, so it must not inflate the
+ * floor. Declared px widths of descendants do count, as they cannot shrink. */
+static float content_min_width(wn_core *c, int node)
+{
+    const UiNode *n = &c->nodes[node];
+    const WnKindOps *ops = wn_kind_ops(n->kind);
+    float content = 0.0f;
+    int child;
+    int count = 0;
+    if (ops == NULL) {
+        ops = wn_kind_ops(R2_NODE_BLOCK);
+    }
+    if (ops->is_leaf) {
+        return ops->intrinsic_width(c, node, 0.0f);
+    }
+    {
+        int row = (n->direction == 0);
+        int nowrap = row && (n->wrap == 0);
+        float sum = 0.0f;
+        float maxv = 0.0f;
+        for (child = c->first_child[node]; child >= 0;
+             child = c->next_sibling[child]) {
+            const UiNode *cn = &c->nodes[child];
+            float cw;
+            if (!c->alive[child] || !c->visible[child] ||
+                WN_IS_OUT_OF_FLOW(cn)) {
+                continue;
+            }
+            if (cn->width >= 0.0f) {
+                cw = cn->width + WN_DECL_W(cn);
+            } else {
+                cw = content_min_width(c, child);
+            }
+            cw += margin_len(cn, 3) + margin_len(cn, 1);
+            sum += cw;
+            if (cw > maxv) {
+                maxv = cw;
+            }
+            ++count;
+        }
+        content = nowrap ? sum + (n->gap > 0.0f ? n->gap : 0.0f) *
+                               (float)(count - 1)
+                         : maxv;
+    }
+    if (n->kind == R2_NODE_GRID && n->grid_mode == R2_GRID_AUTO_FILL &&
+        n->grid_column_px > content) {
+        content = n->grid_column_px;
+    }
+    return content + n->padding[1] + n->padding[3];
+}
+
+/* Automatic minimum main size (CSS Flexbox 4.5): the smaller of the specified
+ * size suggestion and the content size suggestion. No height equivalent is
+ * modelled yet, so a column main axis keeps the zero floor. */
+static float automatic_min_main(wn_core *c, int id, int row, float available)
+{
+    const UiNode *n = &c->nodes[id];
+    float content;
+    float specified = -1.0f;
+    if (!row) {
+        return 0.0f;
+    }
+    content = content_min_width(c, id);
+    if (n->width >= 0.0f) {
+        specified = n->width + WN_DECL_W(n);
+    } else if (n->width_pct > 0.0f) {
+        specified = available * n->width_pct * 0.01f + WN_DECL_W(n);
+    }
+    if (specified >= 0.0f && specified < content) {
+        content = specified;
+    }
+    return content > 0.0f ? content : 0.0f;
+}
+
+/* CSS Flexbox 9.7: resolve the flexible lengths of one line in place. limit is
+ * the container's inner main size (-1 when indefinite). basis is the
+ * percentage basis of a main-axis min/max constraint. */
+static void resolve_line(wn_core *c, const int *items, float *item_w,
+                         float *item_h, int row, int start, int take,
+                         float limit, float gap, float basis, float *base,
+                         float *target, float *minv, float *maxv, float *raw,
+                         char *frozen)
+{
+    float gap_total = gap * (float)(take - 1);
+    float sum_outer = 0.0f;
+    float initial_free;
+    int grow_mode;
+    int j;
+    int guard = 0;
+
+    for (j = 0; j < take; ++j) {
+        int id = items[start + j];
+        const UiNode *n = &c->nodes[id];
+        float decl = row ? WN_DECL_W(n) : WN_DECL_H(n);
+        float min_prop = row ? wn_layout_min_width(c, id, basis)
+                             : wn_layout_min_height(c, id, basis);
+        float max_prop = row ? wn_layout_max_width(c, id, basis)
+                             : wn_layout_max_height(c, id, basis);
+        float min_sz;
+        float max_sz;
+        float b = row ? item_w[start + j] : item_h[start + j];
+        if (min_prop >= 0.0f) {
+            min_sz = min_prop + decl;
+        } else {
+            min_sz = automatic_min_main(c, id, row, basis);
+        }
+        max_sz = max_prop >= 0.0f ? max_prop + decl : 1.0e30f;
+        if (min_sz > max_sz) {
+            max_sz = min_sz;
+        }
+        base[j] = b;
+        target[j] = b;
+        minv[j] = min_sz;
+        maxv[j] = max_sz;
+        frozen[j] = 0;
+        sum_outer += b + main_margin_sum(n, row);
+    }
+    if (limit < 0.0f) {
+        return;
+    }
+    grow_mode = (sum_outer + gap_total) < limit;
+
+    /* Freeze the inflexible items at their hypothetical main size. */
+    for (j = 0; j < take; ++j) {
+        int id = items[start + j];
+        float factor = grow_mode ? WN_FLEX_GROW(&c->nodes[id])
+                                 : WN_FLEX_SHRINK(&c->nodes[id]);
+        if (factor <= 0.0f) {
+            target[j] = base[j] < minv[j] ? minv[j]
+                      : (base[j] > maxv[j] ? maxv[j] : base[j]);
+            frozen[j] = 1;
+        } else if (grow_mode && base[j] > maxv[j]) {
+            target[j] = maxv[j];
+            frozen[j] = 1;
+        } else if (!grow_mode && base[j] < minv[j]) {
+            target[j] = minv[j];
+            frozen[j] = 1;
+        }
+    }
+
+    initial_free = limit - gap_total;
+    for (j = 0; j < take; ++j) {
+        const UiNode *n = &c->nodes[items[start + j]];
+        initial_free -= (frozen[j] ? target[j] : base[j]) +
+                        main_margin_sum(n, row);
+    }
+
+    for (;;) {
+        float remaining = limit - gap_total;
+        float sum_factors = 0.0f;
+        float sum_scaled = 0.0f;
+        int active = 0;
+        float total_violation = 0.0f;
+        for (j = 0; j < take; ++j) {
+            const UiNode *n = &c->nodes[items[start + j]];
+            float factor;
+            remaining -= (frozen[j] ? target[j] : base[j]) +
+                         main_margin_sum(n, row);
+            if (frozen[j]) {
+                continue;
+            }
+            active = 1;
+            factor = grow_mode
+                ? WN_FLEX_GROW(&c->nodes[items[start + j]])
+                : WN_FLEX_SHRINK(&c->nodes[items[start + j]]);
+            sum_factors += factor;
+            sum_scaled += factor * base[j];
+        }
+        if (!active) {
+            break;
+        }
+        if (sum_factors <= 0.0f) {
+            for (j = 0; j < take; ++j) {
+                if (!frozen[j]) {
+                    target[j] = base[j] < minv[j] ? minv[j]
+                              : (base[j] > maxv[j] ? maxv[j] : base[j]);
+                    frozen[j] = 1;
+                }
+            }
+            break;
+        }
+        /* Sum of flex factors below one: clamp the distributed free space. */
+        if (sum_factors < 1.0f) {
+            float scaled_free = initial_free * sum_factors;
+            if (fabsf(scaled_free) < fabsf(remaining)) {
+                remaining = scaled_free;
+            }
+        }
+        if (!grow_mode && sum_scaled <= 0.0f) {
+            for (j = 0; j < take; ++j) {
+                if (!frozen[j]) {
+                    target[j] = base[j] < minv[j] ? minv[j]
+                              : (base[j] > maxv[j] ? maxv[j] : base[j]);
+                    frozen[j] = 1;
+                }
+            }
+            break;
+        }
+        for (j = 0; j < take; ++j) {
+            float t;
+            if (frozen[j]) {
+                continue;
+            }
+            if (grow_mode) {
+                t = base[j] + remaining *
+                              WN_FLEX_GROW(&c->nodes[items[start + j]]) /
+                              sum_factors;
+            } else {
+                t = base[j] - fabsf(remaining) *
+                              (WN_FLEX_SHRINK(&c->nodes[items[start + j]]) *
+                               base[j]) / sum_scaled;
+            }
+            raw[j] = t;
+            target[j] = t < minv[j] ? minv[j] : (t > maxv[j] ? maxv[j] : t);
+            total_violation += target[j] - raw[j];
+        }
+        if (fabsf(total_violation) < 0.0001f) {
+            for (j = 0; j < take; ++j) {
+                frozen[j] = 1;
+            }
+            break;
+        }
+        for (j = 0; j < take; ++j) {
+            if (frozen[j]) {
+                continue;
+            }
+            if ((total_violation > 0.0f && target[j] > raw[j]) ||
+                (total_violation < 0.0f && target[j] < raw[j])) {
+                frozen[j] = 1;
+            }
+        }
+        if (++guard > take + 2) {
+            for (j = 0; j < take; ++j) {
+                frozen[j] = 1;
+            }
+            break;
+        }
+    }
+
+    for (j = 0; j < take; ++j) {
+        if (row) {
+            item_w[start + j] = target[j];
+        } else {
+            item_h[start + j] = target[j];
+        }
+    }
+}
+
+/* Record one flex line: outer main size plus gaps, and the largest outer cross
+ * size (border box + cross margins), clamped by the item's cross min/max. */
+static void close_line(wn_core *c, const int *items, const float *item_w,
+                       const float *item_h, int row, int start, int take,
+                       float gap, float cross_basis, int *line_start,
+                       int *line_count, float *line_main, float *line_cross,
+                       int line)
+{
+    float main_used = 0.0f;
+    float cross = 0.0f;
+    int j;
+    for (j = 0; j < take; ++j) {
+        int id = items[start + j];
+        const UiNode *n = &c->nodes[id];
+        float mv = row ? item_w[start + j] : item_h[start + j];
+        float cv = row ? item_h[start + j] : item_w[start + j];
+        cv = row ? wn_layout_clamp_height(c, id, cv, cross_basis)
+                 : wn_layout_clamp_width(c, id, cv, cross_basis);
+        main_used += mv + main_margin_sum(n, row);
+        cv += cross_margin_sum(n, row);
+        if (cv > cross) {
+            cross = cv;
+        }
+    }
+    line_start[line] = start;
+    line_count[line] = take;
+    line_main[line] = main_used + gap * (float)(take - 1);
+    line_cross[line] = cross;
+}
+
+/* CSS 9.3: real line breaking. A line always takes at least one item, so a
+ * lone oversized item overflows instead of being shrunk to fit. */
+static int build_lines(wn_core *c, const int *items, const float *item_w,
+                       const float *item_h, int count, int row, int wrap,
+                       float limit, float gap, float cross_basis,
+                       int *line_start, int *line_count, float *line_main,
+                       float *line_cross)
+{
+    if (wrap && limit >= 0.0f) {
+        int lines = 0;
+        int start = 0;
+        float used = 0.0f;
+        int k;
+        for (k = 0; k < count; ++k) {
+            const UiNode *n = &c->nodes[items[k]];
+            float outer = (row ? item_w[k] : item_h[k]) +
+                          main_margin_sum(n, row);
+            float add = outer + (k > start ? gap : 0.0f);
+            if (k > start && used + add > limit + 0.01f) {
+                close_line(c, items, item_w, item_h, row, start, k - start,
+                           gap, cross_basis, line_start, line_count,
+                           line_main, line_cross, lines);
+                ++lines;
+                start = k;
+                used = outer;
+            } else {
+                used += add;
+            }
+        }
+        close_line(c, items, item_w, item_h, row, start, count - start,
+                   gap, cross_basis, line_start, line_count, line_main,
+                   line_cross, lines);
+        return lines + 1;
+    }
+    close_line(c, items, item_w, item_h, row, 0, count, gap, cross_basis,
+               line_start, line_count, line_main, line_cross, 0);
+    return 1;
+}
+
+/* CSS 9.4: the single line takes the container's inner cross size; multiple
+ * lines share the leftover cross space equally (align-content: stretch). */
+static void size_lines(int lines, int row, float content_w, float content_h,
+                       float gap, float *line_cross)
+{
+    float limit;
+    float total;
+    float free;
+    int l;
+    if (lines == 1) {
+        if (row && content_h >= 0.0f) {
+            line_cross[0] = content_h;
+        } else if (!row && content_w >= 0.0f) {
+            line_cross[0] = content_w;
+        }
+        return;
+    }
+    limit = row ? content_h : content_w;
+    if (limit < 0.0f) {
+        return;
+    }
+    total = gap * (float)(lines - 1);
+    for (l = 0; l < lines; ++l) {
+        total += line_cross[l];
+    }
+    free = limit - total;
+    if (free > 0.0f) {
+        free /= (float)lines;
+        for (l = 0; l < lines; ++l) {
+            line_cross[l] += free;
+        }
+    }
+}
+
 static float layout_flex_children(wn_core *c, int parent, float content_x,
                                   float content_y, float content_w,
                                   float content_h)
 {
     const UiNode *p = &c->nodes[parent];
     int *items;
-    float *item_w;
-    float *item_h;
     int *line_start;
     int *line_count;
-    float *line_cross;
+    float *item_w;
+    float *item_h;
     float *line_main;
-    float *base_main;
-    float *target_main;
-    float *min_main;
-    float *max_main;
+    float *line_cross;
+    float *base;
+    float *target;
+    float *minv;
+    float *maxv;
+    float *raw;
     char *frozen;
-    char *block;
+    void *block;
     int count = 0;
     int child;
 
@@ -76,23 +487,26 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
     if (count == 0) {
         return 0.0f;
     }
-    block = (char *)malloc((size_t)count *
-                           (3u * sizeof(int) + 8u * sizeof(float) + 1u));
-    if (block == NULL) {
-        return 0.0f;
+    {
+        block = malloc((size_t)count *
+                       (3u * sizeof(int) + 9u * sizeof(float) + 1u));
+        if (block == NULL) {
+            return 0.0f;
+        }
+        items = (int *)block;
+        line_start = items + count;
+        line_count = line_start + count;
+        item_w = (float *)(line_count + count);
+        item_h = item_w + count;
+        line_main = item_h + count;
+        line_cross = line_main + count;
+        base = line_cross + count;
+        target = base + count;
+        minv = target + count;
+        maxv = minv + count;
+        raw = maxv + count;
+        frozen = (char *)(raw + count);
     }
-    items = (int *)block;
-    line_start = items + count;
-    line_count = line_start + count;
-    item_w = (float *)(line_count + count);
-    item_h = item_w + count;
-    line_cross = item_h + count;
-    line_main = line_cross + count;
-    base_main = line_main + count;
-    target_main = base_main + count;
-    min_main = target_main + count;
-    max_main = min_main + count;
-    frozen = (char *)(max_main + count);
 
     count = 0;
     for (child = c->first_child[parent]; child >= 0; child = c->next_sibling[child]) {
@@ -104,467 +518,217 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
         ++count;
     }
 
-    const int row = (p->direction == 0);
-    const int wrap = (p->wrap != 0);
-    const float gap = p->gap > 0.0f ? p->gap : 0.0f;
-    int k;
-
-    /* 1. Measure every item at (0,0). Blob v9 keeps this pass free of
-     * min/max clamping: the flex base size is the content size, and the
-     * hypothetical main size is clamped in step 2b. */
-    c->layout_no_bounds = 1;
-    for (k = 0; k < count; ++k) {
-        int id = items[k];
-        const UiNode *n = &c->nodes[id];
-        float forced = -1.0f;
-        float basis = WN_FLEX_BASIS(n);
-        if (n->width < 0.0f && n->width_pct == 0.0f) {
-            float margins = n->margin[1] + n->margin[3];
-            float limit = fmaxf(content_w - margins, 0.0f);
-            if (row) {
-                forced = fminf(limit, wn_intrinsic_width(c, id, content_w));
-            } else if (p->align != ALIGN_STRETCH) {
-                forced = fminf(limit, wn_intrinsic_width(c, id, content_w));
-            }
-        }
-        if (basis >= 0.0f) {
-            if (row) {
-                forced = basis + WN_DECL_W(n);
-            } else {
-                float saved = c->nodes[id].height;
-                c->nodes[id].height = basis - WN_DECL_H(n);
-                layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0, forced, -1.0f);
-                c->nodes[id].height = saved;
-                item_w[k] = c->rects[id].w;
-                item_h[k] = c->rects[id].h;
-                continue;
-            }
-        }
-        layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0, forced, -1.0f);
-        item_w[k] = c->rects[id].w;
-        item_h[k] = c->rects[id].h;
-    }
-    c->layout_no_bounds = 0;
-
-    /* 2. Break into lines (wrap) or use one line with up-to-20% shrink. */
-    int lines = 0;
-    if (wrap) {
-        int start = 0;
-        while (start < count) {
-            int remaining = count - start;
-            int take = 1;
-            int used_shrink = 0;
-            float shrink_scale = 1.0f;
-            if (remaining == 1) {
-                take = 1;
-                float base = row ? item_w[start] : item_h[start];
-                float limit = row ? content_w : content_h;
-                if (limit < 0.0f) {
-                    limit = base;
-                }
-                if (base > limit) {
-                    shrink_scale = limit / base;
-                    used_shrink = 1;
-                }
-            } else {
-                for (k = remaining; k >= 2; --k) {
-                    float sum = 0.0f;
-                    int j;
-                    for (j = start; j < start + k; ++j) {
-                        sum += row ? item_w[j] : item_h[j];
-                    }
-                    float need = sum + gap * (float)(k - 1);
-                    float limit = row ? content_w : content_h;
-                    if (limit < 0.0f) {
-                        continue;
-                    }
-                    if (need <= limit + 0.01f) {
-                        take = k;
-                        break;
-                    }
-                    float scale = (limit - gap * (float)(k - 1)) / sum;
-                    if (scale >= 0.80f) {
-                        take = k;
-                        shrink_scale = scale;
-                        used_shrink = 1;
-                        break;
-                    }
-                }
-                if (take == 1 && remaining > 1) {
-                    float base = row ? item_w[start] : item_h[start];
-                    float limit = row ? content_w : content_h;
-                    if (limit >= 0.0f && base > limit) {
-                        shrink_scale = limit / base;
-                        used_shrink = 1;
-                    }
-                }
-            }
-            if (used_shrink) {
-                int j;
-                for (j = start; j < start + take; ++j) {
-                    if (row) {
-                        item_w[j] *= shrink_scale;
-                    } else {
-                        item_h[j] *= shrink_scale;
-                    }
-                }
-            }
-            line_start[lines] = start;
-            line_count[lines] = take;
-            line_main[lines] = 0.0f;
-            float cross = 0.0f;
-            int j;
-            for (j = start; j < start + take; ++j) {
-                line_main[lines] += row ? item_w[j] : item_h[j];
-                float value = row ? item_h[j] : item_w[j];
-                if (value > cross) {
-                    cross = value;
-                }
-            }
-            line_main[lines] += gap * (float)(take - 1);
-            line_cross[lines] = cross;
-            ++lines;
-            start += take;
-        }
-    } else {
-        line_start[0] = 0;
-        line_count[0] = count;
-        line_main[0] = 0.0f;
-        line_cross[0] = 0.0f;
-        int j;
-        for (j = 0; j < count; ++j) {
-            line_main[0] += row ? item_w[j] : item_h[j];
-            float value = row ? item_h[j] : item_w[j];
-            if (value > line_cross[0]) {
-                line_cross[0] = value;
-            }
-        }
-        line_main[0] += gap * (float)(count - 1);
-        lines = 1;
-        float limit = row ? content_w : content_h;
-        if (limit >= 0.0f && line_main[0] > limit + 0.01f && count > 0) {
-            float base_sum = 0.0f;
-            for (j = 0; j < count; ++j) {
-                base_sum += row ? item_w[j] : item_h[j];
-            }
-            float scale = (limit - gap * (float)(count - 1)) / base_sum;
-            /* A lone overflowing item shrinks when flex-shrink allows it: the
-             * 20% heuristic only exists for multi-item lines (wave 1 keeps
-             * that rule). flex-shrink: 0 still overflows. */
-            if (scale < 1.0f &&
-                (scale >= 0.80f ||
-                 (count == 1 &&
-                  WN_FLEX_SHRINK(&c->nodes[items[0]]) > 0.0f))) {
-                for (j = 0; j < count; ++j) {
-                    if (row) {
-                        item_w[j] *= scale;
-                    } else {
-                        item_h[j] *= scale;
-                    }
-                }
-                line_main[0] = limit;
-            }
-        }
-    }
-
-    /* 2a-bis. Blob v9: clamp every item's cross size before the single-line
-     * cross-size override. This makes an auto-height row account for a child
-     * min-height in the line cross size (intrinsic contribution). */
     {
-        int li;
-        for (li = 0; li < lines; ++li) {
-            int start = line_start[li];
-            int take = line_count[li];
-            int j;
-            for (j = start; j < start + take; ++j) {
-                int id = items[j];
-                float value;
-                if (row) {
-                    float clamped = wn_layout_clamp_height(c, id, item_h[j], content_h);
-                    if (fabsf(clamped - item_h[j]) > 0.0001f) {
-                        item_h[j] = clamped;
-                        layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
-                                    item_w[j], clamped);
-                        item_w[j] = c->rects[id].w;
-                    }
-                    value = item_h[j];
-                } else {
-                    float clamped = wn_layout_clamp_width(c, id, item_w[j], content_w);
-                    if (fabsf(clamped - item_w[j]) > 0.0001f) {
-                        item_w[j] = clamped;
-                        layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
-                                    clamped, -1.0f);
-                        item_h[j] = c->rects[id].h;
-                    }
-                    value = item_w[j];
-                }
-                if (value > line_cross[li]) {
-                    line_cross[li] = value;
-                }
-            }
+        const int row = (p->direction == 0);
+        const int wrap = (p->wrap != 0);
+        const float gap_main = row ? p->column_gap : p->row_gap;
+        const float gap_cross = row ? p->row_gap : p->column_gap;
+        float gap = gap_main;
+        float cross_gap = gap_cross;
+        float main_limit = row ? content_w : content_h;
+        float basis = row ? content_w : content_h;
+        float cross_basis = row ? content_h : content_w;
+        int lines;
+        int k;
+        int l;
+        if (p->row_gap == 0.0f && p->column_gap == 0.0f) {
+            /* Legacy documents and tests store only the shorthand. */
+            gap = p->gap > 0.0f ? p->gap : 0.0f;
+            cross_gap = gap;
         }
-    }
+        gap = gap > 0.0f ? gap : 0.0f;
+        cross_gap = cross_gap > 0.0f ? cross_gap : 0.0f;
 
-    /* 2b. Blob v9 main-axis sizing. Grow distributes free space from the
-     * content base, clamps each hypothetical size to min/max and freezes a
-     * violated item so the remaining free space goes to the others (CSS
-     * Flexbox 9.7). Items that do not grow are clamped directly. */
-    {
-        int li;
-        for (li = 0; li < lines; ++li) {
-            int start = line_start[li];
-            int take = line_count[li];
-            float limit = row ? content_w : content_h;
-            float free;
-            float grow_sum = 0.0f;
-            int j;
-            int guard = 0;
-            if (take <= 0) {
-                continue;
-            }
-            for (j = start; j < start + take; ++j) {
-                int id = items[j];
-                const UiNode *n = &c->nodes[id];
-                float decl = row ? WN_DECL_W(n) : WN_DECL_H(n);
-                float min_prop = row ? wn_layout_min_width(c, id, content_w)
-                                     : wn_layout_min_height(c, id, content_h);
-                float max_prop = row ? wn_layout_max_width(c, id, content_w)
-                                     : wn_layout_max_height(c, id, content_h);
-                base_main[j] = row ? item_w[j] : item_h[j];
-                target_main[j] = base_main[j];
-                frozen[j] = 0;
-                min_main[j] = min_prop >= 0.0f ? min_prop + decl : 0.0f;
-                max_main[j] = max_prop >= 0.0f ? max_prop + decl : 1.0e30f;
-                if (min_prop >= 0.0f && max_prop >= 0.0f && min_prop > max_prop) {
-                    max_main[j] = min_main[j];
-                }
-                grow_sum += WN_FLEX_GROW(n);
-            }
-            free = limit >= 0.0f ? limit - line_main[li] : 0.0f;
-            if (limit >= 0.0f && free > 0.01f && grow_sum > 0.0f) {
-                for (;;) {
-                    float active_grow = 0.0f;
-                    float frozen_sum = 0.0f;
-                    float base_unfrozen = 0.0f;
-                    int changed = 0;
-                    for (j = start; j < start + take; ++j) {
-                        if (frozen[j]) {
-                            frozen_sum += target_main[j];
-                        } else {
-                            active_grow += WN_FLEX_GROW(&c->nodes[items[j]]);
-                            base_unfrozen += base_main[j];
-                        }
-                    }
-                    if (active_grow <= 0.0f) {
-                        for (j = start; j < start + take; ++j) {
-                            if (!frozen[j]) {
-                                float value = base_main[j];
-                                if (value < min_main[j]) value = min_main[j];
-                                if (value > max_main[j]) value = max_main[j];
-                                target_main[j] = value;
-                                frozen[j] = 1;
-                            }
-                        }
-                        break;
-                    }
-                    {
-                        float remaining = limit - gap * (float)(take - 1) -
-                                          frozen_sum - base_unfrozen;
-                        for (j = start; j < start + take; ++j) {
-                            float value;
-                            float clamped;
-                            if (frozen[j]) {
-                                continue;
-                            }
-                            value = base_main[j] +
-                                    remaining * WN_FLEX_GROW(&c->nodes[items[j]]) /
-                                    active_grow;
-                            clamped = value;
-                            if (clamped < min_main[j]) clamped = min_main[j];
-                            if (clamped > max_main[j]) clamped = max_main[j];
-                            if (fabsf(clamped - value) > 0.0001f) {
-                                target_main[j] = clamped;
-                                frozen[j] = 1;
-                                changed = 1;
-                            }
-                        }
-                        if (!changed) {
-                            for (j = start; j < start + take; ++j) {
-                                if (!frozen[j]) {
-                                    target_main[j] = base_main[j] +
-                                        remaining * WN_FLEX_GROW(&c->nodes[items[j]]) /
-                                        active_grow;
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if (++guard > take + 2) {
-                        break;
-                    }
-                }
-            } else {
-                for (j = start; j < start + take; ++j) {
-                    float value = base_main[j];
-                    if (value < min_main[j]) value = min_main[j];
-                    if (value > max_main[j]) value = max_main[j];
-                    target_main[j] = value;
-                }
-            }
-            for (j = start; j < start + take; ++j) {
-                int id = items[j];
-                const UiNode *n = &c->nodes[id];
-                float previous = row ? item_w[j] : item_h[j];
-                if (fabsf(target_main[j] - previous) <= 0.0001f) {
-                    continue;
-                }
+        /* 1. Measure every item at (0,0) without min/max clamping: the flex
+         * base size is the content size (CSS 9.2). */
+        c->layout_no_bounds = 1;
+        for (k = 0; k < count; ++k) {
+            int id = items[k];
+            const UiNode *n = &c->nodes[id];
+            float forced_w = -1.0f;
+            float basis_size = WN_FLEX_BASIS(n);
+            if (basis_size >= 0.0f) {
                 if (row) {
-                    item_w[j] = target_main[j];
-                    layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
-                                item_w[j], -1.0f);
-                    item_h[j] = c->rects[id].h;
+                    forced_w = basis_size + WN_DECL_W(n);
                 } else {
                     float saved = c->nodes[id].height;
-                    c->nodes[id].height = target_main[j] - WN_DECL_H(n);
+                    c->nodes[id].height = basis_size - WN_DECL_H(n);
+                    if (n->width < 0.0f && n->width_pct == 0.0f &&
+                        p->align != ALIGN_STRETCH) {
+                        float margins = n->margin[1] + n->margin[3];
+                        float limit = fmaxf(content_w - margins, 0.0f);
+                        forced_w = fminf(limit, wn_intrinsic_width(c, id, content_w));
+                    }
                     layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
-                                -1.0f, -1.0f);
+                                forced_w, -1.0f);
                     c->nodes[id].height = saved;
-                    item_h[j] = target_main[j];
-                    item_w[j] = c->rects[id].w;
+                    item_w[k] = c->rects[id].w;
+                    item_h[k] = c->rects[id].h;
+                    continue;
                 }
-            }
-            line_main[li] = 0.0f;
-            line_cross[li] = 0.0f;
-            for (j = start; j < start + take; ++j) {
-                float main_value = row ? item_w[j] : item_h[j];
-                float cross_value = row ? item_h[j] : item_w[j];
-                line_main[li] += main_value;
-                if (cross_value > line_cross[li]) {
-                    line_cross[li] = cross_value;
-                }
-            }
-            line_main[li] += gap * (float)(take - 1);
-        }
-    }
-
-    /* Single line: the line cross size is the container's inner cross size
-     * when that is definite. */
-    if (lines == 1) {
-        if (row && content_h >= 0.0f) {
-            line_cross[0] = content_h;
-        } else if (!row && content_w >= 0.0f) {
-            line_cross[0] = content_w;
-        }
-    }
-
-    /* 3. Place lines and translate the measured subtrees. */
-    float cross_origin = 0.0f;
-    float return_main = 0.0f;
-    int l;
-    for (l = 0; l < lines; ++l) {
-        int start = line_start[l];
-        int take = line_count[l];
-        float limit = row ? content_w : (content_h >= 0.0f ? content_h : line_main[l]);
-        float free = limit - line_main[l];
-        if (free < 0.0f) {
-            free = 0.0f;
-        }
-        /* Main-axis auto margins absorb the free space before
-         * justify-content (CSS). `margin-top:auto` in a column pins the item
-         * to the bottom; `margin-left/right:auto` centres/splits in a row. */
-        float auto_unit = 0.0f;
-        {
-            int auto_sides = 0;
-            int scan;
-            for (scan = start; scan < start + take; ++scan) {
-                const UiNode *an = &c->nodes[items[scan]];
-                (void)an;
+            } else if (n->width < 0.0f && n->width_pct == 0.0f) {
+                /* Auto main size: max-content on a row. On a column the width
+                 * is the cross axis, so a non-stretch item keeps the
+                 * fit-content clamp (max-content bounded by the line). */
                 if (row) {
-                    auto_sides += WN_MARGIN_AUTO(an, 3) + WN_MARGIN_AUTO(an, 1);
-                } else {
-                    auto_sides += WN_MARGIN_AUTO(an, 0) + WN_MARGIN_AUTO(an, 2);
+                    forced_w = wn_intrinsic_width(c, id, content_w);
+                } else if (p->align != ALIGN_STRETCH) {
+                    float margins = n->margin[1] + n->margin[3];
+                    float limit = fmaxf(content_w - margins, 0.0f);
+                    forced_w = fminf(limit, wn_intrinsic_width(c, id, content_w));
                 }
             }
-            if (auto_sides > 0) {
-                auto_unit = free / (float)auto_sides;
-                free = 0.0f;
-            }
+            layout_node(c, id, 0.0f, 0.0f, content_w, content_h, 0,
+                        forced_w, -1.0f);
+            item_w[k] = c->rects[id].w;
+            item_h[k] = c->rects[id].h;
         }
-        float start_off, spacing;
-        justify_offsets(p->justify, free, take, gap, &start_off, &spacing);
-        float cursor = start_off;
-        float auto_used = 0.0f;
-        int j;
-        for (j = start; j < start + take; ++j) {
-            int id = items[j];
-            const UiNode *n = &c->nodes[id];
-            float w = item_w[j];
-            float h = item_h[j];
-            float cross_extent = line_cross[l];
-            if (row) {
-                if (WN_MARGIN_AUTO(n, 3)) {
-                    auto_used += auto_unit;
-                }
-                if (p->align == ALIGN_STRETCH && n->height < 0.0f && n->height_pct == 0.0f) {
-                    h = cross_extent;
-                }
-                h = wn_layout_clamp_height(c, id, h, content_h);
-                float off = align_offset(p->align, cross_extent, h);
-                if (WN_MARGIN_AUTO(n, 0) && WN_MARGIN_AUTO(n, 2)) {
-                    off = (cross_extent - h) * 0.5f;
-                } else if (WN_MARGIN_AUTO(n, 0)) {
-                    off = cross_extent - h;
-                } else if (WN_MARGIN_AUTO(n, 2)) {
-                    off = 0.0f;
-                }
-                c->rects[id].w = w;
-                c->rects[id].h = h;
-                translate_subtree(c, id, content_x + cursor + auto_used,
-                                  content_y + cross_origin + off);
-                cursor += w + spacing;
-                if (WN_MARGIN_AUTO(n, 1)) {
-                    auto_used += auto_unit;
-                }
-            } else {
-                if (WN_MARGIN_AUTO(n, 0)) {
-                    auto_used += auto_unit;
-                }
-                if (p->align == ALIGN_STRETCH && n->width < 0.0f && n->width_pct == 0.0f) {
-                    w = cross_extent;
-                }
-                w = wn_layout_clamp_width(c, id, w, content_w);
-                float off = align_offset(p->align, cross_extent, w);
-                if (WN_MARGIN_AUTO(n, 3) && WN_MARGIN_AUTO(n, 1)) {
-                    off = (cross_extent - w) * 0.5f;
-                } else if (WN_MARGIN_AUTO(n, 3)) {
-                    off = cross_extent - w;
-                } else if (WN_MARGIN_AUTO(n, 1)) {
-                    off = 0.0f;
-                }
-                c->rects[id].w = w;
-                c->rects[id].h = h;
-                translate_subtree(c, id, content_x + cross_origin + off,
-                                  content_y + cursor + auto_used);
-                cursor += h + spacing;
-                if (WN_MARGIN_AUTO(n, 2)) {
-                    auto_used += auto_unit;
-                }
+        c->layout_no_bounds = 0;
+
+        /* 2. Break the items into lines (9.3). */
+        lines = build_lines(c, items, item_w, item_h, count, row, wrap,
+                            main_limit, gap, cross_basis, line_start,
+                            line_count, line_main, line_cross);
+
+        /* 3. Cross size per line (9.4) and the multi-line stretch. */
+        size_lines(lines, row, content_w, content_h, cross_gap, line_cross);
+
+        /* 4. Resolve flexible lengths per line (9.7). */
+        for (l = 0; l < lines; ++l) {
+            int start = line_start[l];
+            int take = line_count[l];
+            float used = 0.0f;
+            resolve_line(c, items, item_w, item_h, row, start, take,
+                         main_limit, gap, basis, base, target, minv, maxv,
+                         raw, frozen);
+            for (k = 0; k < take; ++k) {
+                const UiNode *n = &c->nodes[items[start + k]];
+                used += (row ? item_w[start + k] : item_h[start + k]) +
+                        main_margin_sum(n, row);
             }
+            line_main[l] = used + gap * (float)(take - 1);
         }
-        cross_origin += line_cross[l] + gap;
-        if (row) {
-            return_main += line_cross[l];
-            if (l + 1 < lines) {
-                return_main += gap;
+
+        /* 5. Place the lines and the items, then translate each subtree. */
+        {
+            float cross_origin = 0.0f;
+            float return_main = 0.0f;
+            for (l = 0; l < lines; ++l) {
+                int start = line_start[l];
+                int take = line_count[l];
+                float limit = row ? content_w
+                                  : (content_h >= 0.0f ? content_h : line_main[l]);
+                float free = limit - line_main[l];
+                int auto_sides = 0;
+                float auto_unit = 0.0f;
+                float start_off;
+                float spacing;
+                float cursor;
+                int j;
+                for (j = 0; j < take; ++j) {
+                    const UiNode *on = &c->nodes[items[start + j]];
+                    auto_sides += WN_MARGIN_AUTO(on, main_start_side(row)) +
+                                  WN_MARGIN_AUTO(on, main_end_side(row));
+                }
+                if (free > 0.0f && auto_sides > 0) {
+                    auto_unit = free / (float)auto_sides;
+                    free = 0.0f;
+                }
+                justify_offsets(p->justify, free, take, gap, &start_off,
+                                &spacing);
+                cursor = start_off;
+                for (j = 0; j < take; ++j) {
+                    int id = items[start + j];
+                    const UiNode *n = &c->nodes[id];
+                    float m_start = WN_MARGIN_AUTO(n, main_start_side(row))
+                                        ? auto_unit
+                                        : margin_len(n, main_start_side(row));
+                    float m_end = WN_MARGIN_AUTO(n, main_end_side(row))
+                                      ? auto_unit
+                                      : margin_len(n, main_end_side(row));
+                    float target_x;
+                    float target_y;
+                    if (row) {
+                        float m_cs = margin_len(n, 0);
+                        float m_ce = margin_len(n, 2);
+                        float w = item_w[start + j];
+                        float h;
+                        int auto_cross = n->height < 0.0f && n->height_pct == 0.0f;
+                        if (p->align == ALIGN_STRETCH && auto_cross) {
+                            h = line_cross[l] - m_cs - m_ce;
+                            if (h < 0.0f) {
+                                h = 0.0f;
+                            }
+                            h = wn_layout_clamp_height(c, id, h, content_h);
+                            layout_node(c, id, 0.0f, 0.0f, content_w,
+                                        content_h, 0, w, h);
+                        } else {
+                            layout_node(c, id, 0.0f, 0.0f, content_w,
+                                        content_h, 0, w, -1.0f);
+                        }
+                        h = c->rects[id].h;
+                        /* layout_node applied a relative inset at (0,0); keep
+                         * it on top of the flex position (CSS 9.6/relative). */
+                        target_x = content_x + cursor + m_start +
+                                   (c->rects[id].x - n->margin[3]);
+                        target_y = content_y + cross_origin +
+                                   cross_offset(p->align, n, row,
+                                                line_cross[l], h, m_cs, m_ce) +
+                                   (c->rects[id].y - n->margin[0]);
+                        translate_subtree(c, id,
+                                          target_x - c->rects[id].x,
+                                          target_y - c->rects[id].y);
+                        cursor += m_start + w + m_end + spacing;
+                    } else {
+                        float m_cs = margin_len(n, 3);
+                        float m_ce = margin_len(n, 1);
+                        float h = item_h[start + j];
+                        float w;
+                        int auto_cross = n->width < 0.0f && n->width_pct == 0.0f;
+                        if (p->align == ALIGN_STRETCH && auto_cross) {
+                            w = line_cross[l] - m_cs - m_ce;
+                            if (w < 0.0f) {
+                                w = 0.0f;
+                            }
+                            w = wn_layout_clamp_width(c, id, w, content_w);
+                            layout_node(c, id, 0.0f, 0.0f, content_w,
+                                        content_h, 0, w, h);
+                        } else {
+                            /* Keep the used cross size: an auto width here is
+                             * the measured fit-content, not the block fill
+                             * rule. */
+                            layout_node(c, id, 0.0f, 0.0f, content_w,
+                                        content_h, 0, item_w[start + j], h);
+                        }
+                        w = c->rects[id].w;
+                        target_x = content_x + cross_origin +
+                                   cross_offset(p->align, n, row,
+                                                line_cross[l], w, m_cs, m_ce) +
+                                   (c->rects[id].x - n->margin[3]);
+                        target_y = content_y + cursor + m_start +
+                                   (c->rects[id].y - n->margin[0]);
+                        translate_subtree(c, id,
+                                          target_x - c->rects[id].x,
+                                          target_y - c->rects[id].y);
+                        cursor += m_start + h + m_end + spacing;
+                    }
+                }
+                cross_origin += line_cross[l] + cross_gap;
+                if (row) {
+                    return_main += line_cross[l];
+                    if (l + 1 < lines) {
+                        return_main += cross_gap;
+                    }
+                } else if (line_main[l] > return_main) {
+                    return_main = line_main[l];
+                }
             }
-        } else if (line_main[l] > return_main) {
-            return_main = line_main[l];
+            free(block);
+            return return_main;
         }
     }
-
-    free(block);
-    return return_main;
 }
+
 float wn_layout_flex_children(wn_core *c, int node, float content_x, float content_y,
                               float content_w, float content_h)
 {
