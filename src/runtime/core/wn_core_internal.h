@@ -211,6 +211,8 @@ typedef struct {
     int seek_pending;            /* SEEKING until the first frame is shown */
     int buffering_count;         /* PLAYING -> BUFFERING transitions */
     int hardware_decode;         /* provider reports accelerated decode */
+    int native_imports;          /* decoder surfaces imported by the sink */
+    double import_ms_last, import_ms_worst;
     int64_t first_frame_wall_us; /* open-request wall clock */
     double first_frame_ms;       /* open request -> first presented frame */
 
@@ -233,6 +235,8 @@ typedef struct {
     int thread_provider_count;
     int thread_loop;             /* loop hint at open */
     uint32_t allowed_formats;    /* sink formats captured at open */
+    uint32_t native_kind;        /* sink native kind captured at open */
+    void *native_device;         /* sink D3D11 device (opaque), if any */
     int play_after_open;         /* play() arrived while OPENING */
     int seek_after_open;         /* seek() arrived while OPENING */
     int64_t seek_after_open_target;
@@ -276,6 +280,7 @@ typedef struct {
     uint64_t frame_texture;
     uint32_t frame_format;
     uint32_t frame_color;
+    uint32_t frame_rotation;   /* 0/90/180/270 from the container */
     int64_t frame_pts_us;
     int64_t frame_duration_us;
     int64_t frame_interval_us;

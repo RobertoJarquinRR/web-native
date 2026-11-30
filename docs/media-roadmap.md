@@ -2,11 +2,12 @@
 
 > **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
 > `media_test`, RGBA sink), **E5a (per-session worker + Media Foundation
-> H.264, RGB32→RGBA8)**, **E5a1 (measured playback performance: texture ring,
-> BGRA path, pooled decode, 6-frame queue, seek metrics)**, **E5a.2
-> (one-shot snapshot/thumbnail extraction without a session)** and **E7a
-> (SRT/WebVTT parser, cue index, signed delay and seek lookup)** are implemented.
-> This document is the execution plan for the remaining media work.
+> **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
+> `media_test`, RGBA sink), E5a (worker + Media Foundation H.264), E5a1
+> (texture ring, BGRA, pooled decode, metrics), E5a.2 (one-shot snapshot),
+> **E5c (NV12/P010 planes, YUV shaders, D3D11VA import, rotation)** and
+> **E7a (SRT/WebVTT parser, cue index and lookup)** are implemented. This
+> document is the execution plan for the remaining media work.
 > `docs/media-v1.md` remains the contract; this file only sequences it.
 >
 > **Rule:** a wave is done only with build, tests, real evidence (frame PNG or
@@ -21,7 +22,7 @@
 | ABI | 8; provider ABI 1; no public change in E4/E5a |
 | Session | one worker thread per session (production), inline mode for tests; 6-frame ring with a 64 MB cap and seek/decode/upload metrics |
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
-| Frames | BGRA8/RGBA8 upload through a 4-texture ring + `wn_video_batch` on D3D11; wgpu has no video sink |
+| Frames | NV12/P010 two-plane upload through a 4-slot ring + YUV shader; BGRA8/RGBA8 fallback; D3D11VA surfaces imported through `ID3D11VideoProcessor`; `wn_video_batch` on D3D11 |
 | Audio | none (E5b) |
 | Subtitles | E7a: SRT/WebVTT parser + cue index in `media_subtitles.c`; no overlay, no ASS/PGS |
 | App player | none; `PlaybackCoordinator` + external fallback only |
@@ -58,7 +59,7 @@ they are not promises.
 | **E5a.2** | One-shot `wn_media_snapshot_file` (BGRA8, lease, box scale) + real-file pixel/latency suite | E5a1 | 1–2 d | **DONE** — 320×180 thumbnails at 2 s/5 s, typed failures, no leaks, measured latency in `docs/media-thumbnails.md`; app cache still pending |
 | **A11** | `<video>` in the gallery document, controls, coordinator binding, states | E4; can run with E5a | 1–2 d | App shows a real player; without a provider it reports unavailable |
 | **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | Video + audio stay within 20 ms over 60 s |
-| **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | 1080p NV12 frame upload < 2 ms CPU; 10-bit path verified |
+| **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | **DONE** — 1080p 29.9 fps, GPU import ~0.4 ms, software NV12 upload ~1.4 ms typical, color bars BT.601/709/2020 and rotation verified |
 | **E6** | Optional FFmpeg LGPL provider, allowlist load, packaging | E5a/E5c | 3–6 d | MKV/HEVC/AV1 fixture matrix passes with the plugin, and the app still starts without it |
 | **E7a** | SRT/VTT parser, cue index, signed delay, seek lookup | E5b | 0.5 d | **DONE** — deterministic parse of SRT/VTT, offsets and seek lookups gated by the `media` suite; no overlay |
 | **E7b** | Engine overlay with the text renderer, ASS/SSA via libass, PGS bitmap overlay | E7a | 2–4 d | Subtitles follow seek within one frame and styled/bitmap cues render correctly |
@@ -118,7 +119,7 @@ Implemented in this wave:
 ### Remaining after E5a
 
 - E5b: WASAPI, resampler, audio master clock, device change.
-- E5c: NV12/P010, YUV shaders, rotation, D3D11VA import.
+- E5c: **DONE** — NV12/P010, YUV shaders, rotation, D3D11VA import; see §3.2.
 - A11: real player UI in the gallery app (separate repository).
 
 ## 3.1 E5a1 — measured playback performance
@@ -187,6 +188,84 @@ What changed:
   ~40–50 ms; steady-state playback stays at ~8 ms (1080p) / ~4 ms (720p). The
   bench reports both numbers separately.
 
+## 3.2 E5c — measured color and hardware
+
+### Status: DONE (2026-11-29)
+
+What changed:
+
+- **Formats and sink.** `media_mf` negotiates **NV12** from SourceReader
+  (advanced video processing first, legacy video processing as fallback) and
+  **P010** when the native profile is 10-bit and the sink accepts it; RGB32/
+  ARGB32 (BGRA8) remains the fallback. The D3D11 sink uploads NV12 as R8 + R8G8
+  and P010 as R16 + R16G16 into a 4-slot ring (8 textures), creates both SRVs
+  and renders with a YUV pixel shader. The BGRA/RGBA path is unchanged for
+  `media_test` and fallback.
+- **Shaders.** BT.601/BT.709/BT.2020 matrices and limited/full range come from
+  `wn_video_frame.color`; the shader receives the precomputed rows, exact
+  offsets (16/255, 128/255 for 8-bit; 64/1023, 512/1023 for 10-bit) and the
+  P010 sample scale. Rotation 90/180/270 and the visible/texture crop are
+  applied to the display UVs, so `object-fit` and clipping stay core geometry.
+- **D3D11VA import.** The renderer creates its device with
+  `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` and exposes it through `device()`; the
+  provider creates `IMFDXGIDeviceManager` and sets
+  `MF_SOURCE_READER_D3D_MANAGER`. The sink imports the decoder's NV12/P010
+  slice with `ID3D11VideoProcessorBlt` into a BGRA ring slot: no CPU readback,
+  no per-frame texture allocation. D3D11 has no planar SRV, so this is a GPU
+  conversion rather than literal zero-copy; the docs say so.
+- **Fallback.** If the D3D manager, the device or the first sample is not
+  hardware, the provider reports `hw=0`/`fallbacks++` and continues with
+  software NV12. `WN_MEDIA_MF_SOFTWARE=1` forces the A/B path.
+- **Metadata.** `MF_MT_YUV_MATRIX`, `MF_MT_VIDEO_NOMINAL_RANGE`,
+  `MF_MT_VIDEO_PRIMARIES`, `MF_MT_TRANSFER_FUNCTION` and
+  `MF_MT_VIDEO_ROTATION` are read from the native type; absent values default
+  to BT.709 limited (HD) / BT.601 limited (SD).
+- **Metrics.** `sink_stats.imports`, `metrics.native_imports`,
+  `import_ms_last/worst`, `format` and process CPU are reported by
+  `media_bench`; PNGs go to `src/runtime/tests/media/out/`.
+
+### Measured (Intel HD Graphics, D3D11 offscreen, 3 s windows)
+
+| | 1080p HW | 720p HW | 1080p NV12 SW | 720p NV12 SW |
+|---|---:|---:|---:|---:|
+| presented FPS | **29.9** | **29.9** | **29.9** | **29.9** |
+| import typical/worst ms | 0.4–0.7 / 0.9 | 0.4 / 0.8 | — | — |
+| upload typical/worst ms | — | — | **1.4 / 2.8** | **0.8 / 4.8** |
+| process CPU | **1.6–2.6 %** | 2.1–3.1 % | 61–76 % | 23 % |
+| worst UI frame ms | **1.5** | 1.1 | 3.1 | 5.0 |
+| seek 0→5 s ms | 184 | 92 | 761 | 341 |
+| seek 5→2 s ms | 28 | 24 | 406 | 162 |
+| forward 2→2.5 s ms | 8 | 5 | 47 | 24 |
+| forward 2.5→5 s ms | 30 | 30 | 434 | 154 |
+| ring | 4 BGRA (VP) | 4 | 8 (4 Y + 4 UV) | 8 |
+
+Evidence: `media_bench` on `bench-1080p.mp4`/`bench-720p.mp4`,
+`bench-hw-*`/`bench-soft-*` PNGs, and `media_color_test` +
+`verify_media_color.py` (100/100 probes: NV12 BT.709 limited/full, BT.601
+limited, BT.2020 limited; P010 BT.709 limited/full and BT.601 limited;
+rotations 90/180/270).
+
+### Remaining limits (honest)
+
+- **Not literal zero-copy.** D3D11 exposes no planar shader resource view for
+  NV12/P010; the video processor converts the decoder surface into a renderer
+  BGRA texture on the GPU. CPU readback and RGB32 conversion are gone; a GPU
+  write remains.
+- **HEVC Main10 is unavailable on the reference machine**
+  (`MF_E_TOPO_CODEC_NOT_FOUND`). The 10-bit path is verified synthetically with
+  P010; a real 10-bit fixture is skipped, not faked.
+- **MF rotation metadata is source-dependent.** A generated MP4 with
+  `rotate=90` reports `MF_MT_VIDEO_ROTATION=0` through this Windows source;
+  the provider reads the attribute when present and the renderer is verified
+  with synthetic 90/180/270 frames.
+- **720p software upload has a driver spike** (worst 4.8 ms); the typical
+  frame is 0.8 ms. The gate uses the typical frame and reports the worst.
+- **Single ring per renderer.** Two simultaneous videos of different sizes or
+  formats still recreate the ring; that is unchanged from E5a1.
+- Rotation is display-space UV math; 90/270 swaps intrinsic/display dimensions
+  and is covered by the synthetic test, but no real rotated fixture is
+  available on this machine.
+
 ## 4. A11 — player in the app
 
 ### Scope
@@ -221,10 +300,12 @@ What changed:
 
 ## 6. E5c — color and hardware
 
-- Plane upload for NV12 and P010, YUV shaders with BT.601/709 matrices.
+### Status: DONE (2026-11-29) — see §3.2 for the measured evidence
+
+- Plane upload for NV12 and P010, YUV shaders with BT.601/709/2020 matrices.
 - `object-fit`, rotation metadata, 10-bit, color range.
-- D3D11VA `device()` + `import_native`; automatic software fallback with an
-  `imports` counter.
+- D3D11VA `device()` + `import_native` through `ID3D11VideoProcessor`;
+  automatic software NV12 fallback with an `imports` counter.
 - wgpu is out of scope for the current target; no fake hardware path.
 
 ## 7. E6 — optional FFmpeg provider

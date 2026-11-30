@@ -92,14 +92,20 @@ E5a añade el hilo por sesión y el decodificador real:
 E7a añade el parser de subtítulos, todavía sin overlay:
 
 - `media_subtitles.c` (+ cabecera interna) parsea SRT y WebVTT desde memoria o
-  archivo, indexa cues en µs, aplica un delay firmado en el lookup y resuelve
-  el conjunto activo y el siguiente cue por búsqueda binaria.
-- `subtitles_test.c` cubre SRT/VTT, BOM, CRLF, ids opcionales, multi-línea,
-  solapes y empates estables, cues malformados/invertidos/negativos contados,
-  límites exactos start/end, offsets positivos y negativos, saltos de seek,
-  errores de archivo ausente/corrupto/demasiado grande y fugas en cargas
-  repetidas con los contadores `wn_subtitles_live_*`. 160 checks, compilado
-  con `/W4 /WX`.
+  archivo, indexa cues, aplica un delay firmado en el lookup y resuelve el
+  conjunto activo y el siguiente cue por búsqueda binaria.
+- `subtitles_test.c` cubre formatos, BOM/CRLF, solapes, cues malformados,
+  offsets, seeks, errores de archivo y fugas en cargas repetidas (160 checks).
+
+E5c añade la ruta de color y hardware:
+
+- `media_color_test.c` + `verify_media_color.py` cubren NV12/P010,
+  BT.601/709/2020, limited/full y rotación 90/180/270 (100 sondas RGB).
+- `media_bench.c` reporta formato, imports nativos, tiempos de import/upload,
+  CPU y FPS; la ruta hardware usa D3D11VA + `ID3D11VideoProcessor`, y
+  `WN_MEDIA_MF_SOFTWARE=1` fuerza NV12 software.
+- Medido en Intel HD: 1080p 29.9 fps con import típico 0.4–0.7 ms,
+  CPU 1.6–2.6 % y peor frame UI 1.5 ms; software NV12 baja a CPU 61–76 %.
 
 ## `dump`
 

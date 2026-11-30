@@ -1,15 +1,17 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** **Fase A (E3a), primera mitad de la Fase B (E4), E5a, E5a1
-> (rendimiento) y E5a.2 (snapshot/thumbnail one-shot) implementadas.**
-> El elemento `<video>`, el blob v7, la sección `media`, el registro de
-> proveedores, `media_null`, la superficie `wn_node_media_*`, el **driver de
-> sesión con la máquina de estados y el hilo de media por sesión**, el proveedor
-> sintético **`media_test` (solo tests)**, el **sink RGBA D3D11** y el
-> **proveedor real `media_mf` (Media Foundation, H.264/HEVC)** están en el
-> árbol. **No** hay audio (WASAPI), subtítulos, UI de reproducción, NV12/D3D11VA
-> ni HDR: eso es E5b–E8. Cualquier implementación que contradiga este documento
-> es un bug, no una variante.
+> **Estado:** **Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2
+> (snapshot/thumbnail one-shot) y E5c (NV12/P010, shaders YUV y D3D11VA)
+> implementadas.** El elemento `<video>`, el blob v7, la sección `media`,
+> el registro de proveedores, `media_null`, la superficie `wn_node_media_*`,
+> el **driver de sesión con la máquina de estados y el hilo de media por
+> sesión**, el proveedor sintético **`media_test` (solo tests)**, el **sink
+> D3D11** (RGBA/BGRA, dos planos NV12/P010 y shaders YUV BT.601/709/2020 con
+> rango limitado/completo) y el **proveedor real `media_mf` (Media
+> Foundation, H.264/HEVC, D3D11VA)** están en el árbol. **No** hay audio
+> (WASAPI), subtítulos, UI de reproducción ni HDR/tonemap: eso es E5b, E7 y E8.
+> Cualquier implementación que contradiga este documento es un bug, no una
+> variante.
 >
 > **Plan de ejecución:** `docs/media-roadmap.md` secuencia las olas E5–E8,
 > sus gates y las estimaciones con agentes. Este documento sigue siendo el
@@ -1102,17 +1104,30 @@ typedef struct {
 
 1. El proveedor decodifica a `NV12` (o `P010`/`RGBA8`) en memoria del sistema.
 2. El hilo de UI elige el frame y llama `sink->upload(frame, &texture)`.
-3. El renderer D3D11 mantiene por proceso un ring de **4 texturas**
-   (`B8G8R8X8_UNORM` para BGRA8, `R8G8B8A8_UNORM` para RGBA8; NV12 es E5c) y
-   sube con `UpdateSubresource` desde el buffer pooled del proveedor. El id es
-   único por subida y `release_texture` **devuelve el slot a la lista libre**:
-   no se crea ni se destruye una textura por frame. El coste medido de un 1080p
-   BGRA es ~5–7 ms en el iGPU de referencia (el `memcpy` puro son ~1.2 ms; el
-   resto es la copia del driver a la textura), publicado en `upload_stats` y en
-   `upload_ms_*`. El ring se indexa por tamaño/formato: un cambio de resolución
-   lo recrea una vez (coste de arranque). Hoy hay **un** ring (4 slots) por
-   renderer; dos vídeos simultáneos de tamaños distintos se recrearían entre sí.
-   Ese caso y el zero-copy son E5c.
+3. El renderer D3D11 mantiene por proceso un ring de **4 slots** por
+   (tamaño, formato):
+   - `B8G8R8X8_UNORM` para BGRA8 software (el alfa indefinido de MF no vuelve
+     transparente el vídeo) y `R8G8B8A8_UNORM` para RGBA8;
+   - **NV12 = dos texturas por slot**, `R8_UNORM` (Y) + `R8G8_UNORM` (UV);
+   - **P010 = dos texturas por slot**, `R16_UNORM` (Y) + `R16G16_UNORM` (UV).
+   Se suben ambos planos con `UpdateSubresource` desde el buffer pooled del
+   proveedor. El id es único por subida y `release_texture` **devuelve el slot a
+   la lista libre**: no se crea ni se destruye una textura por frame. NV12/P010
+   consumen 8 texturas (4 Y + 4 UV) y reutilizan las mismas durante toda la
+   sesión. El coste medido de un 1080p NV12 software es ~1.4 ms típico (peor
+   ~2.8 ms) frente a ~5–7 ms del BGRA de E5a1; a 720p baja a ~0.8 ms típico. El
+   BGRA/RGBA sigue existiendo como fallback y para `media_test`.
+4. El shader de vídeo recibe `format`, `color` (matriz + rango) y
+   `rotation_deg` en el batch. Para YUV muestrea Y y UV con dos SRV, aplica la
+   matriz BT.601/BT.709/BT.2020 y el rango limitado/completo, y escribe RGB
+   opaco multiplicado por la opacidad del vértice. Para RGBA/BGRA solo muestrea
+   y aplica la rotación. La rotación y el recorte visible/textura se resuelven
+   en el shader sobre las UV de display, así que `object-fit` y el clipping
+   siguen siendo geometría del core.
+5. El ring se indexa por tamaño/formato; un cambio de resolución o de formato lo
+   recrea una vez (coste de arranque). Hoy hay **un** ring por renderer; dos
+   vídeos simultáneos de tamaños distintos se recrearían entre sí. Ese caso
+   queda fuera de E5c.
 
 ### 4.3.1 E5a1 medidas (Windows, Intel HD Graphics, D3D11 offscreen)
 
@@ -1165,53 +1180,107 @@ Límites reales de estas fixtures y de este hardware:
   oculto). En reproducción estable el peor frame de UI es ~8 ms a 1080p y ~4 ms
   a 720p. El banco publica ambos (`worst_ui_render_ms` y
   `worst_seek_render_ms`).
-4. Un par de shaders nuevos:
-   - `video_nv12_ps`: muestrea Y y UV, aplica matriz BT.601/709/2020 y rango
-     limitado/completo desde `color`, escribe RGB premultiplicado.
-   - `video_rgba_ps`: muestreo directo (póster, subtítulo bitmap, frames RGBA).
-5. UVs con rotación: la rotación se aplica al quad/UV, no al contenido, así que
-   un frame rotado 90° no necesita copia ni shader distinto.
+
+### 4.3.2 E5c medidas (Windows, Intel HD Graphics, D3D11 offscreen)
+
+Fixture `bench-1080p.mp4` (1920x1080, 30 fps) y `bench-720p.mp4` (1280x720,
+30 fps), ventana de 3 s a 60 Hz, D3D11 offscreen. La ruta hardware usa
+D3D11VA + `ID3D11VideoProcessor`; la software fuerza
+`WN_MEDIA_MF_SOFTWARE=1` y sube NV12 de dos planos.
+
+| Métrica | 1080p HW | 720p HW | 1080p NV12 SW | 720p NV12 SW |
+|---|---:|---:|---:|---:|
+| FPS presentados | **29.9** | **29.9** | **29.9** | **29.9** |
+| import típico / peor (ms) | 0.4–0.7 / 0.9 | 0.4 / 0.8 | — | — |
+| upload típico / peor (ms) | — | — | **1.4 / 2.8** | **0.8 / 4.8** |
+| CPU del proceso | **1.6–2.6 %** | 2.1–3.1 % | 61–76 % | 23 % |
+| frame de UI peor (ms) | **1.5** | 1.1 | 3.1 | 5.0 |
+| seek 0 → 5 s (ms) | 184 | 92 | 761 | 341 |
+| seek 5 → 2 s (ms) | 28 | 24 | 406 | 162 |
+| forward 2 → 2.5 s (ms) | 8 | 5 | 47 | 24 |
+| forward 2.5 → 5 s (ms) | 30 | 30 | 434 | 154 |
+| texturas del ring | 4 (BGRA VP) | 4 | 8 (4 Y + 4 UV) | 8 |
+
+Lectura:
+
+- La ruta hardware **no descarga ni convierte RGB32 en CPU**: `upload_ms` es 0,
+  `native_imports` avanza y `sink_imports` coincide con los frames presentados.
+  El coste de CPU del proceso baja a ~1.6 % a 1080p.
+- La ruta software NV12 también alcanza 30 fps, pero el decode de MF y la copia
+  de dos planos consumen CPU (61–76 % a 1080p). Es el fallback honesto, no el
+  camino preferido.
+- El seek mejora de forma drástica frente a E5a1 (1080p 0→5 s: 5.1–6.1 s →
+  184 ms en hardware / 761 ms en software) porque el decoder ya no convierte
+  cada frame a RGB32 antes de entregarlo.
 
 ### 4.4 Ruta hardware (fase C: D3D11VA)
 
 ```
-provider ── device() ──► decoder D3D11VA (BIND_DECODER | SHADER_RESOURCE)
-        └── frame.native_texture = ID3D11Texture2D* (array), native_slice
-                │
-sink import_native ──► CreateShaderResourceView(Texture2DArray, slice)
-                │
-                └── texture_id ──► wn_video_batch.texture
+provider -- device() --> decoder D3D11VA (MF_SOURCE_READER_D3D_MANAGER)
+        +-- frame.native_texture = ID3D11Texture2D* (NV12/P010, slice)
+                |
+sink import_native -- VideoProcessorBlt --> BGRA ring texture
+                |
+                +-- texture_id --> wn_video_batch.texture
 ```
 
-- El proveedor recibe `native_device` y `native_kind` en `open`; crea su
-  decoder con su propio `ID3D11DeviceContext` y devuelve texturas **sin
-  mapear**. El motor nunca abre, copia ni lee la textura.
-- El sink importa y devuelve un id; `release_texture` se llama cuando el frame
-  sale de la cola o el nodo se destruye.
-- El pool de superficies de decode (DPB) es del proveedor. Si se agota, el
-  proveedor devuelve `AGAIN`; el runtime no inventa superficies.
-- Fallo de import o de creación del decoder → `WN_MEDIA_GPU` → reintento
-  software (§3.10).
-- **wgpu queda diferido a la fase D**: importar una textura D3D11 en wgpu
-  exige `wgpu_texture_from_d3d11` (o memoria externa Vulkan) y una ruta de
-  sincronización adicional. En fase C, si el renderer activo es wgpu, el sink
-  declara `native_kind = 0` y se usa software; no se finge zero-copy.
+- El renderer crea el device con `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` y expone
+  `device()`/`native_kind = WN_NATIVE_D3D11` solo si
+  `ID3D11VideoDevice`/`ID3D11VideoContext` están disponibles. El proveedor
+  crea `IMFDXGIDeviceManager` sobre ese device y activa
+  `MF_SOURCE_READER_D3D_MANAGER`; el decoder D3D11VA produce superficies
+  NV12/P010 sin mapear.
+- **D3D11 no tiene SRV planar para NV12/P010.** El sink envuelve el slice del
+  decoder en un `ID3D11VideoProcessorInputView` y lo blitea con
+  `VideoProcessorBlt` a un slot BGRA del ring del renderer. Es una conversión
+  **en GPU, sin readback a CPU y sin asignar texturas por frame**, pero no es
+  zero-copy literal: el video processor escribe una textura del renderer porque
+  un pixel shader D3D11 no puede muestrear la superficie planar directamente.
+  Se documenta así para no vender una propiedad que la API no ofrece.
+- La superficie del decoder y su input view quedan referenciadas por el slot del
+  ring hasta que el slot se reutiliza (4 frames), de modo que el trabajo GPU en
+  cola no lee una superficie DPB reciclada.
+- `sink_stats.imports` y `metrics.native_imports` cuentan los frames
+  importados; `import_ms_last/worst` mide la llamada al sink. El fallback es la
+  subida software de NV12/P010 (§4.3), nunca un frame vacío.
+- Si el device no soporta vídeo, el sink declara `native_kind = 0`, MF abre en
+  software y entrega NV12 de sistema. No hay ruta hardware fingida.
+- **wgpu queda diferido a la fase D**: importar una textura D3D11 en wgpu exige
+  `wgpu_texture_from_d3d11` (o memoria externa Vulkan) y una sincronización
+  adicional. Si el renderer activo es wgpu, el sink declara `native_kind = 0`
+  y se usa software; no se finge zero-copy.
 
 ### 4.5 YUV, HDR/10-bit y rotación
 
-- Matriz y rango salen del contenedor cuando existen; si no, BT.709 limited
-  para HD y BT.601 limited para SD. Se puede forzar por variable de entorno
-  solo para diagnóstico (`WN_MEDIA_FORCE_MATRIX`), nunca por documento.
-- `P010` se decodifica a 10 bits y se convierte en el shader a 8 bits para la
-  swapchain actual. **HDR real no entra en v1**: no hay tone mapping, no hay
-  salida PQ, no hay swapchain `R10G10B10A2`. Los archivos HDR se ven planos y
-  apagados; se documenta y se marca `WN_MEDIA_INFO_HDR`.
-- Plan HDR (fase D): swapchain FP16/`R10G10B10A2`, shader que aplica
-  `PQ→linear→tonemap` o `scRGB` según `transfer`, y `WN_MEDIA_CAP_HDR` en el
-  sink. Gate: barras de color HDR contra una referencia.
-- Rotación: `rotation_deg` viene del contenedor (matrix de MP4, projection de
-  MKV). Se aplica al quad; `display_width/height` ya viene intercambiado para
-  90/270, así que layout y `object-fit` son correctos desde el primer frame.
+- Matriz, rango, primarios y transferencia salen del contenedor cuando existen.
+  En MF se leen `MF_MT_YUV_MATRIX`, `MF_MT_VIDEO_NOMINAL_RANGE`,
+  `MF_MT_VIDEO_PRIMARIES` y `MF_MT_TRANSFER_FUNCTION` del tipo nativo. Si
+  faltan: BT.709 limited para HD y BT.601 limited para SD. Nota: los nombres de
+  `MFNominalRange` están invertidos en la API; `0_255` es rango completo.
+- El shader YUV soporta BT.601, BT.709 y BT.2020 no constante, con rango
+  limitado o completo y profundidad de 8 (NV12) o 10 bits (P010). P010 se
+  almacena como 10 bits alineados a la izquierda en 16; el shader escala la
+  muestra `R16_UNORM` para recuperar el código de 10 bits y aplica los offsets
+  exactos (`64/1023`, `512/1023`). La salida sigue siendo la swapchain 8-bit
+  actual.
+- **HDR real no entra en v1**: no hay tone mapping, no hay salida PQ, no hay
+  swapchain `R10G10B10A2`. Los archivos HDR se ven planos y apagados; se
+  documenta y se marca `WN_MEDIA_INFO_HDR`. Plan HDR en E8.
+- Rotación: `MF_MT_VIDEO_ROTATION` (0/90/180/270) se publica en
+  `rotation_deg`; los frames sintéticos también la ejercen. El shader aplica
+  la rotación a las UV de display antes del recorte visible/textura, así que
+  `object-fit` y el clipping siguen siendo geometría del core.
+  `display_width/height` ya viene intercambiado para 90/270, así que layout y
+  tamaño intrínseco son correctos desde el primer frame. Limitación medida: el
+  source MP4 de Media Foundation de este Windows devuelve
+  `MF_MT_VIDEO_ROTATION = 0` para un fixture generado con `rotate=90`; el
+  código lee el atributo cuando existe y la rotación está cubierta por el test
+  sintético 90/180/270.
+- `P010` real: este Windows no tiene el decoder HEVC Main10 instalado
+  (`MF_E_TOPO_CODEC_NOT_FOUND`), así que la evidencia 10-bit es sintética
+  (barras P010 BT.709/601). La ruta MF solicita P010 cuando el perfil nativo es
+  10-bit y el sink lo acepta; si el decoder no está, el proveedor devuelve un
+  error tipado y la cadena termina en `media_null`.
 
 ### 4.6 Reglas de hilo del renderizado
 
@@ -1383,36 +1452,47 @@ pintado: son una capa de presentación con su propio timing.
 - Distribución: el instalador declara el componente, su versión y su licencia
   en `THIRD_PARTY_NOTICES.md`; el DLL vive fuera de `webnative.dll`.
 
-### 7.4 Media Foundation (opcional, Windows) — implementado en E5a
+### 7.4 Media Foundation (opcional, Windows) — implementado en E5a/E5c
 
 - Proveedor `media_mf` que usa el decodificador del sistema: H.264/HEVC y AAC
   (ignorado hasta E5b).
-- **Decode primero hardware (E5a1):** por defecto deja DXVA habilitado y pide
-  `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`. Si el reader no abre o el primer
-  `ReadSample` falla, la sesión se reconstruye **una vez** en software
-  (`MF_SOURCE_READER_DISABLE_DXVA`) y continúa; `WN_MEDIA_MF_SOFTWARE=1` fuerza
-  software para comparar A/B. El reset de decoder ocurre en el hilo de media,
-  nunca en la UI. MF no expone qué decoder eligió a través de SourceReader, así
-  que `hardware_decode` significa "ruta hardware solicitada y abierta"; la
-  evidencia A/B es el banco. `WN_MEDIA_MF_NO_FORWARD=1` desactiva el atajo de
-  forward seek para medir la diferencia; `WN_MEDIA_LOG=1` imprime las
-  decisiones `seek forward|reposition`.
-- **Formato de salida:** pide `MFVideoFormat_RGB32` (fallback `ARGB32`) y
-  entrega **BGRA8** directamente (`WN_PIXEL_BGRA8`): no hay swap de canales ni
-  `malloc` por frame. El sink usa `B8G8R8X8_UNORM`, así que el byte alfa que MF
-  deja indefinido no vuelve transparente el vídeo. `MF_MT_DEFAULT_STRIDE` con
-  signo se respeta (filas bottom-up incluidas); las filas de padding del
-  decodificador (p. ej. 360→368) se recortan al tamaño nativo con `memcpy` por
-  fila. RGBA8 sigue existiendo para `media_test` y el sink acepta ambos.
-- **Buffers pooled:** un pool por sesión, hasta 12 buffers de
-  `width*height*4`, con refcount; `receive_video` alquila uno y `release` lo
-  devuelve. Un lease liberado después de `close` no toca memoria liberada
-  (el pool sobrevive hasta el último frame). `wn_media_mf_pool_stats` expone
-  allocs/reuse para el banco.
+- **Salida NV12/P010 primero (E5c):** el reader se crea con
+  `MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING` (fallback a
+  `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`) y se negocia `MFVideoFormat_NV12`;
+  si el perfil nativo es 10-bit (`MF_MT_MPEG2_PROFILE`: H.264 High10/422/444 o
+  HEVC Main10) y el sink acepta P010, se intenta `MFVideoFormat_P010`. Si el
+  video processor rechaza ambos, cae a `RGB32`/`ARGB32` (BGRA8). Así el
+  `ReadSample` deja de convertir cada frame a RGB32 en CPU.
+- **D3D11VA con import (E5c):** si el sink expone `device()` y
+  `native_kind = WN_NATIVE_D3D11`, el proveedor crea
+  `IMFDXGIDeviceManager` sobre ese device y activa
+  `MF_SOURCE_READER_D3D_MANAGER`. Cuando `ReadSample` entrega un buffer
+  `IMFDXGIBuffer`, `decode` conserva el `IMFSample` como lease y expone la
+  textura/slice en `wn_video_frame`; el sink la importa con el video processor
+  (§4.4). Si no hay D3D manager, si el device no soporta vídeo o si el primer
+  sample es de sistema, el proveedor lo reporta como software (`hw=0`,
+  `fallbacks++`) y sigue con NV12 de sistema. `WN_MEDIA_MF_SOFTWARE=1` fuerza
+  software para A/B.
+- **Frames software:** un pool por sesión, hasta 12 buffers, con refcount;
+  `receive_video` alquila uno y `release` lo devuelve. El layout NV12/P010 se
+  empaqueta a `width`/`width*2` por fila (3 bytes/píxel), no a BGRA 4
+  bytes/píxel. El plano UV se localiza con `MF_MT_DEFAULT_STRIDE` y la altura
+  alineada; el recorte visible se hace en la copia. Un lease liberado después
+  de `close` no toca memoria liberada (el pool sobrevive al último frame).
+- **Metadatos de color y rotación:** `MF_MT_YUV_MATRIX`,
+  `MF_MT_VIDEO_NOMINAL_RANGE`, `MF_MT_VIDEO_PRIMARIES`,
+  `MF_MT_TRANSFER_FUNCTION` y `MF_MT_VIDEO_ROTATION` se leen del tipo
+  nativo. Si faltan, BT.709 limited (HD) / BT.601 limited (SD) y rotación 0.
 - **Límites reales:** MP4/MOV/M4V con H.264 es el camino soportado. MKV/WebM y
-  HEVC dependen de la edición de Windows y del códec instalado: `probe`/`open`
-  devuelven `WN_MEDIA_UNSUPPORTED_*` y la cadena termina en `media_null` con un
+  HEVC dependen de la edición de Windows y del códec instalado; HEVC Main10
+  (10-bit) requiere la extensión HEVC, que **no está en la máquina de
+  referencia** (`MF_E_TOPO_CODEC_NOT_FOUND`). `probe`/`open` devuelven
+  `WN_MEDIA_UNSUPPORTED_*` y la cadena termina en `media_null` con un
   `ERROR` tipado, nunca un crash. AV1/VP9 no se anuncian. Audio no se abre.
+- El source MP4 de este Windows devuelve `MF_MT_VIDEO_ROTATION = 0` para un
+  fixture con `rotate=90`; el código lee el atributo cuando existe y la
+  rotación está cubierta por el test sintético. No se inventa un parser de
+  `tkhd` en el proveedor.
 - **Por qué no es el único**: depende de la edición de Windows (N sin Media
   Feature Pack), de la extensión HEVC (de pago), de la versión (VP9/AV1
   irregulares), no cubre MKV/WebM con fiabilidad y es COM/async. Como
@@ -1465,7 +1545,8 @@ vtable o un backend falso, y el backend real queda como smoke.
 | `tests/media/media_thread_test.c` | **E5a**: worker por sesión — OPENING→OPENED, play/pause, seek con serial sin frame viejo, seek en reproducción, loop, ENDED, close bloqueado <500 ms y detach contado |
 | `tests/media/media_mf_smoke.c` + `verify_mf_frames.py` | **E5a**: MP4 H.264 real → 30+ frames, PTS creciente, seek 3 s, PNG no vacío y distinto; MKV best-effort con error tipado |
 | `tests/media/media_perf_test.c` + `verify_media_bgra.py` | **E5a1**: ring de 4 texturas reutilizadas (92 subidas, 4 creadas), ruta BGRA, cola 6/6, backpressure/drop-oldest, SEEKING hasta el primer frame presentado, `seek_ms`, y BUFFERING con un decoder más lento que tiempo real |
-| `tests/media/media_bench.c` | **E5a1**: banco real 1080p/720p — FPS, decode/upload peor, cola/dropped, seek 0→5 s y 5→2 s, peor frame de UI, pool de buffers MF |
+| `tests/media/media_color_test.c` + `verify_media_color.py` | **E5c**: barras sintéticas NV12 y P010 — BT.709 limited/full, BT.601 limited, BT.2020 limited, rotación 90/180/270, 4 slots de dos planos reutilizados, 100 sondas RGB contra la fuente con tolerancia 3–5 códigos |
+| `tests/media/media_bench.c` | **E5a1/E5c**: banco real 1080p/720p — FPS, decode/upload/import peor, formato, `native_imports`, CPU del proceso, cola/dropped, seek 0→5 s y 5→2 s, forward seek, peor frame de UI, pool de buffers MF; `WN_MEDIA_MF_SOFTWARE=1` para la ruta NV12 software |
 | `tests/media/media_snapshot_test.c` + `verify_media_snapshot.py` | **E5a.2**: snapshot one-shot sin sesión — 0/2/5 s, cajas 320×180/640×∞/sin upscale, aspecto, PTS, frames distintos, 320×180 contra referencia box, errores tipados, 24 leases 24 releases, latencia 1080p/720p |
 | `tests/media/media_frame_test.c` + `verify_media_frames.py` | póster→primer frame→seek→pausa en PNG offscreen; batches de vídeo con textura real; `object-fit` fill/contain/cover |
 | `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8) |

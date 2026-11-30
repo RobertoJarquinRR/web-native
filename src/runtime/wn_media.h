@@ -118,6 +118,10 @@ typedef struct wn_media_metrics {
     double   upload_ms_last, upload_ms_worst;
     double   seek_ms_last, seek_ms_worst;
     double   first_frame_ms;     /* OPENING -> first presented frame */
+    /* E5c: D3D11VA import path. native_imports counts frames imported from a
+     * decoder surface (no CPU readback); import_ms_* measures the sink call. */
+    int32_t  native_imports;
+    double   import_ms_last, import_ms_worst;
 } wn_media_metrics;
 
 struct wn_core;
