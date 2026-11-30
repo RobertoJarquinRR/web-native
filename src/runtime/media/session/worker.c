@@ -500,15 +500,30 @@ int wn_media_thread_sync(wn_core *core, int node, WnMediaNode *m,
     }
     if (opened == 1 && !s->thread_opened_applied) {
         int i;
+        int64_t start_us = 0;
+        int has_start = 0;
         s->thread_opened_applied = 1;
         wn_media_apply_open_info(core, m, &info);
         s->hardware_decode = wn_media_diag_hardware();
+        if (m->has_pending_start) {
+            /* 3.9: an explicit IDLE seek is the start position. The worker
+             * never decodes before the seek command, so the first decoded
+             * frame comes from the target. */
+            has_start = 1;
+            start_us = m->pending_start_us;
+            if (m->duration_us > 0 && start_us > m->duration_us) {
+                start_us = m->duration_us;
+            }
+            m->pending_start_us = 0;
+            m->has_pending_start = 0;
+        }
+        m->position_us = start_us;
         m->state = WN_MEDIA_STATE_PAUSED;
-        s->anchor_position_us = 0;
+        s->anchor_position_us = start_us;
         s->anchor_wall_us = now_us;
-        s->last_progress_position_us = 0;
+        s->last_progress_position_us = start_us;
         wn_media_event_push(core, node, WN_MEDIA_EVENT_OPENED, m->state,
-                            WN_MEDIA_OK, 0, m->duration_us, detail);
+                            WN_MEDIA_OK, start_us, m->duration_us, detail);
         wn_media_core_dirty(core);
         if (s->seek_after_open) {
             s->seek_after_open = 0;
@@ -516,6 +531,15 @@ int wn_media_thread_sync(wn_core *core, int node, WnMediaNode *m,
             s->seek_target_us = s->seek_after_open_target;
             wn_media_thread_request_seek(m, s, s->seek_after_open_target,
                                          s->resume_playing);
+            m->state = WN_MEDIA_STATE_SEEKING;
+            wn_media_session_state_event(core, node, m);
+        } else if (has_start && start_us > 0) {
+            s->resume_playing = (s->play_after_open ||
+                                 wn_media_core_autoplay(core, node))
+                                    ? 1
+                                    : 0;
+            s->seek_target_us = start_us;
+            wn_media_thread_request_seek(m, s, start_us, s->resume_playing);
             m->state = WN_MEDIA_STATE_SEEKING;
             wn_media_session_state_event(core, node, m);
         } else if (wn_media_core_autoplay(core, node) ||

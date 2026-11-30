@@ -510,10 +510,22 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
     m->position_us = position_us;
     s = m->session;
     if (m->state == WN_MEDIA_STATE_IDLE || s == NULL) {
+        if (m->state == WN_MEDIA_STATE_IDLE) {
+            /* 3.9: a seek in IDLE only fixes the start position. open()
+             * resets position_us, so the explicit request is recorded here
+             * and consumed by the next open; a leftover position from a
+             * closed session never sets this flag. */
+            m->pending_start_us = position_us;
+            m->has_pending_start = 1;
+        }
         core->dirty = 1;
         return 0;
     }
     if (s->threaded && m->state == WN_MEDIA_STATE_OPENING) {
+        /* The OPENING seek is the latest request and supersedes an IDLE
+         * start; seek_after_open applies it once the provider is open. */
+        m->has_pending_start = 0;
+        m->pending_start_us = 0;
         s->seek_after_open = 1;
         s->seek_after_open_target = position_us;
         s->seek_start_wall_us = wn_core_media_now_us(core);

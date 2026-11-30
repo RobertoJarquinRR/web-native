@@ -138,6 +138,12 @@ typedef struct {
     int state;                   /* WN_MEDIA_STATE_* */
     int error;                   /* wn_media_status */
     int64_t position_us;
+    /* 3.9: a seek() while IDLE only fixes the start position. It is kept
+     * here, apart from position_us, because every open resets position_us: a
+     * closed session must never resurrect its old position. begin_open()
+     * consumes the flag once, and close/fail/set_source clear it. */
+    int64_t pending_start_us;
+    unsigned char has_pending_start;
     int64_t duration_us;
     uint32_t stream_flags;       /* WN_MEDIA_INFO_* */
     float volume;                /* 0..1 */

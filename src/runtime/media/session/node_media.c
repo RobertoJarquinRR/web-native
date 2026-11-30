@@ -577,6 +577,9 @@ int wn_core_media_set_volume(wn_core *core, int node, float gain)
         return -1;
     }
     m->volume = gain;
+    /* The native bar paints the live gain: a paused session would keep the
+     * old slider until something else dirtied the frame. */
+    wn_media_core_dirty(core);
     return 0;
 }
 
@@ -587,6 +590,7 @@ int wn_core_media_set_muted(wn_core *core, int node, int muted)
         return -1;
     }
     m->muted = muted != 0 ? 1u : 0u;
+    wn_media_core_dirty(core);
     return 0;
 }
 
@@ -620,6 +624,9 @@ int wn_core_media_set_source(wn_core *core, int node, const char *path)
     m->state = WN_MEDIA_STATE_IDLE;
     m->error = WN_MEDIA_OK;
     m->position_us = 0;
+    /* The pending start belongs to the replaced source. */
+    m->pending_start_us = 0;
+    m->has_pending_start = 0;
     m->duration_us = 0;
     m->stream_flags = 0;
     m->intrinsic_w = 0.0f;

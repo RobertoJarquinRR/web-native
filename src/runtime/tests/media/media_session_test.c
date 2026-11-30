@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/wn_core_internal.h"
 #include "document/wn_blob.h"
 #include "webnative.h"
 #include "wn_core.h"
@@ -490,6 +491,48 @@ int main(int argc, char **argv)
     check("open after close works again",
           wn_core_media_open(core, placeholder) == 0 &&
               state_of(core, placeholder) == WN_MEDIA_STATE_PAUSED);
+
+    /* set_volume/set_muted are painted state: they must dirty the core like
+     * the other media setters, or a paused native bar keeps the old volume. */
+    core->dirty = 0;
+    check("set_volume marks the core dirty",
+          wn_core_media_set_volume(core, placeholder, 0.5f) == 0 &&
+              core->dirty == 1);
+    core->dirty = 0;
+    check("set_muted marks the core dirty",
+          wn_core_media_set_muted(core, placeholder, 1) == 0 &&
+              core->dirty == 1);
+
+    /* 3.9: a seek in IDLE is the documented resume path (seek, then open).
+     * The pending start must survive the open and be the first decoded frame;
+     * only an explicit IDLE seek counts, never the leftover position of a
+     * closed session. */
+    wn_core_media_close(core, contain);
+    reset_events();
+    g_uploads = 0;
+    g_last_pts = -1;
+    check("seek in IDLE reports the pending start",
+          wn_core_media_seek(core, contain, 4000000) == 0 &&
+              state_of(core, contain) == WN_MEDIA_STATE_IDLE &&
+              wn_core_media_get_state(core, contain, &info) == 0 &&
+              info.position_us == 4000000);
+    check("open honors the IDLE seek position",
+          wn_core_media_open(core, contain) == 0 &&
+              state_of(core, contain) == WN_MEDIA_STATE_PAUSED &&
+              wn_core_media_get_state(core, contain, &info) == 0 &&
+              info.position_us == 4000000);
+    check("playback after the open starts at the pending start",
+          wn_core_media_play(core, contain) == 0 &&
+              state_of(core, contain) == WN_MEDIA_STATE_PLAYING);
+    pump(core);
+    check("the first frame after the open is at or after the target",
+          g_uploads >= 1 && g_last_pts >= 4000000 && g_last_pts < 4100000);
+    wn_core_media_pause(core, contain);
+    wn_core_media_close(core, contain);
+    check("a closed session leaves no pending start",
+          wn_core_media_open(core, contain) == 0 &&
+              wn_core_media_get_state(core, contain, &info) == 0 &&
+              info.position_us == 0);
 
     /* Idle play: IDLE + play() opens first. */
     wn_core_media_close(core, auto_node);
