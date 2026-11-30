@@ -15,5 +15,5 @@ core_to_media src/runtime/core/wn_core_internal.h wn_media.h session embedded by
 core_to_media src/runtime/wn_core.h wn_media.h core surface header exposes the media API
 core_to_platform src/runtime/wn_core.h wn_ime.h IME routing is part of the core surface header
 document_to_core src/runtime/document/wn_document_internal.h wn_core.h document types reuse core node types
-media_to_core_internal src/runtime/media/media_controls.c core/wn_core_internal.h controls read core node state
+media_to_core_internal src/runtime/media/controls_internal.h core/wn_core_internal.h controls read core node state
 media_to_core_internal src/runtime/media/media_core.c core/wn_core_internal.h session reads core node state
