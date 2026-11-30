@@ -52,7 +52,11 @@ set(WN_RUNTIME_SOURCES
     media/media_null.c
     media/media_core.c
     media/media_controls.c
+    media/subtitles/pool.c
     media/subtitles/parse.c
+    media/subtitles/index.c
+    media/subtitles/io.c
+    media/subtitles/api.c
     text/text_runtime.c
     text/text_atlas.c
     text/text_directwrite.cpp

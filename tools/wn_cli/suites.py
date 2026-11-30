@@ -10,6 +10,14 @@ from typing import Sequence
 
 from .core import CliError, check_binary, get_build_env, get_paths, get_python_exe, log_info, log_step, run_cmd
 
+SUBTITLE_SOURCES = (
+    "media/subtitles/pool.c",
+    "media/subtitles/parse.c",
+    "media/subtitles/index.c",
+    "media/subtitles/io.c",
+    "media/subtitles/api.c",
+)
+
 RUNTIME_SOURCES = (
     "runtime_r2.c",
     "tools/runtime/state.c",
@@ -34,7 +42,7 @@ RUNTIME_SOURCES = (
     "media/media_null.c",
     "media/media_core.c",
     "media/media_controls.c",
-    "media/subtitles/parse.c",
+    *SUBTITLE_SOURCES,
     "wn_view.c",
     "wn_app.c",
     "renderer_wgpu.c",
@@ -1836,7 +1844,7 @@ def run_media() -> int:
     _compile(
         subs_exe,
         [suite / "subtitles_test.c",
-         runtime / "media" / "subtitles" / "parse.c",
+         *[runtime / source for source in SUBTITLE_SOURCES],
          runtime / "wn_common.c"],
         [get_paths().root / "include", runtime],
     )
