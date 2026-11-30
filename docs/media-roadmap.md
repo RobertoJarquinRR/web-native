@@ -4,9 +4,10 @@
 > `media_test`, RGBA sink), **E5a (per-session worker + Media Foundation
 > H.264, RGB32→RGBA8)**, **E5a1 (measured playback performance: texture ring,
 > BGRA path, pooled decode, 6-frame queue, seek metrics)**, **E5a.2
-> (one-shot snapshot/thumbnail extraction without a session)** and **E7a
-> (SRT/WebVTT parser, cue index, signed delay and seek lookup)** are implemented.
-> This document is the execution plan for the remaining media work.
+> (one-shot snapshot/thumbnail extraction without a session)**, **E7a
+> (SRT/WebVTT parser, cue index, signed delay and seek lookup)** and **E8a
+> (native `<video controls>` bar)** are implemented. This document is the
+> execution plan for the remaining media work.
 > `docs/media-v1.md` remains the contract; this file only sequences it.
 >
 > **Rule:** a wave is done only with build, tests, real evidence (frame PNG or
@@ -24,10 +25,11 @@
 | Frames | BGRA8/RGBA8 upload through a 4-texture ring + `wn_video_batch` on D3D11; wgpu has no video sink |
 | Audio | none (E5b) |
 | Subtitles | E7a: SRT/WebVTT parser + cue index in `media_subtitles.c`; no overlay, no ASS/PGS |
+| Video controls | E8a: engine-painted bar (play/pause, time/duration, seek, mute, volume), pointer drag and Space, disabled/error states; no host overlay |
 | App player | none; `PlaybackCoordinator` + external fallback only |
 
-What is missing is exactly the real decode/audio/subtitle/UI stack, not the
-element or the session contract.
+What is missing is audio, the subtitle overlay and the hardware color path; the
+element, the session contract and the native playback controls are in place.
 
 ## 1.1 Backend decision (2026-11-27)
 
@@ -62,10 +64,11 @@ they are not promises.
 | **E6** | Optional FFmpeg LGPL provider, allowlist load, packaging | E5a/E5c | 3–6 d | MKV/HEVC/AV1 fixture matrix passes with the plugin, and the app still starts without it |
 | **E7a** | SRT/VTT parser, cue index, signed delay, seek lookup | E5b | 0.5 d | **DONE** — deterministic parse of SRT/VTT, offsets and seek lookups gated by the `media` suite; no overlay |
 | **E7b** | Engine overlay with the text renderer, ASS/SSA via libass, PGS bitmap overlay | E7a | 2–4 d | Subtitles follow seek within one frame and styled/bitmap cues render correctly |
-| **E8** | optional HDR/tonemap on D3D11 (wgpu parked) | E5c | 1–2 d | HDR reference frame, or explicitly deferred |
+| **E8a** | Native `<video controls>`: layout, hit regions, overlay paint, seek/volume drag, Space | E4/E5a | 1–2 d | **DONE** — engine bar at 1280×720 and 160×90, real seek/volume, disabled/error states, no DOM fall-through |
+| **E8b** | optional HDR/tonemap on D3D11 (wgpu parked) | E5c | 1–2 d | HDR reference frame, or explicitly deferred |
 
 **MVP:** E5a + A11 + E5b → **4–6 calendar days** for a real player with audio.
-**Full (D3D11, no wgpu):** E5a–E8 → **3–4 weeks**; add E6 if FFmpeg is wanted.
+**Full (D3D11, no wgpu):** E5a–E8b → **3–4 weeks**; add E6 if FFmpeg is wanted.
 
 Parallelism is limited by shared hotspots: one agent owns `media_core.c` and
 the renderer at a time; the app can work in parallel because it is another
@@ -273,7 +276,59 @@ What changed:
   bitmap overlay stay out of E7a.
 - Subtitle menus in the app read the existing `subtitle_tracks` data.
 
-## 9. E8 — HDR on D3D11 (wgpu parked)
+## 9. E8a — native controls (DONE 2026-11-29)
+
+### Scope
+
+`WN_MEDIA_FLAG_CONTROLS` now means the engine paints and routes the bar. There is
+no host overlay, no fake progress and no public ABI/blob change.
+
+Implemented in `src/runtime/media/media_controls.c/.h`:
+
+- Layout from the node content box: bar height `clamp(16% of box height, 20, 40)`,
+  hidden below 72×18. Regions: play/pause, time, flexible seek, volume and mute;
+  time and volume drop out before the seek does.
+- Paint after the frame through a dedicated overlay solid batch list (text
+  through the engine atlas), clipped to the item and honoring item/group opacity.
+  Always visible; no auto-hide, timers or extra ticks.
+- State from the live session: playing/paused icon, real position/duration,
+  seek fill, volume fill, muted icon; IDLE/OPENING disabled, ERROR error palette.
+  `--:--` and a disabled seek when the duration is unknown.
+- Hit test before the DOM/video node: a control press returns the video node but
+  never enters press/select and never bubbles to an actionable ancestor.
+  Seek/volume drags clamp to the bar; `pointer_leave` cancels the drag.
+- Internal media focus on a press inside the node; Space toggles play/pause when
+  ready, and a focused text input always wins. No Tab focus, arrows or
+  host-specific shortcuts.
+
+Out of scope: fullscreen, PiP, playback rate, subtitle/audio track menus,
+auto-hide and an icon system beyond the built-in geometry.
+
+### Evidence
+
+`src/runtime/tests/media/media_controls_test.c` + `verify_media_controls.py`
+inside the `media` suite:
+
+- 93 checks: layout at 960×540 and 160×90, time formatting, region classification, no overlap,
+  no fall-through, play/pause/seek/mute/volume against the session, seek and
+  volume drag clamping, Space with/without focus, IDLE/ERROR behaviour and no
+  frame leaks.
+- PNGs: `controls_playing.png`, `controls_paused.png` (1280×720, real frame +
+  bar), `controls_disabled.png`, `controls_error.png` and the 160×90
+  `controls_narrow.png` crop.
+- The fixture blob is pinned (`media_controls`) and the bar is D3D11 only for
+  this wave; wgpu replays the overlay pass over the poster/placeholder but still
+  has no video sink.
+
+### Limits
+
+- 1080p/720p decode and upload limits from E5a1 are unchanged.
+- No audio sink, so mute/volume update the session state but there is no audible
+  output until E5b.
+- The bar is not a DOM node: no accessibility tree entry beyond the `video`
+  element and no text selection.
+
+## 9.1 E8b — HDR on D3D11 (wgpu parked)
 
 - wgpu is not part of the current target; the stub remains and no parity claim
   is made.

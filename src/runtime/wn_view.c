@@ -992,10 +992,20 @@ wn_status wn_view_event(wn_view *view, const wn_event *event)
         changed = input_visual_changed;
         break;
     case WN_EVENT_KEY_DOWN:
-        hit = view_input_key(view, event, &input_value_changed,
-                             &input_visual_changed);
-        event_node = hit;
-        changed = input_visual_changed;
+        if (wn_core_input_focused(view->core) < 0) {
+            /* E8: native <video controls> keyboard focus. Text input wins when
+             * a field is focused, so Space keeps inserting a space there. */
+            int media_changed = 0;
+            hit = wn_core_media_key(view->core, event->key, event->modifiers,
+                                    &media_changed);
+            event_node = hit;
+            changed = media_changed;
+        } else {
+            hit = view_input_key(view, event, &input_value_changed,
+                                 &input_visual_changed);
+            event_node = hit;
+            changed = input_visual_changed;
+        }
         break;
     case WN_EVENT_FOCUS_OUT:
         if (wn_core_blur_input(view->core) == 0) {

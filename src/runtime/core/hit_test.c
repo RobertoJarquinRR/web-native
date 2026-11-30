@@ -6,6 +6,7 @@
  */
 #include <math.h>
 
+#include "media/media_controls.h"
 #include "scroll.h"
 #include "wn_core_internal.h"
 
@@ -207,6 +208,12 @@ int wn_core_pointer_move(wn_core *core, float px, float py)
     if (core == NULL) {
         return -1;
     }
+    /* A control drag keeps receiving moves outside the bar (clamped), and a
+     * move over the bar hovers the owning video instead of an ancestor. */
+    hit = wn_media_controls_pointer_move(core, px, py);
+    if (hit >= 0) {
+        return hit;
+    }
     previous = core->hover;
     hit = wn_core_hit_test(core, px, py);
     if (previous >= 0 && previous != hit) {
@@ -233,7 +240,39 @@ int wn_core_pointer_down(wn_core *core, float px, float py)
     if (core == NULL) {
         return -1;
     }
+    /* Native media controls are tested before the DOM/video node: a press on
+     * play/seek/mute/volume is a control event, never a node click that could
+     * bubble to an actionable ancestor. */
+    hit = wn_media_controls_pointer_down(core, px, py);
+    if (hit >= 0) {
+        if (core->hover >= 0 && core->hover != hit) {
+            core->state[core->hover] =
+                WN_STATE_CLEAR(core->state[core->hover], WN_STATE_HOVER);
+        }
+        if (core->press >= 0) {
+            core->state[core->press] =
+                WN_STATE_CLEAR(core->state[core->press], WN_STATE_PRESS);
+        }
+        core->hover = hit;
+        core->press = -1;
+        core->input_drag = -1;
+        core->state[hit] |= (unsigned char)WN_STATE_HOVER;
+        return hit;
+    }
     hit = wn_core_hit_test(core, px, py);
+    /* Pressing anywhere inside a controls video (frame included) gives it the
+     * internal media keyboard focus; any other interactive press releases it.
+     * The topmost painted node is used because a frame click may bubble to an
+     * actionable ancestor with no media meaning of its own. */
+    {
+        int top = wn_core_node_at(core, px, py);
+        if (top >= 0 && wn_core_node_is_video(core, top) &&
+            (core->nodes[top].media_flags & WN_MEDIA_FLAG_CONTROLS) != 0u) {
+            wn_media_controls_focus(core, top);
+        } else {
+            wn_media_controls_blur(core);
+        }
+    }
     if (core->hover >= 0 && core->hover != hit) {
         core->state[core->hover] = WN_STATE_CLEAR(core->state[core->hover], WN_STATE_HOVER);
     }
@@ -278,6 +317,14 @@ int wn_core_pointer_up(wn_core *core, float px, float py)
     int hit;
     if (core == NULL) {
         return -1;
+    }
+    /* End a seek/volume drag first; a release over the bar always belongs to
+     * the video, even when the press started on a control with no drag. */
+    hit = wn_media_controls_pointer_up(core, px, py);
+    if (hit >= 0) {
+        core->press = -1;
+        core->input_drag = -1;
+        return hit;
     }
     hit = wn_core_hit_test(core, px, py);
     if (core->hover >= 0 && core->hover != hit) {
@@ -325,4 +372,5 @@ void wn_core_pointer_leave(wn_core *core)
     core->hover = -1;
     core->press = -1;
     core->input_drag = -1;
+    wn_media_controls_pointer_leave(core);
 }

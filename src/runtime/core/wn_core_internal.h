@@ -283,6 +283,13 @@ typedef struct {
     unsigned char first_frame_seen;
     int presented;
     int dropped;
+
+    /* Native <video controls> (E8). `control_focus` is the internal media
+     * keyboard focus (only one video at a time); `control_drag` is the active
+     * seek/volume drag part. Both live here so closing/removing the node
+     * clears them with the rest of the record. */
+    unsigned char control_focus;
+    unsigned char control_drag;   /* wn_media_control_part */
 } WnMediaNode;
 
 typedef struct {
@@ -373,6 +380,12 @@ struct wn_core {
     wn_video_batch *video_batches;
     int video_batch_count;
     int video_batch_capacity;
+
+    /* E8 native <video controls>. The quads share `vertices` and are recorded
+     * in a separate batch list drawn after video frames. */
+    wn_draw_batch *overlay_batches;
+    int overlay_batch_count;
+    int overlay_batch_capacity;
 
     wn_display_list list;
 
@@ -515,5 +528,11 @@ void push_glyph_quad(wn_core *c, float x, float y, float w, float h,
                      uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 void set_solid_clip(wn_core *c, const wn_rect *clip);
 void set_glyph_clip(wn_core *c, const wn_rect *clip);
+/* E8 controls overlay: switch the solid batch target to the overlay list (so
+ * the quads draw after the video frame) and push one rounded box into the
+ * shared solid vertex stream. Defined in paint.c. */
+void set_overlay_clip(wn_core *c, const wn_rect *clip);
+void wn_paint_box(wn_core *c, float x, float y, float w, float h,
+                  float radius, unsigned int argb);
 
 #endif /* WN_CORE_INTERNAL_H */

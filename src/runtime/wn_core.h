@@ -125,6 +125,11 @@ typedef struct {
     const char *image_src;
     wn_paint_range video;
     uint64_t video_texture;
+    /* Native <video controls> overlay: solid quads (bar, tracks, icons) and the
+     * time text. Both replay after the frame and before normal text, so the bar
+     * is never hidden by the frame and is clipped to the item. */
+    wn_paint_range control;
+    wn_paint_range control_glyph;
     wn_paint_range glyph;
     wn_paint_range input_glyph;
 } wn_paint_draw;
@@ -175,6 +180,11 @@ typedef struct {
      * and are drawn with the frame texture id; empty when no frame exists. */
     const wn_video_batch *video_batches;
     int video_batch_count;
+    /* Native <video controls> solid quads (bar, tracks, icons). They share the
+     * solid vertex array and are drawn after video frames so the bar sits on
+     * top of the picture. Empty when no video declares controls. */
+    const wn_draw_batch *overlay_batches;
+    int overlay_batch_count;
     /* Group layers (blob v3 `opacity`). `layers[0]` is the root; the renderer
      * keeps its historical single-pass path while layer_count <= 1. `draws`
      * are per paint item and `commands` replay the nesting exactly. */
@@ -407,6 +417,12 @@ int wn_core_media_active(const wn_core *core);
 /* Media position of a node at the injected clock (0 when idle). */
 int64_t wn_core_media_position_us(const wn_core *core, int node);
 
+/* ABI v8 native <video controls>: keyboard routing for the node that owns the
+ * internal media focus. Space toggles play/pause while the session is ready.
+ * Input focus wins when a text field is focused; the caller checks that first.
+ * Returns the target video node, or -1 when the key is not a media key. */
+int wn_core_media_key(wn_core *core, int key, uint32_t modifiers, int *changed);
+
 /* Renderer seam. The view installs the backend's video sink once the renderer
  * exists and clears it before destroying the renderer. `now_us` is injectable
  * so tests advance the media clock by hand (docs/media-v1.md §8.3). */
@@ -486,6 +502,7 @@ enum {
     WN_KEY_TAB = 9,
     WN_KEY_ENTER = 13,
     WN_KEY_ESCAPE = 27,
+    WN_KEY_SPACE = 32,
     WN_KEY_END = 35,
     WN_KEY_HOME = 36,
     WN_KEY_LEFT = 37,

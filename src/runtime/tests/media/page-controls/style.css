@@ -1,0 +1,29 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: #101010;
+}
+
+#main {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 960px;
+  height: 540px;
+}
+
+#narrow {
+  position: absolute;
+  left: 1000px;
+  top: 16px;
+  width: 160px;
+  height: 90px;
+}
+
+#plain {
+  position: absolute;
+  left: 1000px;
+  top: 140px;
+  width: 160px;
+  height: 90px;
+}
