@@ -1482,10 +1482,10 @@ pintado: son una capa de presentación con su propio timing.
 
 | Formato | Ruta | Módulo |
 |---|---|---|
-| SRT / WebVTT simple | parser a cues en el runtime; se pintan como **texto del motor** (misma vtable `wn_text_ops`, atlas y `line-height`) | `media_subtitles.c` |
+| SRT / WebVTT simple | parser a cues en el runtime; se pintan como **texto del motor** (misma vtable `wn_text_ops`, atlas y `line-height`) | `media/subtitles/` |
 | ASS/SSA | render con **libass** a un overlay RGBA | `media_subass.c`, `WN_MEDIA_LIBASS=ON` |
 | PGS / VobSub | el proveedor decodifica el bitmap y entrega un `wn_video_frame` con `flags=WN_FRAME_OVERLAY` | proveedor + sink |
-| Texto en MKV (SRT embebido) | mismo parser que SRT, cues desde el stream `TEXT` | `media_subtitles.c` |
+| Texto en MKV (SRT embebido) | mismo parser que SRT, cues desde el stream `TEXT` | `media/subtitles/` |
 | Imagen en MKV (PGS) | mismo camino que PGS | proveedor |
 
 - Selección: `wn_node_media_select_subtitle(node, index)` con el índice de
@@ -1759,7 +1759,7 @@ fallido cae a software en un frame; wgpu sigue en software sin fingir HW.
 
 ### Fase D — subtítulos, HDR y wgpu
 
-1. `media_subtitles.c` (SRT/VTT), `media_subass.c` (libass), overlay PGS.
+1. `media/subtitles/` (SRT/VTT), `media_subass.c` (libass), overlay PGS.
 2. HDR: swapchain 10-bit, tonemap, `WN_MEDIA_CAP_HDR`.
 3. Import nativo en wgpu (D3D12/Vulkan external memory) o decisión explícita
    de no hacerlo.
@@ -1788,7 +1788,7 @@ src/runtime/
     audio_sink.c               (E5b) despacho al sink, selección de backend
     audio_wasapi.c             (E5b) WASAPI shared, IMMNotificationClient
     audio_miniaudio.c          opcional
-    media_subtitles.c          cues, SRT/VTT, seek/sync
+    subtitles/                 cues, SRT/VTT, seek/sync
     media_subass.c             libass (opcional)
     demux_mkv.c                EBML Matroska/WebM (baseline)
     dec_vpx.c, dec_dav1d.c     baseline libre (opcional)

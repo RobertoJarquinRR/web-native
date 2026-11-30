@@ -37,7 +37,7 @@ python tools\cli.py runtime emit     # solo el blob y el header embebido
 
 ```
 src/runtime/
-  runtime_r2.c        host standalone (ventana, loop, CLI --render/--report/--frames)
+  runtime_r2.c        host standalone: CLI, documento y dispatch (módulos en tools/runtime/)
   wn_view.c/.h        API embedded: crear/destruir, cargar, eventos, render, readback
   wn_app.c/.h         capa de app sobre wn_view (documento, input, focus)
   host_win32.c        ventana Win32, WndProc, timers, DPI básico
@@ -67,6 +67,8 @@ src/runtime/
     media_mf.c        proveedor Media Foundation (Windows, E5a)
     media_mf.h        vtable interna del proveedor MF
     media_core.c      estado por nodo <video>, win_node_media_*, hilo de sesión
+    media_controls.c/.h  controles nativos de <video> (E8)
+    subtitles/        parser SRT/WebVTT: parse/index/io/pool/api
   text/
     wn_text.h         vtable: measure, shape, rasterize
     text_directwrite.cpp backend Windows

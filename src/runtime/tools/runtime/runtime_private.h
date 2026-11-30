@@ -4,7 +4,7 @@
  * The reference driver is an internal tool, not part of the SDK: nothing here
  * is exported from webnative.dll and no consumer may include it. The split
  * keeps one CLI owner (runtime_r2.c) and one module per report shape so each
- * file stays readable; the program state lives in runtime_r2.c and is visible
+ * file stays readable; the program state lives in state.c and is visible
  * here so the modules do not need a global registry of their own.
  */
 #ifndef WN_RUNTIME_R2_PRIVATE_H

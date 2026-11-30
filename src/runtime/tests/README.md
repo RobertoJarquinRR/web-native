@@ -91,9 +91,10 @@ E5a añade el hilo por sesión y el decodificador real:
 
 E7a añade el parser de subtítulos, todavía sin overlay:
 
-- `media_subtitles.c` (+ cabecera interna) parsea SRT y WebVTT desde memoria o
-  archivo, indexa cues, aplica un delay firmado en el lookup y resuelve el
-  conjunto activo y el siguiente cue por búsqueda binaria.
+- `media/subtitles/` (`parse.c`, `index.c`, `io.c`, `pool.c`, `api.c` y
+  `subtitles_internal.h`) parsea SRT y WebVTT desde memoria o archivo, indexa
+  cues, aplica un delay firmado en el lookup y resuelve el conjunto activo y el
+  siguiente cue por búsqueda binaria.
 - `subtitles_test.c` cubre formatos, BOM/CRLF, solapes, cues malformados,
   offsets, seeks, errores de archivo y fugas en cargas repetidas (160 checks).
 
