@@ -132,6 +132,9 @@ void wn_d3d11_destroy(void *context)
     wn_d3d11_release((IUnknown *)gpu->text_layout);
     wn_d3d11_release((IUnknown *)gpu->text_ps);
     wn_d3d11_release((IUnknown *)gpu->text_vs);
+    wn_d3d11_release((IUnknown *)gpu->shape_layout);
+    wn_d3d11_release((IUnknown *)gpu->shape_ps);
+    wn_d3d11_release((IUnknown *)gpu->shape_vs);
     wn_d3d11_release((IUnknown *)gpu->solid_layout);
     wn_d3d11_release((IUnknown *)gpu->solid_ps);
     wn_d3d11_release((IUnknown *)gpu->solid_vs);

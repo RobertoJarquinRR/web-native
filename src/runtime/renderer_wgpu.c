@@ -20,7 +20,10 @@
 #include "wn_renderer.h"
 #include "wn_internal.h"
 
-_Static_assert(sizeof(wn_vertex) == 12, "wn_vertex must stay 12 bytes");
+_Static_assert(sizeof(wn_vertex) == 44, "wn_vertex must stay 44 bytes");
+_Static_assert(offsetof(wn_vertex, rect) == 12, "shape rect offset");
+_Static_assert(offsetof(wn_vertex, radius) == 28, "shape params offset");
+_Static_assert(offsetof(wn_vertex, mode) == 40, "shape mode offset");
 _Static_assert(sizeof(wn_glyph_vertex) == 20, "wn_glyph_vertex must stay 20 bytes");
 _Static_assert(sizeof(wn_image_vertex) == 20, "wn_image_vertex must stay 20 bytes");
 
@@ -85,6 +88,10 @@ typedef struct {
     WGPURenderPipeline pipeline;
     WGPUBuffer vertex_buffer;
     size_t vertex_capacity;
+
+    /* Rounded shapes: same vertex buffer/stride, SDF pixel shader. */
+    WGPUShaderModule shape_shader;
+    WGPURenderPipeline shape_pipeline;
 
     WGPUShaderModule text_shader;
     WGPURenderPipeline text_pipeline;
@@ -253,109 +260,7 @@ static int wait_flag(WGPUInstance instance, volatile int *flag, const char *what
     return 0;
 }
 
-static const char *kShaderWGSL =
-    "struct VSOut {\n"
-    "  @builtin(position) position: vec4<f32>,\n"
-    "  @location(0) color: vec4<f32>,\n"
-    "};\n"
-    "\n"
-    "@vertex\n"
-    "fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>) -> VSOut {\n"
-    "  var out: VSOut;\n"
-    "  out.position = vec4<f32>(position, 0.0, 1.0);\n"
-    "  out.color = color;\n"
-    "  return out;\n"
-    "}\n"
-    "\n"
-    "@fragment\n"
-    "fn fs_main(in: VSOut) -> @location(0) vec4<f32> {\n"
-    "  return in.color;\n"
-    "}\n";
-
-static const char *kTextShaderWGSL =
-    "@group(0) @binding(0) var atlas_texture: texture_2d<f32>;\n"
-    "@group(0) @binding(1) var atlas_sampler: sampler;\n"
-    "\n"
-    "struct VSOut {\n"
-    "  @builtin(position) position: vec4<f32>,\n"
-    "  @location(0) uv: vec2<f32>,\n"
-    "  @location(1) color: vec4<f32>,\n"
-    "};\n"
-    "\n"
-    "@vertex\n"
-    "fn vs_main(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>,\n"
-    "           @location(2) color: vec4<f32>) -> VSOut {\n"
-    "  var out: VSOut;\n"
-    "  out.position = vec4<f32>(position, 0.0, 1.0);\n"
-    "  out.uv = uv;\n"
-    "  out.color = color;\n"
-    "  return out;\n"
-    "}\n"
-    "\n"
-    "@fragment\n"
-    "fn fs_main(in: VSOut) -> @location(0) vec4<f32> {\n"
-    "  let coverage = textureSample(atlas_texture, atlas_sampler, in.uv).r;\n"
-    "  return vec4<f32>(in.color.rgb, in.color.a * coverage);\n"
-    "}\n";
-
-static const char *kImageShaderWGSL =
-    "@group(0) @binding(0) var image_texture: texture_2d<f32>;\n"
-    "@group(0) @binding(1) var image_sampler: sampler;\n"
-    "\n"
-    "struct VSOut {\n"
-    "  @builtin(position) position: vec4<f32>,\n"
-    "  @location(0) uv: vec2<f32>,\n"
-    "  @location(1) alpha: f32,\n"
-    "};\n"
-    "\n"
-    "@vertex\n"
-    "fn vs_main(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>,\n"
-    "           @location(2) alpha: f32) -> VSOut {\n"
-    "  var out: VSOut;\n"
-    "  out.position = vec4<f32>(position, 0.0, 1.0);\n"
-    "  out.uv = uv;\n"
-    "  out.alpha = alpha;\n"
-    "  return out;\n"
-    "}\n"
-    "\n"
-    "@fragment\n"
-    "fn fs_main(in: VSOut) -> @location(0) vec4<f32> {\n"
-    "  let c = textureSample(image_texture, image_sampler, in.uv);\n"
-    "  return vec4<f32>(c.rgb, c.a * in.alpha);\n"
-    "}\n";
-
-/* Group composite. The layer texture holds premultiplied RGB (normal
- * SrcAlpha blending accumulated it over transparent black); the shader scales
- * rgb and alpha by the group opacity and the pipeline blends with
- * ONE / ONE_MINUS_SRC_ALPHA, applying the group alpha exactly once. */
-static const char *kCompositeShaderWGSL =
-    "@group(0) @binding(0) var layer_texture: texture_2d<f32>;\n"
-    "@group(0) @binding(1) var layer_sampler: sampler;\n"
-    "@group(0) @binding(2) var<uniform> params: vec4<f32>;\n"
-    "\n"
-    "struct VSOut {\n"
-    "  @builtin(position) position: vec4<f32>,\n"
-    "  @location(0) uv: vec2<f32>,\n"
-    "};\n"
-    "\n"
-    "@vertex\n"
-    "fn vs_main(@builtin(vertex_index) index: u32) -> VSOut {\n"
-    "  var positions = array<vec2<f32>, 3>(\n"
-    "    vec2<f32>(-1.0, 1.0), vec2<f32>(3.0, 1.0), vec2<f32>(-1.0, -3.0));\n"
-    "  var uvs = array<vec2<f32>, 3>(\n"
-    "    vec2<f32>(0.0, 0.0), vec2<f32>(2.0, 0.0), vec2<f32>(0.0, 2.0));\n"
-    "  var out: VSOut;\n"
-    "  out.position = vec4<f32>(positions[index], 0.0, 1.0);\n"
-    "  out.uv = uvs[index];\n"
-    "  return out;\n"
-    "}\n"
-    "\n"
-    "@fragment\n"
-    "fn fs_main(in: VSOut) -> @location(0) vec4<f32> {\n"
-    "  let c = textureSample(layer_texture, layer_sampler, in.uv);\n"
-    "  let opacity = params.x;\n"
-    "  return vec4<f32>(c.rgb * opacity, c.a * opacity);\n"
-    "}\n";
+#include "renderer_wgpu_shaders.h"
 
 static int create_offscreen_target(WnWgpu *gpu);
 
@@ -550,6 +455,90 @@ static int create_pipelines(WnWgpu *gpu)
         gpu->pipeline = wgpuDeviceCreateRenderPipeline(gpu->device, &descriptor);
         if (gpu->pipeline == NULL) {
             set_error(gpu, "solid pipeline creation failed");
+            return 1;
+        }
+    }
+
+    {
+        WGPUShaderModuleDescriptor descriptor;
+        WGPUShaderSourceWGSL wgsl;
+        memset(&descriptor, 0, sizeof(descriptor));
+        memset(&wgsl, 0, sizeof(wgsl));
+        wgsl.chain.sType = WGPUSType_ShaderSourceWGSL;
+        wgsl.code = wsv(kShapeShaderWGSL);
+        descriptor.label = wsv("wn-shape-shader");
+        descriptor.nextInChain = &wgsl.chain;
+        gpu->shape_shader = wgpuDeviceCreateShaderModule(gpu->device, &descriptor);
+        if (gpu->shape_shader == NULL) {
+            set_error(gpu, "shape shader creation failed");
+            return 1;
+        }
+    }
+    {
+        WGPUVertexAttribute attributes[4];
+        WGPUVertexBufferLayout buffer_layout;
+        WGPUColorTargetState target;
+        WGPUBlendState blend;
+        WGPUFragmentState fragment;
+        WGPUVertexState vertex;
+        WGPUPrimitiveState primitive;
+        WGPUMultisampleState multisample;
+        WGPURenderPipelineDescriptor descriptor;
+        memset(attributes, 0, sizeof(attributes));
+        attributes[0].format = WGPUVertexFormat_Float32x2;
+        attributes[0].offset = 0;
+        attributes[0].shaderLocation = 0;
+        attributes[1].format = WGPUVertexFormat_Unorm8x4;
+        attributes[1].offset = 8;
+        attributes[1].shaderLocation = 1;
+        attributes[2].format = WGPUVertexFormat_Float32x4;
+        attributes[2].offset = 12;
+        attributes[2].shaderLocation = 2;
+        attributes[3].format = WGPUVertexFormat_Float32x4;
+        attributes[3].offset = 28;
+        attributes[3].shaderLocation = 3;
+        memset(&buffer_layout, 0, sizeof(buffer_layout));
+        buffer_layout.stepMode = WGPUVertexStepMode_Vertex;
+        buffer_layout.arrayStride = sizeof(wn_vertex);
+        buffer_layout.attributeCount = 4;
+        buffer_layout.attributes = attributes;
+        memset(&blend, 0, sizeof(blend));
+        blend.color.operation = WGPUBlendOperation_Add;
+        blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+        blend.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+        blend.alpha.operation = WGPUBlendOperation_Add;
+        blend.alpha.srcFactor = WGPUBlendFactor_One;
+        blend.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+        memset(&target, 0, sizeof(target));
+        target.format = gpu->format;
+        target.blend = &blend;
+        target.writeMask = WGPUColorWriteMask_All;
+        memset(&fragment, 0, sizeof(fragment));
+        fragment.module = gpu->shape_shader;
+        fragment.entryPoint = wsv("fs_main");
+        fragment.targetCount = 1;
+        fragment.targets = &target;
+        memset(&vertex, 0, sizeof(vertex));
+        vertex.module = gpu->shape_shader;
+        vertex.entryPoint = wsv("vs_main");
+        vertex.bufferCount = 1;
+        vertex.buffers = &buffer_layout;
+        memset(&primitive, 0, sizeof(primitive));
+        primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        primitive.frontFace = WGPUFrontFace_CCW;
+        primitive.cullMode = WGPUCullMode_None;
+        memset(&multisample, 0, sizeof(multisample));
+        multisample.count = 1;
+        multisample.mask = 0xFFFFFFFFu;
+        memset(&descriptor, 0, sizeof(descriptor));
+        descriptor.label = wsv("wn-shape-pipeline");
+        descriptor.vertex = vertex;
+        descriptor.primitive = primitive;
+        descriptor.multisample = multisample;
+        descriptor.fragment = &fragment;
+        gpu->shape_pipeline = wgpuDeviceCreateRenderPipeline(gpu->device, &descriptor);
+        if (gpu->shape_pipeline == NULL) {
+            set_error(gpu, "shape pipeline creation failed");
             return 1;
         }
     }
@@ -1913,53 +1902,55 @@ done:
     return rc;
 }
 
+/* Plain quads and rounded shapes share one vertex buffer; split a span into
+ * runs of equal kind so each run draws with its pipeline. */
+static void draw_solid_spans(WGPURenderPassEncoder pass, WnWgpu *gpu,
+                             const wn_display_list *list, int first, int count)
+{
+    int i = 0;
+    WGPURenderPipeline current = NULL;
+    if (list == NULL || list->vertices == NULL || count <= 0) {
+        return;
+    }
+    while (i < count) {
+        int shape = list->vertices[first + i].mode != 0.0f;
+        int end = i + 1;
+        WGPURenderPipeline pipeline = shape ? gpu->shape_pipeline : gpu->pipeline;
+        while (end < count &&
+               (list->vertices[first + end].mode != 0.0f) == shape) {
+            ++end;
+        }
+        if (pipeline != current) {
+            wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
+                                                 WGPU_WHOLE_SIZE);
+            current = pipeline;
+        }
+        wgpuRenderPassEncoderDraw(pass, (uint32_t)(end - i), 1,
+                                  (uint32_t)(first + i), 0);
+        i = end;
+    }
+}
+
+static void wgpu_draw_range(WGPURenderPassEncoder pass, WnWgpu *gpu,
+                            const wn_display_list *list,
+                            const wn_paint_range *range)
+{
+    if (range->count > 0 && gpu->uploaded_vertices > 0 &&
+        set_scissor(pass, range->clip.x, range->clip.y, range->clip.w,
+                    range->clip.h, gpu->width, gpu->height)) {
+        draw_solid_spans(pass, gpu, list, range->first, range->count);
+    }
+}
+
 static void wgpu_draw_item(WGPURenderPassEncoder pass, WnWgpu *gpu,
+                           const wn_display_list *list,
                            const wn_paint_draw *draw)
 {
-    if (draw->solid.count > 0 && gpu->uploaded_vertices > 0) {
-        if (set_scissor(pass, draw->solid.clip.x, draw->solid.clip.y,
-                        draw->solid.clip.w, draw->solid.clip.h,
-                        gpu->width, gpu->height)) {
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->solid.count, 1,
-                                      (uint32_t)draw->solid.first, 0);
-        }
-    }
-    if (draw->decoration.count > 0 && gpu->uploaded_vertices > 0) {
-        if (set_scissor(pass, draw->decoration.clip.x, draw->decoration.clip.y,
-                        draw->decoration.clip.w, draw->decoration.clip.h,
-                        gpu->width, gpu->height)) {
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->decoration.count, 1,
-                                      (uint32_t)draw->decoration.first, 0);
-        }
-    }
-    if (draw->input_body.count > 0 && gpu->uploaded_vertices > 0) {
-        if (set_scissor(pass, draw->input_body.clip.x, draw->input_body.clip.y,
-                        draw->input_body.clip.w, draw->input_body.clip.h,
-                        gpu->width, gpu->height)) {
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->input_body.count, 1,
-                                      (uint32_t)draw->input_body.first, 0);
-        }
-    }
-    if (draw->scrollbar.count > 0 && gpu->uploaded_vertices > 0) {
-        if (set_scissor(pass, draw->scrollbar.clip.x, draw->scrollbar.clip.y,
-                        draw->scrollbar.clip.w, draw->scrollbar.clip.h,
-                        gpu->width, gpu->height)) {
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->scrollbar.count, 1,
-                                      (uint32_t)draw->scrollbar.first, 0);
-        }
-    }
+    wgpu_draw_range(pass, gpu, list, &draw->solid);
+    wgpu_draw_range(pass, gpu, list, &draw->decoration);
+    wgpu_draw_range(pass, gpu, list, &draw->input_body);
+    wgpu_draw_range(pass, gpu, list, &draw->scrollbar);
     if (draw->image.count > 0 && gpu->image_pipeline != NULL &&
         gpu->uploaded_images > 0 && draw->image_src != NULL) {
         WnImageTexture *texture = find_cached_image(gpu, draw->image_src);
@@ -1975,17 +1966,7 @@ static void wgpu_draw_item(WGPURenderPassEncoder pass, WnWgpu *gpu,
                                       (uint32_t)draw->image.first, 0);
         }
     }
-    if (draw->control.count > 0 && gpu->uploaded_vertices > 0) {
-        if (set_scissor(pass, draw->control.clip.x, draw->control.clip.y,
-                        draw->control.clip.w, draw->control.clip.h,
-                        gpu->width, gpu->height)) {
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
-            wgpuRenderPassEncoderDraw(pass, (uint32_t)draw->control.count, 1,
-                                      (uint32_t)draw->control.first, 0);
-        }
-    }
+    wgpu_draw_range(pass, gpu, list, &draw->control);
     if (draw->control_glyph.count > 0 && gpu->text_pipeline != NULL &&
         gpu->text_bg != NULL && gpu->uploaded_glyphs > 0) {
         if (set_scissor(pass, draw->control_glyph.clip.x,
@@ -2070,7 +2051,8 @@ static int run_layer_commands(WnWgpu *gpu, WGPUCommandEncoder encoder,
         const wn_paint_command *command = &list->commands[*index];
         if (command->kind == WN_PAINT_CMD_DRAW) {
             if (command->item >= 0 && command->item < list->draw_count) {
-                wgpu_draw_item(pass, gpu, &list->draws[command->item]);
+                wgpu_draw_item(pass, gpu, list,
+                               &list->draws[command->item]);
             }
             *index += 1;
             continue;
@@ -2283,23 +2265,20 @@ static int renderer_render(void *context, const wn_display_list *list)
 
     pass = wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
     if (pass != NULL) {
-        if (gpu->uploaded_vertices > 0) {
+        if (gpu->uploaded_vertices > 0 && list != NULL) {
             int b;
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
-            if (list != NULL && list->solid_batch_count > 0) {
+            if (list->solid_batch_count > 0) {
                 for (b = 0; b < list->solid_batch_count; ++b) {
                     const wn_draw_batch *batch = &list->solid_batches[b];
                     if (set_scissor(pass, batch->clip_x, batch->clip_y,
                                     batch->clip_w, batch->clip_h,
                                     gpu->width, gpu->height)) {
-                        wgpuRenderPassEncoderDraw(pass, (uint32_t)batch->count, 1,
-                                                  (uint32_t)batch->first, 0);
+                        draw_solid_spans(pass, gpu, list, batch->first,
+                                         batch->count);
                     }
                 }
             } else {
-                wgpuRenderPassEncoderDraw(pass, (uint32_t)gpu->uploaded_vertices, 1, 0, 0);
+                draw_solid_spans(pass, gpu, list, 0, gpu->uploaded_vertices);
             }
         }
         if (gpu->uploaded_images > 0 && gpu->image_pipeline != NULL && list != NULL &&
@@ -2329,16 +2308,13 @@ static int renderer_render(void *context, const wn_display_list *list)
         if (gpu->uploaded_vertices > 0 && list != NULL &&
             list->overlay_batch_count > 0) {
             int b;
-            wgpuRenderPassEncoderSetPipeline(pass, gpu->pipeline);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, gpu->vertex_buffer, 0,
-                                                 WGPU_WHOLE_SIZE);
             for (b = 0; b < list->overlay_batch_count; ++b) {
                 const wn_draw_batch *batch = &list->overlay_batches[b];
                 if (set_scissor(pass, batch->clip_x, batch->clip_y,
                                 batch->clip_w, batch->clip_h,
                                 gpu->width, gpu->height)) {
-                    wgpuRenderPassEncoderDraw(pass, (uint32_t)batch->count, 1,
-                                              (uint32_t)batch->first, 0);
+                    draw_solid_spans(pass, gpu, list, batch->first,
+                                     batch->count);
                 }
             }
         }
@@ -2435,6 +2411,8 @@ static void renderer_destroy(void *context)
     if (gpu->image_shader != NULL) wgpuShaderModuleRelease(gpu->image_shader);
     if (gpu->text_pipeline != NULL) wgpuRenderPipelineRelease(gpu->text_pipeline);
     if (gpu->text_shader != NULL) wgpuShaderModuleRelease(gpu->text_shader);
+    if (gpu->shape_pipeline != NULL) wgpuRenderPipelineRelease(gpu->shape_pipeline);
+    if (gpu->shape_shader != NULL) wgpuShaderModuleRelease(gpu->shape_shader);
     if (gpu->pipeline != NULL) wgpuRenderPipelineRelease(gpu->pipeline);
     if (gpu->shader != NULL) wgpuShaderModuleRelease(gpu->shader);
     if (gpu->surface != NULL) wgpuSurfaceRelease(gpu->surface);

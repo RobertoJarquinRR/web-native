@@ -129,22 +129,23 @@ static int count_solid(unsigned int r, unsigned int g, unsigned int b,
     return count;
 }
 
-/* Focus ring: no vertex sits exactly on the square corner. */
-static int ring_has_corner(float x, float y)
+/* First vertex of an exact RGBA color that carries a rounded-shape SDF block. */
+static const wn_vertex *find_shape(unsigned int r, unsigned int g,
+                                   unsigned int b, unsigned int a)
 {
     const wn_display_list *list = wn_core_display_list(g_core);
     int i;
     if (list == NULL) {
-        return 1;
+        return NULL;
     }
     for (i = 0; i < list->vertex_count; ++i) {
         const wn_vertex *v = &list->vertices[i];
-        if (v->r == 0x3Bu && v->g == 0x82u && v->b == 0xF6u && v->a == 0xFFu &&
-            fabsf(px_x(v) - x) < 0.6f && fabsf(px_y(v) - y) < 0.6f) {
-            return 1;
+        if (v->r == r && v->g == g && v->b == b && v->a == a &&
+            v->mode != WN_SHAPE_QUAD) {
+            return v;
         }
     }
-    return 0;
+    return NULL;
 }
 
 int main(void)
@@ -293,12 +294,12 @@ int main(void)
         before_count = count_solid(0x5Au, 0x66u, 0x7Au, 0x66u, &before_y, NULL);
         snprintf(detail, sizeof(detail), "thumb vertices=%d first y=%.1f",
                  before_count, before_y);
-        check("scrollbar thumb is drawn (rounded => 108 vertices)",
-              before_count == 108, detail);
+        check("scrollbar thumb is drawn (SDF rounded => 6 vertices)",
+              before_count == 6, detail);
         before_count = count_solid(0x00u, 0x00u, 0x00u, 0x33u, NULL, NULL);
         snprintf(detail, sizeof(detail), "track vertices=%d", before_count);
-        check("scrollbar track is drawn (rounded => 108 vertices)",
-              before_count == 108, detail);
+        check("scrollbar track is drawn (SDF rounded => 6 vertices)",
+              before_count == 6, detail);
         {
             int wheel = wn_core_wheel(g_core, s.x + 40.0f, s.y + 30.0f, 0.0f, 150.0f);
             float offset;
@@ -313,7 +314,7 @@ int main(void)
             snprintf(detail, sizeof(detail), "thumb y %.1f -> %.1f, vertices=%d",
                      before_y, after_y, after_count);
             check("thumb follows the scroll offset",
-                  after_count == 108 && after_y > before_y + 20.0f, detail);
+                  after_count == 6 && after_y > before_y + 20.0f, detail);
         }
     }
 
@@ -327,13 +328,30 @@ int main(void)
         wn_core_build_display_list(g_core);
         before_count = count_solid(0x3Bu, 0x82u, 0xF6u, 0xFFu, NULL, NULL);
         snprintf(detail, sizeof(detail), "focus ring vertices=%d", before_count);
-        check("rounded focus ring (16 segments per corner => 216 vertices)",
-              before_count == 216, detail);
-        check("focus ring has no square corner vertex",
-              !ring_has_corner(r.x, r.y) && !ring_has_corner(r.x + r.w, r.y) &&
-              !ring_has_corner(r.x, r.y + r.h) &&
-              !ring_has_corner(r.x + r.w, r.y + r.h),
-              "corners are arcs, not the border-box extreme");
+        check("rounded focus ring (SDF ring => 6 vertices)",
+              before_count == 6, detail);
+        {
+            const wn_vertex *ring_vertex = find_shape(0x3Bu, 0x82u, 0xF6u, 0xFFu);
+            snprintf(detail, sizeof(detail),
+                     "mode=%.0f half=%.1f radius=%.1f rect=[%.1f,%.1f,%.1f,%.1f]",
+                     ring_vertex != NULL ? ring_vertex->mode : -1.0f,
+                     ring_vertex != NULL ? ring_vertex->half_width : -1.0f,
+                     ring_vertex != NULL ? ring_vertex->radius : -1.0f,
+                     ring_vertex != NULL ? ring_vertex->rect[0] : -1.0f,
+                     ring_vertex != NULL ? ring_vertex->rect[1] : -1.0f,
+                     ring_vertex != NULL ? ring_vertex->rect[2] : -1.0f,
+                     ring_vertex != NULL ? ring_vertex->rect[3] : -1.0f);
+            check("focus ring is one SDF ring quad over the border box",
+                  ring_vertex != NULL && ring_vertex->mode == WN_SHAPE_RING &&
+                  fabsf(ring_vertex->half_width - 1.0f) < 0.01f &&
+                  fabsf(ring_vertex->radius -
+                        g_document->nodes[input_node].border_radius) < 0.01f &&
+                  fabsf(ring_vertex->rect[0] - r.x) < 0.01f &&
+                  fabsf(ring_vertex->rect[1] - r.y) < 0.01f &&
+                  fabsf(ring_vertex->rect[2] - (r.x + r.w)) < 0.01f &&
+                  fabsf(ring_vertex->rect[3] - (r.y + r.h)) < 0.01f,
+                  detail);
+        }
     }
 
     wn_core_destroy(g_core);
