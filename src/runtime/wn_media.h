@@ -57,8 +57,9 @@ typedef struct wn_video_sink_ops {
 
 typedef struct wn_media_registry wn_media_registry;
 
-/* Creates an empty registry with media_null already present as the last,
- * non-removable entry. */
+/* Creates an empty, provider-agnostic registry with media_null already
+ * present as the last, non-removable entry. The product adds compiled
+ * providers through media_composition.h. */
 wn_media_registry *wn_media_registry_create(void);
 /* Destroys the registry. Explicit providers have their `destroy` callback
  * invoked; media_null is internal and never removable. */

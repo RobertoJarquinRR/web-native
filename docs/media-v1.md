@@ -1482,10 +1482,10 @@ pintado: son una capa de presentación con su propio timing.
 
 | Formato | Ruta | Módulo |
 |---|---|---|
-| SRT / WebVTT simple | parser a cues en el runtime; se pintan como **texto del motor** (misma vtable `wn_text_ops`, atlas y `line-height`) | `media_subtitles.c` |
+| SRT / WebVTT simple | parser a cues en el runtime; se pintan como **texto del motor** (misma vtable `wn_text_ops`, atlas y `line-height`) | `media/subtitles/` |
 | ASS/SSA | render con **libass** a un overlay RGBA | `media_subass.c`, `WN_MEDIA_LIBASS=ON` |
 | PGS / VobSub | el proveedor decodifica el bitmap y entrega un `wn_video_frame` con `flags=WN_FRAME_OVERLAY` | proveedor + sink |
-| Texto en MKV (SRT embebido) | mismo parser que SRT, cues desde el stream `TEXT` | `media_subtitles.c` |
+| Texto en MKV (SRT embebido) | mismo parser que SRT, cues desde el stream `TEXT` | `media/subtitles/` |
 | Imagen en MKV (PGS) | mismo camino que PGS | proveedor |
 
 - Selección: `wn_node_media_select_subtitle(node, index)` con el índice de
@@ -1759,7 +1759,7 @@ fallido cae a software en un frame; wgpu sigue en software sin fingir HW.
 
 ### Fase D — subtítulos, HDR y wgpu
 
-1. `media_subtitles.c` (SRT/VTT), `media_subass.c` (libass), overlay PGS.
+1. `media/subtitles/` (SRT/VTT), `media_subass.c` (libass), overlay PGS.
 2. HDR: swapchain 10-bit, tonemap, `WN_MEDIA_CAP_HDR`.
 3. Import nativo en wgpu (D3D12/Vulkan external memory) o decisión explícita
    de no hacerlo.
@@ -1788,12 +1788,12 @@ src/runtime/
     audio_sink.c               (E5b) despacho al sink, selección de backend
     audio_wasapi.c             (E5b) WASAPI shared, IMMNotificationClient
     audio_miniaudio.c          opcional
-    media_subtitles.c          cues, SRT/VTT, seek/sync
+    subtitles/                 cues, SRT/VTT, seek/sync
     media_subass.c             libass (opcional)
     demux_mkv.c                EBML Matroska/WebM (baseline)
     dec_vpx.c, dec_dav1d.c     baseline libre (opcional)
-  renderer_d3d11.c             sink RGBA + upload (en el mismo TU)
-  renderer_d3d11_video.c       (E5c) NV12/P010, shaders YUV, import D3D11VA
+  renderer/d3d11/video.c       sink RGBA + upload
+  renderer/d3d11/video_import.c  (E5c) NV12/P010, shaders YUV, import D3D11VA
   renderer_wgpu_video.c        fase D
   plugin/
     ffmpeg/wn_media_ffmpeg.c   objetivo DLL separado (LGPL)
@@ -1898,7 +1898,7 @@ resuelve regenerando, nunca a mano.
   `malloc`/`free`. Registrado **solo** por los tests; el CMake de producto no
   lo compila.
 - **Sink RGBA D3D11** (E4): `wn_video_sink_ops` en `wn_renderer.h`,
-  implementación en `renderer_d3d11.c`, id opaco por frame,
+  implementación en `renderer/d3d11/video.c`, id opaco por frame,
   `release_texture`, `wn_video_batch` en la display list y dibujo del cuadro
   con `object-fit` `fill/cover/contain`. wgpu devuelve `video_sink = NULL`:
   el nodo sigue pintando póster/placeholder (declarado E4b, sin fingir).

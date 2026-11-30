@@ -37,11 +37,14 @@ python tools\cli.py runtime emit     # solo el blob y el header embebido
 
 ```
 src/runtime/
-  runtime_r2.c        host standalone (ventana, loop, CLI --render/--report/--frames)
+  runtime_r2.c        host standalone: CLI, documento y dispatch (módulos en tools/runtime/)
   wn_view.c/.h        API embedded: crear/destruir, cargar, eventos, render, readback
   wn_app.c/.h         capa de app sobre wn_view (documento, input, focus)
   host_win32.c        ventana Win32, WndProc, timers, DPI básico
-  renderer_d3d11.c    backend D3D11 (por defecto en Windows)
+  renderer/d3d11/     backend D3D11 (por defecto en Windows): internal.h,
+                      renderer.c, device.c, pipelines.c, images.c, text.c,
+                      video.c, video_import.c, layers.c, draw.c, render.c,
+                      readback.c
   renderer_wgpu.c     backend wgpu-native (D3D12/Vulkan/Metal)
   renderer_wgpu_stub.c stub cuando se compila con WN_WGPU=OFF
   wn_renderer.h       vtable de renderer
@@ -67,6 +70,8 @@ src/runtime/
     media_mf.c        proveedor Media Foundation (Windows, E5a)
     media_mf.h        vtable interna del proveedor MF
     media_core.c      estado por nodo <video>, win_node_media_*, hilo de sesión
+    media_controls.c/.h  controles nativos de <video> (E8)
+    subtitles/        parser SRT/WebVTT: parse/index/io/pool/api
   text/
     wn_text.h         vtable: measure, shape, rasterize
     text_directwrite.cpp backend Windows

@@ -105,7 +105,7 @@ conserva el renderer y devuelve `WN_ERR_IO` con blob inválido. La página
 canónica pesa 8.264 bytes como blob.
 
 `renderer` es la vtable `wn_renderer`. En Windows el backend por defecto es
-**D3D11 hardware** (`renderer_d3d11.c`) con fallback a **wgpu-native**; en otras
+**D3D11 hardware** (`renderer/d3d11/`) con fallback a **wgpu-native**; en otras
 plataformas solo wgpu. `WN_RENDERER=d3d11|wgpu` fuerza uno para A/B.
 
 ### R1 estático (archivado)

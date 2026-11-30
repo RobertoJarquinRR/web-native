@@ -3,6 +3,7 @@
  * native window. The host owns the loop and calls wn_view_render() on demand.
  */
 #include "webnative.h"
+#include "media_composition.h"
 #include "wn_view.h"
 #include "wn_core.h"
 #include "wn_renderer.h"
@@ -442,6 +443,7 @@ static void view_install_media(wn_view *view, wn_core *core)
     wn_core_set_media_sink(core, sink,
                            sink != NULL ? view->renderer : NULL);
     wn_core_set_media_clock(core, view->media_now_us, view->media_now_context);
+    (void)wn_media_composition_apply(core);
 }
 
 /* Common constructor: the surface decides window vs offscreen. */
@@ -586,10 +588,8 @@ wn_view *wn_view_create_offscreen(int32_t width, int32_t height)
     return view_create_with_surface(&surface, width, height, NULL);
 }
 
-/* Replaces the compiled document: a fresh core is built from it and the
- * previous one is released. The view retains its own reference to `document`
- * (the caller keeps theirs); passing the current document again rebuilds the
- * core without destroying a document the new core already holds. */
+/* Replace the compiled document: fresh core, previous one released; the view
+ * keeps its own reference and reuses a document the new core already holds. */
 int wn_view_replace_document(wn_view *view, wn_document *document)
 {
     wn_core *core;

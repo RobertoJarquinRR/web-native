@@ -78,3 +78,30 @@ jobs:
       # Explicit strict d3d11-vs-wgpu pixel comparison on top of the suite run.
       - name: Offscreen cross-backend comparison
         run: python tools/cli.py test suite offscreen
+
+
+  quality:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: File-size ratchet
+        run: python tools/quality/check_sizes.py
+
+      - name: Module boundaries
+        run: python tools/quality/check_boundaries.py
+
+      - name: Source manifest
+        run: python tools/quality/check_sources.py
+
+      - name: Diff hygiene
+        run: python tools/quality/check_hygiene.py --range HEAD^..HEAD

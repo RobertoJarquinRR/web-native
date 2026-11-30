@@ -19,7 +19,7 @@
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
 | Frames | NV12/P010 two-plane upload through a 4-slot ring + YUV shader; BGRA8/RGBA8 fallback; D3D11VA surfaces imported through `ID3D11VideoProcessor`; `wn_video_batch` on D3D11 |
 | Audio | none (E5b) |
-| Subtitles | E7a: SRT/WebVTT parser + cue index in `media_subtitles.c`; no overlay, no ASS/PGS |
+| Subtitles | E7a: SRT/WebVTT parser + cue index in `media/subtitles/`; no overlay, no ASS/PGS |
 | Video controls | E8a: engine-painted bar (play/pause, time/duration, seek, mute, volume), pointer drag and Space, disabled/error states; no host overlay |
 | App player | none; `PlaybackCoordinator` + external fallback only |
 
@@ -318,7 +318,8 @@ rotations 90/180/270).
 
 ### E7a — parser and cue lookup: DONE (2026-11-29)
 
-- `src/runtime/media/media_subtitles.c` and its internal header: SRT and
+- `src/runtime/media/subtitles/` (`parse.c`, `index.c`, `io.c`, `pool.c`,
+  `api.c` and `subtitles_internal.h`): SRT and
   WebVTT parser, cue index and lookup. No public ABI, no provider, no blob
   change.
 - SRT `HH:MM:SS,mmm --> HH:MM:SS,mmm`; WebVTT `MM:SS.mmm` /
