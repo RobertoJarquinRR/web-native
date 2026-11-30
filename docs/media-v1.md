@@ -1813,10 +1813,11 @@ option(WN_MEDIA_FFMPEG "build the LGPL plugin" OFF)
 target wn_media_ffmpeg SHARED ...   # nunca enlazado a webnative
 ```
 
-Con `WN_MEDIA_MF=ON` se añade `media/media_mf.c` a `wn_runtime_obj` y
-`webnative`, se define `WN_MEDIA_MF=1` y se enlazan `mfplat`, `mfreadwrite` y
-`mfuuid`. Las suites directas de `tools/wn_cli/suites.py` compilan sin la
-macro (solo `media_null`), compilan `media_mf.c` aparte para el smoke y activan
+Con `WN_MEDIA_MF=ON` se añade el grupo `media_mf` de `tools/sources.json`
+(`media/mf/*.c`) a `wn_runtime_obj` y `webnative`, se define `WN_MEDIA_MF=1` y
+se enlazan `mfplat`, `mfreadwrite` y `mfuuid`. Las suites directas de
+`tools/wn_cli/suites.py` compilan sin la macro (solo `media_null`), compilan el
+grupo `media_mf` aparte para el smoke y activan
 el worker con el hook interno.
 
 ### 9.6 Qué se serializa con otros trabajos de blob
@@ -1936,7 +1937,7 @@ resuelve regenerando, nunca a mano.
 - **Cierre acotado:** `close` señala cancelación y espera 500 ms; si el
   proveedor sigue bloqueado, la sesión se desasocia y se cuenta en
   `wn_media_thread_leaks` en lugar de colgar la UI.
-- **`media_mf`** (`media_mf.c`/`.h`): `MFStartup`/COM en el hilo de media,
+- **`media_mf`** (`media/mf/*.c` y `media_mf.h`): `MFStartup`/COM en el hilo de media,
   `MFCreateSourceReaderFromURL` con `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`,
   `MF_SOURCE_READER_DISABLE_DXVA`, solo `FIRST_VIDEO_STREAM`, salida
   **RGB32/ARGB32** convertida a RGBA8 (BGRA→RGBA, stride con signo, recorte de

@@ -1,8 +1,9 @@
-# Mapa de módulos (M0-M3b)
+# Mapa de módulos (M0-M4a)
 
 Estado tras las olas M0 (guardrails), M1 (herramienta y subtítulos), M2
 (renderer D3D11 y manifiesto de fuentes), M3a (composición de proveedores y
-modelo del core) y M3b (partición de la sesión media). El objetivo es que cada archivo tenga una responsabilidad
+modelo del core), M3b (partición de la sesión media) y M4a (partición del
+proveedor Media Foundation). El objetivo es que cada archivo tenga una responsabilidad
 nombrable y que las fronteras se puedan comprobar con
 `tools/quality/check_boundaries.py`. No cambia la ABI, ni el blob, ni el
 comportamiento.
@@ -43,7 +44,13 @@ src/runtime/
       worker.c            hilo por sesión, mutex/cond, comandos y drenaje
       clock.c             reloj inyectado y aritmética de anclas y posición
       node_media.c        estado por nodo, anillo de frames, upload al sink
-    media_mf.c/.h         proveedor Media Foundation
+    media_mf.h            contrato interno del proveedor MF
+    mf/                    proveedor Media Foundation (M4a)
+      mf_internal.h       superficie privada entre las unidades
+      provider.c          registro, ciclo de vida, metadatos y diagnósticos
+      decoder.c           SourceReader, lectura, seek/flush, pool y leases
+      formats.c           negociación, strides y conversión NV12/P010/BGRA
+      snapshot.c          extracción one-shot (wn_media_snapshot_file)
     media_registry.c      cadena de proveedores (agnóstica del proveedor)
     media_controls.c/.h   controles nativos de <video>
     subtitles/            parser SRT/WebVTT (E7a)
@@ -236,7 +243,40 @@ en cuatro unidades bajo `media/session/`, que solo comparten
   `media_to_core_internal` de `media_core.c` sigue siendo la única deuda
   media→core y no se añadió ninguna línea nueva.
 
-## Ratchet y fronteras tras M2-M3b
+## Fronteras de M4a: proveedor Media Foundation
+
+`media_mf.c` era 2.435 líneas y mezclaba registro, ciclo de vida,
+metadatos del contenedor, negociación de formato, conversión de frames,
+D3D11VA, pool y snapshot. Ahora son cuatro unidades bajo `media/mf/` y un
+header privado; ninguna pasa el cap blando de 800 líneas.
+
+| Módulo | Líneas | Responsabilidad |
+|---|---:|---|
+| `mf/provider.c` | 769 | vtable `wn_media_provider_ops`, registro, contadores de diagnóstico, COM/MF startup (`MfRuntime`), `probe`/`open`/`streams`/`close`/`destroy`, metadatos (contenedor, códec, color, rotación, perfil 10-bit) y `mf_read_info`. Único TU con `initguid.h`. |
+| `mf/decoder.c` | 515 | ciclo del `IMFSourceReader` (creación, selección del primer stream), bucle `ReadSample`, fallback software, pool de buffers, leases de frame/nativo, `seek`/`flush`. |
+| `mf/formats.c` | 466 | negociación NV12/P010/RGB32, geometría y stride del tipo actual, pool sizing, conversión BGRA y YUV de dos planos, e import D3D11VA. |
+| `mf/snapshot.c` | 634 | extracción one-shot E5a2: reader temporal, seek, lectura hasta el primer frame ≥ target, escala en C y lease BGRA8. |
+| `mf/mf_internal.h` | 166 | `MfRuntime`, `MfPool`, `MfOutput`, `MfSession`, contadores compartidos y la costura entre las cuatro unidades. |
+
+- La vtable, `WN_MEDIA_ABI_VERSION`, `media_mf.h` y la prioridad de la cadena
+  (`media_composition.c`) no cambian. Los cuerpos se movieron sin editar; solo
+  se quitó `static` a la costura (`mf_enter`, `mf_status`, `mf_read_info`,
+  `mf_create_reader_ex`, `mf_pool_*`, `mf_read`, `mf_receive_*`, `mf_seek`,
+  `mf_flush`, `mf_refresh_current`, `mf_set_video_output`, `mf_decode`, ...)
+  y se declararon en `mf_internal.h`.
+- El estado de diagnóstico sigue en un único sitio (`provider.c`) y lo leen
+  los accessors de `media_mf.h`; los contadores no cambian de tipo ni de
+  semántica. El pool de frames, el hilo por sesión y la ruta D3D11VA se
+  mudaron completos.
+- `media_mf.c` desaparece de `file-size-exceptions.txt`; los cuatro TUs se
+  declaran en el grupo `media_mf` de `tools/sources.json` y no se añade
+  ninguna excepción ni se sube ningún techo.
+- Evidencia: 19 checks del smoke, 6/6 frames MF, 49 checks + 8/8 del snapshot,
+  87 + 100/100 de color, 42/42 frames, 93 + 18/18 de controles y bench, con
+  los PNG deterministas byte a byte idénticos (solo `bench_sustain.png`
+  cambia, y también cambia entre dos ejecuciones de la base).
+
+## Ratchet y fronteras tras M2-M4a
 
 - Se borró la excepción de tamaño de `renderer_d3d11.c` (3.348 líneas): el
   archivo ya no existe y sus once módulos están por debajo del cap blando. No
@@ -249,6 +289,10 @@ en cuatro unidades bajo `media/session/`, que solo comparten
   `file-size-exceptions.txt` desaparece. Los cuatro módulos de
   `media/session/` están por debajo del cap blando; no se subió ningún techo
   ni se añadió ninguna excepción.
+- `media_mf.c` (2.435 líneas) desaparece: su entrada de
+  `file-size-exceptions.txt` se borra y los cuatro módulos de `media/mf/`
+  están por debajo del cap blando. No se subió ningún techo ni se añadió
+  ninguna excepción.
 - `registry_to_mf` desaparece de `boundary-exceptions.txt`. `wn_core.c`
   sigue con su arista conocida a `wn_media.h` (deuda E5); el resto de las
   deudas de M3b-M6 continúan listadas.
@@ -276,22 +320,15 @@ view              <- core, media, media_composition, renderer, platform
 `media_registry -> media_mf` o `include -> src`. La deuda actual está en
 `tools/quality/boundary-exceptions.txt`; cada ola debe borrar sus líneas.
 
-## Qué hace M4 (siguiente costura)
+## Qué hace M4 (dos frentes)
 
-M3b no mueve `media_mf.c` (2.435), `core/paint.c` (1.655),
-`core/hit_test.c`, `wn_view.c` (2.424) ni `renderer_wgpu.c` (2.505, parkeado
-hasta M6). `media_core.c` (713) y `wn_core.c` (1.013) ya están por debajo del
-cap blando: M4 abre dos frentes independientes, sin cambiar contrato ni
-comportamiento.
+M4a ya partió `media_mf.c` en `media/mf/` sin cambiar contrato ni
+comportamiento. Queda M4b: partir `core/paint.c` (1.655) y `core/hit_test.c`
+separando la construcción del display list, las pasadas sintéticas (controles
+nativos y scrollbars) y el hit testing de controles; `media_controls.c` sigue
+siendo el dueño de su geometría.
 
-1. **`media_mf` (proveedor).** Partir el proveedor en superficies nombrables:
-   factory/registro del proveedor, sesión de decoder (SourceReader), conversión
-   de frames (NV12/P010/RGBA) y snapshot one-shot. La ABI del proveedor
-   (`include/webnative_media.h`) y el orden de la cadena no cambian.
-2. **`paint` + `hit_test`.** Separar la construcción del display list, las
-   pasadas sintéticas (controles nativos y scrollbars) y el hit testing de
-   controles; `media_controls.c` sigue siendo el dueño de su geometría.
-
-Se mantienen el blob v7, los hashes, los PNG, el reloj inyectado y el modelo de
-hilos. `renderer_wgpu.c` sigue parkeado hasta M6 y cualquier archivo que
-crezca debe partirse, no ganar una excepción.
+`wn_view.c` (2.424) y `renderer_wgpu.c` (2.505, parkeado hasta M6) conservan
+su techo. Se mantienen el blob v7, los hashes, los PNG, el reloj inyectado y el
+modelo de hilos; cualquier archivo que crezca debe partirse, no ganar una
+excepción.
