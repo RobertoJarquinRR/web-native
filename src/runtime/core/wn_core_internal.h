@@ -342,8 +342,8 @@ void build_input_decorations(wn_core *c);
 void wn_core_ime_abort(wn_core *c);
 
 /* Per-item geometry ranges for the layer command model (NULL when the page
- * has no group layers). Defined in paint.c; input.c records its synthetic
- * passes there too. */
+ * has no group layers). Defined in paint.c; core/input/paint.c records its
+ * synthetic passes there too. */
 wn_paint_draw *wn_core_draw_for_item(wn_core *c, int item);
 
 /* Paint list maintenance (layout.c). The item build walks the same visible
