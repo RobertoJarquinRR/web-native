@@ -289,8 +289,8 @@ En el fixture de 3 nodos del test (D3D11, Release, esta máquina):
 | Medida | Valor |
 |---|---|
 | 10.000 alternancias de una clase de color (mediana) | 0,40 µs |
-| 10.000 alternancias (peor caso) | 8,00 µs |
-| Un layout tras activar una clase de tamaño | 0,003 ms |
+| 10.000 alternancias (peor caso observado) | 3,5–8,0 µs (ruido de planificación) |
+| Un layout tras activar una clase de tamaño | 0,003–0,006 ms |
 
 No hay asignación por alternancia: el scratch de orden de reglas vive en el
 core y sólo la primera clase de un nodo dinámico toma una instantánea base.
