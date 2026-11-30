@@ -83,6 +83,15 @@ def root() -> Path:
     return _root
 
 
+def configured_root() -> Path | None:
+    """The run directory when one exists; never creates or configures one.
+
+    The object cache uses this to elide the per-run scratch prefix from its
+    keys, so a cold compile and the next run produce the same object key.
+    """
+    return _root
+
+
 def suite_dir(name: str) -> Path:
     """Per-suite directory under this run (created on demand)."""
     path = root() / name
