@@ -1,8 +1,8 @@
-# Mapa de módulos (M0-M3a)
+# Mapa de módulos (M0-M3b)
 
 Estado tras las olas M0 (guardrails), M1 (herramienta y subtítulos), M2
-(renderer D3D11 y manifiesto de fuentes) y M3a (composición de proveedores y
-modelo del core). El objetivo es que cada archivo tenga una responsabilidad
+(renderer D3D11 y manifiesto de fuentes), M3a (composición de proveedores y
+modelo del core) y M3b (partición de la sesión media). El objetivo es que cada archivo tenga una responsabilidad
 nombrable y que las fronteras se puedan comprobar con
 `tools/quality/check_boundaries.py`. No cambia la ABI, ni el blob, ni el
 comportamiento.
@@ -36,7 +36,13 @@ src/runtime/
     layout.c, paint.c, input.c, hit_test.c, kind_ops.c, scroll.c
   document/               blob .wnui y ownership del documento
   media/
-    media_core.c          sesión, worker, reloj y ABI media
+    media_core.c          API media del core: consultas, eventos y transporte
+    session/              motor de la sesión media (M3b)
+      session_internal.h  superficie privada de las partes (no exportada)
+      session.c           máquina de estados por nodo, apertura y ticks inline
+      worker.c            hilo por sesión, mutex/cond, comandos y drenaje
+      clock.c             reloj inyectado y aritmética de anclas y posición
+      node_media.c        estado por nodo, anillo de frames, upload al sink
     media_mf.c/.h         proveedor Media Foundation
     media_registry.c      cadena de proveedores (agnóstica del proveedor)
     media_controls.c/.h   controles nativos de <video>
@@ -61,6 +67,7 @@ src/runtime/
     draw.c                scissor, draws por rango y replay por capas
     render.c              un frame: clear, pasadas planas y present
     readback.c            captura BGRA y PNG vía WIC
+  wn_media_session.h      registros de sesión media compartidos con el core (M3b)
   wn_view.c/.h            API embedded
   wn_app.c/.h             capa de app standalone
   host_win32.c            ventana, WndProc, DPI, IME
@@ -193,7 +200,43 @@ todo `.c/.cpp` de producto bajo `src/runtime` (sin `tests/`, `examples/`,
 `generated/` ni `build/`) debe aparecer exactamente una vez. Así un archivo
 olvidado o movido rompe el gate en vez de desaparecer del binario.
 
-## Ratchet y fronteras tras M2-M3a
+## Fronteras de M3b: sesión media
+
+`media_core.c` era 2.509 líneas y mezclaba la API del core, la máquina de
+estados, el hilo worker, el reloj, el anillo de frames, el upload al sink y el
+snapshot. Ahora la superficie del core queda en `media_core.c` y el motor vive
+en cuatro unidades bajo `media/session/`, que solo comparten
+`session_internal.h`:
+
+| Módulo | Líneas | Responsabilidad |
+|---|---:|---|
+| `media_core.c` | 713 | API que llama el core: consultas por nodo, eventos tipados, registry, transporte (open/play/pause/seek/close), snapshot E5a2 y los accessors de `struct wn_core`. Único TU media que incluye `core/wn_core_internal.h`. |
+| `session/session.c` | 625 | máquina de estados por nodo, apertura determinista de la cadena de proveedores, transiciones, eventos tipados y ticks inline. |
+| `session/worker.c` | 573 | hilo por sesión, mutex/cond, cola de comandos (seek), pacing por reloj y drenaje del anillo media→UI. |
+| `session/node_media.c` | 697 | estado por nodo, overrides de fuente, anillo de frames con leases, decode inline, upload al sink y liberación de texturas. |
+| `session/clock.c` | 63 | reloj inyectado (`wn_core_set_media_clock`), anclas y posición. |
+| `session/session_internal.h` | 105 | superficie privada entre las partes y constantes de la sesión. |
+| `wn_media_session.h` | 184 | registros `WnMediaSession`/`WnMediaNode`/anillo de eventos compartidos con el core. |
+
+- El contrato no cambia: `wn_media.h`, `include/webnative_media.h`, la ABI v8,
+  el blob v7 y las firmas `wn_core_media_*`/`wn_core_node_media_*` son
+  idénticas. No se mueve ningún campo de struct, estado, evento ni timing.
+- La ruta inline determinista es la misma: con `WN_MEDIA_THREADS=0` todo se
+  abre y decodifica desde `wn_core_media_tick` en el UI thread y el reloj
+  inyectado se lee en `clock.c`. `media_session_test` cubre las mismas
+  transiciones y el mismo orden de eventos (46 checks) y `media_thread_test`
+  el modo worker (40 checks).
+- Los registros de sesión se movieron a `src/runtime/wn_media_session.h`
+  (fuera de `include/`) porque el core embebe el anillo
+  `WnMediaPendingEvent` y guarda un `WnMediaNode` por slot de su arena.
+  `core/wn_core_internal.h` lo incluye y conserva la arista conocida a
+  `wn_media.h` (deuda E5).
+- `media/session/` no incluye `core/**`: lee el core solo por los accessors
+  `wn_media_core_*` que implementa `media_core.c`. La excepción
+  `media_to_core_internal` de `media_core.c` sigue siendo la única deuda
+  media→core y no se añadió ninguna línea nueva.
+
+## Ratchet y fronteras tras M2-M3b
 
 - Se borró la excepción de tamaño de `renderer_d3d11.c` (3.348 líneas): el
   archivo ya no existe y sus once módulos están por debajo del cap blando. No
@@ -202,6 +245,10 @@ olvidado o movido rompe el gate en vez de desaparecer del binario.
   cinco módulos nuevos de `core/model` están por debajo del cap blando.
 - `wn_view.c` sigue en 2.424 líneas (su techo): la composición es una línea y
   no se permitió crecer el archivo.
+- `media_core.c` bajó de 2.509 a 713 líneas: su entrada de
+  `file-size-exceptions.txt` desaparece. Los cuatro módulos de
+  `media/session/` están por debajo del cap blando; no se subió ningún techo
+  ni se añadió ninguna excepción.
 - `registry_to_mf` desaparece de `boundary-exceptions.txt`. `wn_core.c`
   sigue con su arista conocida a `wn_media.h` (deuda E5); el resto de las
   deudas de M3b-M6 continúan listadas.
@@ -217,6 +264,8 @@ Objetivo (se aplica cuando la ola correspondiente lo permita):
 core/model        <- core/layout, core/paint, core/input, document, media, renderer, view
 document          <- core/model, include
 media/*           <- core/model, media/provider, media/subtitles
+media/session/*   <- media_core (accessors wn_media_core_*), sin core/**
+                   ni document/**
 media_composition <- core API, media/provider (solo producto)
 renderer/*        <- core/model, renderer/sink
 view              <- core, media, media_composition, renderer, platform
@@ -227,25 +276,22 @@ view              <- core, media, media_composition, renderer, platform
 `media_registry -> media_mf` o `include -> src`. La deuda actual está en
 `tools/quality/boundary-exceptions.txt`; cada ola debe borrar sus líneas.
 
-## Qué hace M3b (siguiente costura)
+## Qué hace M4 (siguiente costura)
 
-M3a no mueve todavía `media_core.c`, `media_mf.c`, `core/paint.c`,
-`core/hit_test.c`, `wn_view.c` (salvo la composición) ni `renderer_wgpu.c`.
-La siguiente ola parte solo la sesión media, sin cambiar su contrato.
+M3b no mueve `media_mf.c` (2.435), `core/paint.c` (1.655),
+`core/hit_test.c`, `wn_view.c` (2.424) ni `renderer_wgpu.c` (2.505, parkeado
+hasta M6). `media_core.c` (713) y `wn_core.c` (1.013) ya están por debajo del
+cap blando: M4 abre dos frentes independientes, sin cambiar contrato ni
+comportamiento.
 
-1. **`media/session.c`.** Máquina de estados por nodo (IDLE/OPENING/OPENED/
-   PLAYING/PAUSED/SEEKING/BUFFERING/ENDED/ERROR), transiciones y eventos
-   tipados que hoy viven en `media_core.c`.
-2. **`media/worker.c`.** Hilo por sesión, mutex/cond, cola de comandos,
-   pacing por reloj y drenaje de eventos al UI thread. El modo inline de los
-   tests se queda como camino determinista.
-3. **`media/clock.c`.** Reloj inyectado (`wn_core_set_media_clock`) y toda
-   la aritmética anchor/posición/seek en un solo módulo, sin tocar el reloj
-   real cuando la suite inyecta uno.
-4. **`media/node_media.c`.** Estado por nodo, overrides de fuente, anillo de
-   frames, upload al sink y liberación de texturas.
-5. **Contrato y gates.** `wn_media.h` y `media_subtitles.h` no cambian; los
-   tests inline con reloj inyectado deben pasar sin abrir hilos reales. Se
-   mantienen el blob v7, los hashes y los PNG; se bajan los techos de
-   `media_core.c` (2.509) y se borran las excepciones que desaparezcan. Ni
-   `renderer_wgpu.c` (M6) ni la ABI entran en M3b.
+1. **`media_mf` (proveedor).** Partir el proveedor en superficies nombrables:
+   factory/registro del proveedor, sesión de decoder (SourceReader), conversión
+   de frames (NV12/P010/RGBA) y snapshot one-shot. La ABI del proveedor
+   (`include/webnative_media.h`) y el orden de la cadena no cambian.
+2. **`paint` + `hit_test`.** Separar la construcción del display list, las
+   pasadas sintéticas (controles nativos y scrollbars) y el hit testing de
+   controles; `media_controls.c` sigue siendo el dueño de su geometría.
+
+Se mantienen el blob v7, los hashes, los PNG, el reloj inyectado y el modelo de
+hilos. `renderer_wgpu.c` sigue parkeado hasta M6 y cualquier archivo que
+crezca debe partirse, no ganar una excepción.
