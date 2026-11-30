@@ -1,8 +1,9 @@
-# Mapa de módulos (M0-M2)
+# Mapa de módulos (M0-M3a)
 
-Estado tras las olas M0 (guardrails), M1 (herramienta y subtítulos) y M2
-(renderer D3D11 y manifiesto de fuentes). El objetivo es que cada archivo
-tenga una responsabilidad nombrable y que las fronteras se puedan comprobar con
+Estado tras las olas M0 (guardrails), M1 (herramienta y subtítulos), M2
+(renderer D3D11 y manifiesto de fuentes) y M3a (composición de proveedores y
+modelo del core). El objetivo es que cada archivo tenga una responsabilidad
+nombrable y que las fronteras se puedan comprobar con
 `tools/quality/check_boundaries.py`. No cambia la ABI, ni el blob, ni el
 comportamiento.
 
@@ -22,12 +23,22 @@ src/runtime/
     window.c              ventana Win32, mensajes y loop de frames
     demo_dynamic.c        demo de 11 etapas (--dynamic)
     input.c               demo de 10 etapas (--input)
-  core/                   modelo, layout, paint, input, hit test, scroll
+  media_composition.c/.h  composición de producto de la cadena de proveedores
+  core/                   API pública, builtin, estilos, geometría y edición
+    model/                modelo de nodos (M3a)
+      model_internal.h    superficie privada entre model y wn_core.c
+      arena.c             slots, generaciones, payloads y enlaces de hijos
+      handles.c           acceso validado, búsqueda y FOCUS_WITHIN
+      state.c             máquina de estados, clases y visibilidad
+      text.c              override de texto de nodos
+      dirty.c             flags dirty/needs_layout
+    wn_core.c             builtin, ciclo de vida, geometría, estilos, clone/remove
+    layout.c, paint.c, input.c, hit_test.c, kind_ops.c, scroll.c
   document/               blob .wnui y ownership del documento
   media/
     media_core.c          sesión, worker, reloj y ABI media
     media_mf.c/.h         proveedor Media Foundation
-    media_registry.c      cadena de proveedores
+    media_registry.c      cadena de proveedores (agnóstica del proveedor)
     media_controls.c/.h   controles nativos de <video>
     subtitles/            parser SRT/WebVTT (E7a)
       subtitles_internal.h  structs y helpers privados del módulo
@@ -109,6 +120,60 @@ líneas.
 - El renderer conserva `/W4 /WX`; ahora el flag se aplica a todo el grupo
   `renderer_d3d11` del manifiesto, no a un archivo suelto.
 
+## Fronteras de M3a: composición y modelo del core
+
+### Composición de proveedores
+
+- `media_registry.c` ya no conoce Media Foundation: no incluye `media_mf.h`
+  y `wn_media_registry_create()` devuelve una cadena vacía con `media_null`
+  como último elemento no removible.
+- `media_composition.c` (raíz de `src/runtime/`, grupo `view` del
+  manifiesto) registra los proveedores compilados en
+  `WN_MEDIA_PRIORITY_COMPILED` (100). `wn_view` la aplica en
+  `view_install_media`, que corre tanto en la creación como en
+  `wn_view_replace_document`; el core prestado de las suites y herramientas
+  recibe la misma cadena.
+- El orden no cambia: host (1000) → plugin (500) → compilado (100, MF) →
+  `media_null` (0). Los tests de orden/prioridad y los 59 checks de
+  `media_abi_test` siguen igual.
+- `tools/quality/boundary-exceptions.txt` pierde `registry_to_mf`; la regla
+  sigue en `check_boundaries.py` para que la arista no vuelva.
+
+### core/model
+
+`wn_core.c` era 1.965 líneas y mezclaba builtin, arena, handles, estados,
+estilos, geometría, clonado y destrucción. Ahora conserva la API pública y el
+builtin; el modelo vive en cinco unidades que solo comparten
+`model_internal.h`:
+
+| Módulo | Líneas | Responsabilidad |
+|---|---:|---|
+| `model/arena.c` | 303 | slot arena, generaciones, free list, payloads y enlaces padre/hijo |
+| `model/handles.c` | 234 | accessors bounds-checked, búsqueda por nombre/id y FOCUS_WITHIN |
+| `model/state.c` | 371 | hover/press/selected/focus/disabled, clases y visibilidad |
+| `model/text.c` | 59 | override de texto y rechazo de caracteres de control |
+| `model/dirty.c` | 43 | dirty/needs_layout y contador de rebuilds |
+| `model/model_internal.h` | 38 | superficie privada entre model y `wn_core.c` |
+| `wn_core.c` | 1.013 | builtin, ciclo de vida, geometría, estilos, clone/remove/append |
+
+- No cambia ningún struct, id de nodo, generación, geometría, estilo, evento
+  ni el comportamiento media. `wn_core.h` sigue siendo la única declaración
+  de la API del core y las suites no se tocan.
+- El estado sigue siendo un único `struct wn_core` privado: el split mueve
+  implementaciones, no layout ni ownership. `wn_model_node_at()` valida el
+  handle exactamente como antes.
+- La extracción elimina ~950 líneas de `wn_core.c`; el techo baja de 1.965 a
+  1.013.
+
+### Manifiesto y gates
+
+- `tools/sources.json` sigue siendo la única lista: los cinco `.c` nuevos
+  van al grupo `core` y `media_composition.c` al grupo `view`; CMake y
+  `suites.py` no cambian.
+- `wn_view.c` estaba exactamente en su techo (2.424). La composición ocupa
+  una línea y el comentario de `wn_view_replace_document` se condensó para no
+  subir el archivo; no se añadió ninguna excepción.
+
 ## Manifiesto de fuentes
 
 `tools/sources.json` es la única lista de unidades de traducción del motor:
@@ -128,26 +193,33 @@ todo `.c/.cpp` de producto bajo `src/runtime` (sin `tests/`, `examples/`,
 `generated/` ni `build/`) debe aparecer exactamente una vez. Así un archivo
 olvidado o movido rompe el gate en vez de desaparecer del binario.
 
-## Ratchet y fronteras tras M2
+## Ratchet y fronteras tras M2-M3a
 
 - Se borró la excepción de tamaño de `renderer_d3d11.c` (3.348 líneas): el
   archivo ya no existe y sus once módulos están por debajo del cap blando. No
   se añadió ninguna excepción nueva ni se subió ningún techo.
-- `check_boundaries.py` no cambia: el split no crea aristas nuevas (el renderer
-  sigue en la zona `other` y solo incluye `wn_renderer.h`/`wn_internal.h`).
-  Tampoco desaparece ninguna arista del baseline; las deudas de M3-M6 siguen
-  listadas.
+- `wn_core.c` bajó de 1.965 a 1.013 líneas y su techo se ajustó a 1.013. Los
+  cinco módulos nuevos de `core/model` están por debajo del cap blando.
+- `wn_view.c` sigue en 2.424 líneas (su techo): la composición es una línea y
+  no se permitió crecer el archivo.
+- `registry_to_mf` desaparece de `boundary-exceptions.txt`. `wn_core.c`
+  sigue con su arista conocida a `wn_media.h` (deuda E5); el resto de las
+  deudas de M3b-M6 continúan listadas.
+- `check_boundaries.py` conserva la regla `registry_to_mf` como guardia de
+  regresión, aunque hoy no tenga excepciones. El renderer sigue en la zona
+  `other` y solo incluye `wn_renderer.h`/`wn_internal.h`.
 
 ## Reglas de dependencia
 
 Objetivo (se aplica cuando la ola correspondiente lo permita):
 
 ```
-core/model   <- core/layout, core/paint, core/input, document, media, renderer, view
-document     <- core/model, include
-media/*      <- core/model, media/provider, media/subtitles
-renderer/*   <- core/model, renderer/sink
-view         <- core, media, renderer, platform
+core/model        <- core/layout, core/paint, core/input, document, media, renderer, view
+document          <- core/model, include
+media/*           <- core/model, media/provider, media/subtitles
+media_composition <- core API, media/provider (solo producto)
+renderer/*        <- core/model, renderer/sink
+view              <- core, media, media_composition, renderer, platform
 ```
 
 `check_boundaries.py` falla con una arista nueva de `core -> media`,
@@ -155,24 +227,25 @@ view         <- core, media, renderer, platform
 `media_registry -> media_mf` o `include -> src`. La deuda actual está en
 `tools/quality/boundary-exceptions.txt`; cada ola debe borrar sus líneas.
 
-## Qué hace M3 (siguiente costura)
+## Qué hace M3b (siguiente costura)
 
-M2 solo documenta la siguiente separación; no mueve todavía `media_core.c`,
-`media_mf.c`, `wn_core.c`, `wn_view.c`, `core/paint.c`, `core/hit_test.c` ni
-`renderer_wgpu.c`.
+M3a no mueve todavía `media_core.c`, `media_mf.c`, `core/paint.c`,
+`core/hit_test.c`, `wn_view.c` (salvo la composición) ni `renderer_wgpu.c`.
+La siguiente ola parte solo la sesión media, sin cambiar su contrato.
 
-1. **Composición de proveedores.** El registro deja de conocer Media
-   Foundation. `media_registry.c` expone alta de proveedores y la composición
-   de producto registra `media_mf` desde donde se construye la cadena
-   (`wn_view`/`wn_app` o un `media_composition.c`). Entonces se borra la
-   excepción `registry_to_mf` y `media_mf.h` queda privado del proveedor.
-2. **Modelo del core.** Extraer `core/model` de `wn_core.c`: arena de nodos,
-   handles, nombres/clases y dirty flags separados del builtin y de la carga
-   del documento. `wn_core.c` conserva la API pública sobre ese modelo.
-3. **Sesión media.** Partir `media_core.c` en `media/session.c` (máquina de
-   estados), `media/worker.c` (hilo y cola), `media/clock.c` (reloj
-   inyectado) y `media/node_media.c` (estado por nodo y upload). El contrato
-   `wn_media.h` y `media_subtitles.h` no cambian; los tests inline con reloj
-   inyectado deben seguir pasando sin tocar el thread real.
-4. **Gates de M3.** Mantener el blob v7 y los PNG; borrar las excepciones de
-   tamaño/frontera que desaparezcan; no tocar `renderer_wgpu.c` (M6) ni la ABI.
+1. **`media/session.c`.** Máquina de estados por nodo (IDLE/OPENING/OPENED/
+   PLAYING/PAUSED/SEEKING/BUFFERING/ENDED/ERROR), transiciones y eventos
+   tipados que hoy viven en `media_core.c`.
+2. **`media/worker.c`.** Hilo por sesión, mutex/cond, cola de comandos,
+   pacing por reloj y drenaje de eventos al UI thread. El modo inline de los
+   tests se queda como camino determinista.
+3. **`media/clock.c`.** Reloj inyectado (`wn_core_set_media_clock`) y toda
+   la aritmética anchor/posición/seek en un solo módulo, sin tocar el reloj
+   real cuando la suite inyecta uno.
+4. **`media/node_media.c`.** Estado por nodo, overrides de fuente, anillo de
+   frames, upload al sink y liberación de texturas.
+5. **Contrato y gates.** `wn_media.h` y `media_subtitles.h` no cambian; los
+   tests inline con reloj inyectado deben pasar sin abrir hilos reales. Se
+   mantienen el blob v7, los hashes y los PNG; se bajan los techos de
+   `media_core.c` (2.509) y se borran las excepciones que desaparezcan. Ni
+   `renderer_wgpu.c` (M6) ni la ABI entran en M3b.
