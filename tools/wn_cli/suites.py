@@ -18,6 +18,7 @@ _MANIFEST = load_manifest()
 SUBTITLE_SOURCES = manifest_set(_MANIFEST, "subtitles")
 CORE_SOURCES = manifest_set(_MANIFEST, "core")
 MEDIA_MF_SOURCES = manifest_group(_MANIFEST, "media_mf")
+MEDIA_AUDIO_SOURCES = manifest_group(_MANIFEST, "media_audio")
 
 
 def _renderer_sources() -> tuple[str, ...]:
@@ -2025,6 +2026,78 @@ def run_media() -> int:
                 cwd=suite),
         "media controls", 18,
     )
+
+    # E5b audio output. The deterministic sink/resampler test is a hard gate
+    # (51 checks). The device and 60 s A/V tests depend on the machine: the
+    # device smoke prints a typed SKIP, and the A/V test only runs when that
+    # smoke succeeded and the generated fixture is present.
+    log_step("media: E5b deterministic audio sink and resampler")
+    audio_exe = out / "media_audio_test.exe"
+    _compile(
+        audio_exe,
+        [suite / "media_audio_test.c", *objects],
+        includes,
+        CORE_LIBS,
+    )
+    audio_text = _run(audio_exe, [], out)
+    _expect(audio_text, ["media_audio_test: PASS"], "media audio test")
+    _expect_checks(audio_text, "media_audio_test", 51)
+
+    log_step("media: E5b real default device (format, latency, clock)")
+    audio_device_exe = out / "media_audio_device_test.exe"
+    _compile(
+        audio_device_exe,
+        [suite / "media_audio_device_test.c",
+         *[runtime / source for source in MEDIA_AUDIO_SOURCES]],
+        includes,
+        ("ole32.lib",),
+    )
+    audio_device_text = _run(audio_device_exe, [], out)
+    audio_device_ready = False
+    if "media_audio_device_test: PASS" in audio_device_text:
+        _expect_checks(audio_device_text, "media_audio_device_test", 11)
+        audio_device_ready = True
+    elif "media_audio_device_test: SKIP" in audio_device_text:
+        reason = next((line.strip() for line in audio_device_text.splitlines()
+                       if "media_audio_device_test: SKIP" in line),
+                      "typed skip")
+        log_info(f"media audio device: {reason}")
+    else:
+        raise CliError("media_audio_device_test did not report PASS or SKIP")
+
+    log_step("media: E5b real-file 60 s A/V drift (MF + WASAPI)")
+    av_fixture = fixtures / "av-60s.mp4"
+    if not audio_device_ready:
+        log_info("media audio A/V: SKIP (no default render endpoint; "
+                 "device smoke skipped)")
+    elif not av_fixture.is_file():
+        log_info(f"media audio A/V: SKIP (fixture missing: {av_fixture})")
+    else:
+        av_exe = out / "media_audio_av_test.exe"
+        _compile(
+            av_exe,
+            [suite / "media_audio_av_test.c",
+             *runtime_sources(skip_main=True),
+             *[runtime / source for source in MEDIA_MF_SOURCES]],
+            includes,
+            [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
+            defines=["WN_MEDIA_MF=1"],
+        )
+        copy_wgpu_dll(out)
+        av_text = _run(av_exe, [str(av_fixture)], out,
+                       {"WN_RENDERER": "d3d11"})
+        for line in av_text.splitlines():
+            if "[metric]" in line or "[info]" in line:
+                log_info(line.strip())
+        if "media_audio_av_test: PASS" in av_text:
+            _expect_checks(av_text, "media_audio_av_test", 7)
+        elif "media_audio_av_test: SKIP" in av_text:
+            reason = next((line.strip() for line in av_text.splitlines()
+                           if "media_audio_av_test: SKIP" in line),
+                          "typed skip")
+            log_info(f"media audio A/V: {reason}")
+        else:
+            raise CliError("media_audio_av_test did not report PASS or SKIP")
 
     log_step("media: wnui-dump projection (kind=video + media line)")
     dump_exe = out / "wnui-dump.exe"
