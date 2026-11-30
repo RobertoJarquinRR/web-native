@@ -34,7 +34,7 @@ WN_API wn_status wn_media_snapshot_file(
 
 Implementation: `src/runtime/media/media_core.c` (public wrapper, argument
 rules and `wn_status` mapping) on top of `wn_media_mf_snapshot_file()` in
-`src/runtime/media/media_mf.c`. The provider vtable, `wn_media_provider_ops`,
+`src/runtime/media/mf/snapshot.c`. The provider vtable, `wn_media_provider_ops`,
 `WN_MEDIA_ABI_VERSION` and blob v7 are untouched.
 
 ### Semantics
