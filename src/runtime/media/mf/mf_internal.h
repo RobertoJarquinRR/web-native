@@ -104,6 +104,26 @@ typedef struct {
     ID3D11Texture2D *native_texture;
     IMFSample *native_sample;
     UINT native_slice;
+
+    /* E5b audio: a second selected stream on the same SourceReader. The read
+     * loop uses ANY_STREAM when audio is enabled and hands audio packets to
+     * decode/receive_audio; the video path is unchanged. */
+    int audio_enabled;
+    int32_t audio_stream_index;   /* real SourceReader stream index, -1 none */
+    int audio_eos;
+    int32_t audio_rate;
+    int32_t audio_channels;
+    int32_t audio_bits;
+    int32_t audio_block_align;
+    uint32_t audio_format;        /* WN_SAMPLE_F32 / WN_SAMPLE_S16 */
+    uint32_t audio_mask;
+    IMFSample *audio_sample;      /* pending sample returned by read() */
+    int64_t audio_pts_us;
+    int64_t audio_duration_us;
+    unsigned char *audio_buffer;  /* packed decoded frame (pending) */
+    int32_t audio_frames;
+    int audio_ready;
+    MfPool *audio_pool;
 } MfSession;
 
 /* --------------------------------------------------------- diagnostics */
@@ -130,6 +150,8 @@ void mf_frame_size(IMFMediaType *type, UINT32 *width, UINT32 *height);
 int mf_software_forced(void);
 wn_media_status mf_read_info(IMFSourceReader *reader, const char *path,
                              wn_media_info *out, int *out_bit10);
+void mf_read_audio_info(IMFSourceReader *reader, wn_media_info *info);
+int32_t mf_find_audio_stream(IMFSourceReader *reader);
 
 /* ------------------------------------------------------------- decoder.c */
 HRESULT mf_create_reader_ex(const wchar_t *path, int hardware, int advanced,
@@ -137,6 +159,7 @@ HRESULT mf_create_reader_ex(const wchar_t *path, int hardware, int advanced,
 HRESULT mf_create_reader(const wchar_t *path, int hardware,
                          IMFSourceReader **out);
 HRESULT mf_select_video(IMFSourceReader *reader);
+HRESULT mf_select_streams(IMFSourceReader *reader, int video, int audio);
 MfPool *mf_pool_create(size_t bytes);
 void mf_pool_unref(MfPool *pool);
 unsigned char *mf_pool_acquire(MfPool *pool);
@@ -160,6 +183,12 @@ int mf_row_bytes(int output, int width);
 size_t mf_frame_bytes(const MfSession *state);
 void mf_refresh_current(MfSession *state);
 HRESULT mf_set_video_output(MfSession *state, MfOutput want);
+
+/* --------------------------------------------------------------- audio.c */
+HRESULT mf_set_audio_output(MfSession *state);
+void mf_refresh_audio(MfSession *state);
+wn_media_status mf_decode_audio(MfSession *state);
+void mf_drop_audio(MfSession *state);
 wn_media_status mf_decode(void *context, wn_media_session *session,
                           const wn_media_packet *packet);
 

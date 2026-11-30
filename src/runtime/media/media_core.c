@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "core/wn_core_internal.h"
+#include "media/audio/audio_internal.h"
 #include "media/session/session_internal.h"
 #include "wn_internal.h"
 #include "wn_media.h"
@@ -122,6 +123,19 @@ const wn_video_sink_ops *wn_media_core_sink(const wn_core *core)
 void *wn_media_core_sink_context(const wn_core *core)
 {
     return core != NULL ? core->media_sink_context : NULL;
+}
+
+const wn_audio_backend *wn_media_core_audio_backend(const wn_core *core)
+{
+    return core != NULL ? core->media_audio_backend : NULL;
+}
+
+void wn_media_core_set_audio_backend(wn_core *core,
+                                     const wn_audio_backend *backend)
+{
+    if (core != NULL) {
+        core->media_audio_backend = backend;
+    }
 }
 
 int wn_media_core_threads(const wn_core *core)
@@ -443,9 +457,11 @@ int wn_core_media_play(wn_core *core, int node)
                 s->ops->seek(s->context, s->session, 0, 0);
             }
             wn_media_clear_queue(s);
+            s->worker_pending_valid = 0;
             s->serial += 1;
             s->eof = 0;
             s->seek_target_us = 0;
+            wn_media_audio_flush(s);
         }
         m->position_us = 0;
     }
@@ -474,6 +490,7 @@ int wn_core_media_pause(wn_core *core, int node)
             WnMediaSession *s = m->session;
             s->resume_playing = 0;
             s->decode_one = 0;
+            wn_media_audio_play(s, 0);
             if (s->threaded) {
                 wn_media_lock(s);
                 s->worker_decode_one = 0;
@@ -545,6 +562,7 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
         s->last_progress_position_us = position_us;
         s->seek_start_wall_us = now_us;
         s->seek_pending = 1;
+        wn_media_audio_flush(s);
         wn_media_thread_request_seek(m, s, position_us, s->resume_playing);
         m->state = WN_MEDIA_STATE_SEEKING;
         wn_media_session_state_event(core, node, m);
@@ -565,9 +583,13 @@ int wn_core_media_seek(wn_core *core, int node, int64_t position_us)
         }
     }
     wn_media_clear_queue(s);
+    /* Inline mode holds one read packet across pump calls; it belongs to the
+     * pre-seek timeline and must not become the first post-seek frame. */
+    s->worker_pending_valid = 0;
     s->serial += 1;
     s->eof = 0;
     s->seek_target_us = position_us;
+    wn_media_audio_flush(s);
     s->anchor_position_us = position_us;
     s->anchor_wall_us = wn_core_media_now_us(core);
     s->last_progress_position_us = position_us;

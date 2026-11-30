@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "media/audio/audio_internal.h"
 #include "session_internal.h"
 
 #if defined(_WIN32)
@@ -223,25 +224,43 @@ static int media_worker_step(WnMediaSession *s, int one_shot)
         if (status != WN_MEDIA_OK) {
             return -1;
         }
-        if (packet.type != 0 && packet.type != WN_STREAM_VIDEO) {
-            return 0; /* E5a has no audio path */
+        if (packet.type != 0 && packet.type != WN_STREAM_VIDEO &&
+            packet.type != WN_STREAM_AUDIO) {
+            return 0;
         }
         s->worker_packet = packet;
         s->worker_pending_valid = 1;
     }
 
     /* Clock pacing: hold a far-ahead packet until presentation catches up so
-     * a fast decoder cannot discard the frames the UI still needs. */
+     * a fast decoder cannot discard the frames the UI still needs. Audio is
+     * paced tighter (150 ms, inside the 200 ms sink ring) so the worker is
+     * never blocked on a full ring while it still has video to decode; without
+     * this the single media thread starves video at ~10 fps. */
     if (!seeking) {
         int frames;
+        int audio = s->worker_packet.type == WN_STREAM_AUDIO;
+        int64_t lead = audio ? 150000 : WN_MEDIA_DECODE_LEAD_US;
         wn_media_lock(s);
         frames = s->frame_count;
         clock = s->worker_clock_us;
         wn_media_unlock(s);
-        if (frames > 0 &&
-            s->worker_packet.pts_us > clock + WN_MEDIA_DECODE_LEAD_US) {
+        if ((audio || frames > 0) &&
+            s->worker_packet.pts_us > clock + lead) {
             return 1;
         }
+    }
+
+    if (s->worker_packet.type == WN_STREAM_AUDIO) {
+        int audio_status = 0;
+        int step;
+        s->worker_pending_valid = 0;
+        step = wn_media_audio_decode_packet(s, &s->worker_packet,
+                                            &audio_status);
+        if (step < 0) {
+            return -1;
+        }
+        return step > 0 ? 1 : 0;
     }
 
     {
@@ -357,6 +376,8 @@ DWORD WINAPI wn_media_thread_main(LPVOID arg)
         int one_shot;
         int frames;
         int pending;
+        int audio_io;
+        int recover;
 
         wn_media_lock(s);
         stop = s->thread_stop;
@@ -377,6 +398,7 @@ DWORD WINAPI wn_media_thread_main(LPVOID arg)
                               ? (int)s->ops->seek(s->context, s->session,
                                                   target, 0)
                               : (int)WN_MEDIA_OK;
+            wn_media_audio_flush(s);
             if (seek_status != WN_MEDIA_OK &&
                 seek_status != WN_MEDIA_AGAIN &&
                 seek_status != WN_MEDIA_CANCELLED) {
@@ -399,15 +421,22 @@ DWORD WINAPI wn_media_thread_main(LPVOID arg)
         }
         frames = s->frame_count;
         pending = s->worker_pending_valid;
+        audio_io = s->audio.enabled && s->audio.present &&
+                   !s->audio.failed;
+        recover = s->audio.recover_request;
+        s->audio.recover_request = 0;
         wn_media_unlock(s);
         if (stop) {
             break;
+        }
+        if (recover) {
+            wn_media_audio_recover(s, (int64_t)(wn_now_ms() * 1000.0));
         }
         if (!needs && !one_shot) {
             media_worker_wait(s, -1);
             continue;
         }
-        if (frames >= s->queue_capacity && !pending) {
+        if (frames >= s->queue_capacity && !pending && !audio_io) {
             media_worker_wait(s, -1);
             continue;
         }
@@ -439,6 +468,10 @@ DWORD WINAPI wn_media_thread_main(LPVOID arg)
         wn_media_wake(s);
     }
 
+    /* The audio sink was opened on this thread and its COM objects live in
+     * the worker's apartment; releasing them from an STA UI thread would be
+     * invalid. The session's later close sees a NULL sink. */
+    wn_media_audio_close(s);
     /* MFStartup/CoInitializeEx happened on this thread, so the provider must be
      * closed here too: calling MFShutdown from the UI thread corrupts the COM
      * apartment. Queued frames keep their pooled buffers alive through the
@@ -529,6 +562,7 @@ int wn_media_thread_sync(wn_core *core, int node, WnMediaNode *m,
         s->anchor_position_us = start_us;
         s->anchor_wall_us = now_us;
         s->last_progress_position_us = start_us;
+        wn_media_audio_detail(s, &info, detail, sizeof(detail));
         wn_media_event_push(core, node, WN_MEDIA_EVENT_OPENED, m->state,
                             WN_MEDIA_OK, start_us, m->duration_us, detail);
         wn_media_core_dirty(core);

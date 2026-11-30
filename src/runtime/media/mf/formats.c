@@ -420,9 +420,11 @@ wn_media_status mf_decode(void *context, wn_media_session *session,
     MfSession *state = (MfSession *)session;
     size_t bytes;
     (void)context;
-    (void)packet;
     if (state == NULL) {
         return WN_MEDIA_INTERNAL;
+    }
+    if (packet != NULL && packet->type == WN_STREAM_AUDIO) {
+        return mf_decode_audio(state);
     }
     if (state->sample == NULL) {
         return WN_MEDIA_AGAIN;

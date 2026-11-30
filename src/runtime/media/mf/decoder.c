@@ -64,16 +64,34 @@ HRESULT mf_create_reader(const wchar_t *path, int hardware,
     return mf_create_reader_ex(path, hardware, 0, NULL, out);
 }
 
-/* Deselects every stream, then selects only the first video stream. */
-HRESULT mf_select_video(IMFSourceReader *reader)
+/* Deselects every stream, then selects video and, when requested, audio.
+ * E5b: audio OFF keeps the exact E5a selection (video only). */
+HRESULT mf_select_streams(IMFSourceReader *reader, int video, int audio)
 {
     HRESULT hr = reader->lpVtbl->SetStreamSelection(
         reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     if (FAILED(hr)) {
         return hr;
     }
-    return reader->lpVtbl->SetStreamSelection(
-        reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+    if (video) {
+        hr = reader->lpVtbl->SetStreamSelection(
+            reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+        if (FAILED(hr)) {
+            return hr;
+        }
+    }
+    if (audio) {
+        /* A file without an audio stream must not fail the open: the session
+         * plays video silently (5.4). */
+        (void)reader->lpVtbl->SetStreamSelection(
+            reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+    }
+    return S_OK;
+}
+
+HRESULT mf_select_video(IMFSourceReader *reader)
+{
+    return mf_select_streams(reader, 1, 0);
 }
 
 /* --------------------------------------------------------------- pool */
@@ -277,10 +295,12 @@ wn_media_status mf_read(void *context, wn_media_session *session,
         DWORD flags = 0;
         LONGLONG timestamp = 0;
         LONGLONG sample_duration = 0;
+        DWORD stream = state->audio_enabled
+                           ? (DWORD)MF_SOURCE_READER_ANY_STREAM
+                           : (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
         double t0 = wn_now_ms();
         HRESULT hr = state->reader->lpVtbl->ReadSample(
-            state->reader, (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
-            &actual, &flags, &timestamp, &sample);
+            state->reader, stream, 0, &actual, &flags, &timestamp, &sample);
         {
             double read_ms = wn_now_ms() - t0;
             LONG x1000 = (LONG)(read_ms * 1000.0);
@@ -305,6 +325,16 @@ wn_media_status mf_read(void *context, wn_media_session *session,
             if (sample != NULL) {
                 sample->lpVtbl->Release(sample);
             }
+            /* With ANY_STREAM only the ended stream is dead: audio ending
+             * before video must not end the session. Deselect it and keep
+             * reading video. */
+            if (state->audio_enabled &&
+                actual == (DWORD)state->audio_stream_index) {
+                state->audio_eos = 1;
+                (void)state->reader->lpVtbl->SetStreamSelection(
+                    state->reader, actual, FALSE);
+                continue;
+            }
             state->eos = 1;
             return WN_MEDIA_EOF;
         }
@@ -318,10 +348,33 @@ wn_media_status mf_read(void *context, wn_media_session *session,
             return WN_MEDIA_CORRUPT;
         }
         if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0) {
-            mf_refresh_current(state);
+            if (state->audio_enabled &&
+                actual == (DWORD)state->audio_stream_index) {
+                mf_refresh_audio(state);
+            } else {
+                mf_refresh_current(state);
+            }
         }
         if (sample == NULL) {
             continue; /* stream tick or an ignored stream */
+        }
+        if (state->audio_enabled &&
+            actual == (DWORD)state->audio_stream_index) {
+            memset(out, 0, sizeof(*out));
+            out->struct_size = (uint32_t)sizeof(*out);
+            out->stream = actual;
+            out->type = WN_STREAM_AUDIO;
+            out->pts_us = (int64_t)(timestamp / 10);
+            if (SUCCEEDED(sample->lpVtbl->GetSampleDuration(
+                    sample, &sample_duration)) &&
+                sample_duration > 0) {
+                out->duration_us = (int64_t)(sample_duration / 10);
+            }
+            out->token = (void *)state;
+            state->audio_sample = sample;
+            state->audio_pts_us = out->pts_us;
+            state->audio_duration_us = out->duration_us;
+            return WN_MEDIA_OK;
         }
         memset(out, 0, sizeof(*out));
         out->struct_size = (uint32_t)sizeof(*out);
@@ -434,16 +487,6 @@ wn_media_status mf_receive_video(void *context,
     return WN_MEDIA_OK;
 }
 
-wn_media_status mf_receive_audio(void *context,
-                                 wn_media_session *session,
-                                 wn_audio_frame *out)
-{
-    (void)context;
-    (void)session;
-    (void)out;
-    return WN_MEDIA_AGAIN; /* E5b */
-}
-
 wn_media_status mf_seek(void *context, wn_media_session *session,
                         int64_t pts_us, uint32_t flags)
 {
@@ -459,6 +502,7 @@ wn_media_status mf_seek(void *context, wn_media_session *session,
         pts_us = 0;
     }
     mf_drop_pending(state);
+    mf_drop_audio(state);
     /* Forward seek inside the current GOP: keep reading instead of jumping
      * back to a keyframe. SetCurrentPosition(5 s) on a file whose only
      * keyframes are 0 and 8.33 s re-decodes 5.7 s; continuing from the current
@@ -510,6 +554,7 @@ wn_media_status mf_flush(void *context, wn_media_session *session)
      * seek path. SetCurrentPosition already discards the queue when a seek
      * really needs to reposition. */
     mf_drop_pending(state);
+    mf_drop_audio(state);
     state->eos = 0;
     return WN_MEDIA_OK;
 }
