@@ -366,6 +366,43 @@ WN_API const char *wn_document_class_name(const wn_document *document,
                                           uint32_t class_id);
 WN_API uint32_t wn_document_class_count(const wn_document *document);
 
+/* Blob v8 runtime class cascade (ABI 8, additive).
+ *
+ * The compiled node style is the base. These calls layer the RULES of the
+ * class on top of it at runtime; the runtime mask starts empty, so a document
+ * that never toggles a class renders exactly as compiled. Clearing every class
+ * restores the compiled style.
+ *
+ * Precedence for one property: compiled base < compiled state style (hover,
+ * press, selected, focus, disabled) < active class rules < host inline
+ * override (wn_node_set_color/background/font_* and the geometry overrides).
+ * Class rules are ordered by (specificity, RULES order); an !important
+ * declaration outranks every normal declaration of that property.
+ *
+ * Relative units resolve at apply time: em against the node font size (em
+ * font-size against the parent), rem against the root font size, vh/vw against
+ * the viewport and % against the containing block. A generated text run
+ * follows its owner for color, font size/family/weight, line-height and
+ * text-align. Element descendants do not inherit a runtime class; descendant
+ * and :has selectors are not part of v8.
+ *
+ * class_id is 1..wn_document_class_count(); 0, a dead handle or an id above
+ * the document's class count returns WN_ERR_INVALID_ARGUMENT and changes
+ * nothing. Ids are bound to the loaded document: after
+ * wn_view_replace_document() re-resolve names against the new document (an id
+ * that is still numerically valid is not detected as stale).
+ *
+ * wn_node_class_mask reports the runtime-enabled bits (word 0 = class ids
+ * 1..32, bit 0 = id 1), not the compiled mask. A word outside 0..13 or a dead
+ * handle returns 0.
+ */
+WN_API wn_status wn_node_set_class(wn_app *app, wn_node_id node,
+                                   uint32_t class_id, int enabled);
+WN_API wn_status wn_node_set_class_name(wn_app *app, wn_node_id node,
+                                        const char *name, int enabled);
+WN_API wn_status wn_node_clear_classes(wn_app *app, wn_node_id node);
+WN_API uint64_t wn_node_class_mask(wn_app *app, wn_node_id node, int word);
+
 /* ------------------------------------------------------- standalone app */
 
 WN_API wn_app *wn_app_create(const wn_config *config);
@@ -383,12 +420,11 @@ WN_API wn_status wn_app_load(wn_app *app,
 WN_API wn_status wn_app_load_document(wn_app *app, const char *path_utf8);
 
 WN_API wn_status wn_app_set_text(wn_app *app, const char *id, const char *text_utf8);
-/* Class toggles stay name-based in v6: they resolve compiled document ids only
- * (clones have no document name). The baked style values are fixed, so
- * "hover"/"press"/"selected"/"focus"/"disabled" are interpreted as the
- * per-node state bits; other names are remembered per node but do not
- * recompute CSS. Use wn_node_set_state() to drive state on an arbitrary
- * handle. */
+/* Legacy name-based toggle kept for ABI v6 compatibility. It resolves compiled
+ * document ids only (clones have no document name) and "hover"/"press"/
+ * "selected"/"focus"/"disabled" drive the per-node state bits; other names are
+ * remembered per node but do not recompute CSS. Use wn_node_set_class_name()
+ * for the blob v8 cascade and wn_node_set_state() for state on any handle. */
 WN_API wn_status wn_app_set_class(wn_app *app, const char *id, const char *class_name, int enabled);
 WN_API wn_status wn_app_on_event(wn_app *app, wn_event_cb callback, void *userdata);
 

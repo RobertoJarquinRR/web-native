@@ -1090,6 +1090,30 @@ def run_fidelity() -> int:
     # visibility rebuild.
     _expect_checks(paint_text, "paint list test", 56)
 
+    log_step("fidelity: blob v8 class cascade (core + ABI + pixels)")
+    class_out = out / "class"
+    class_out.mkdir(parents=True, exist_ok=True)
+    class_exe = out / "class_cascade_test.exe"
+    _compile(
+        class_exe,
+        [_suite_dir("core") / "class_cascade_test.c",
+         *runtime_sources(skip_main=True)],
+        runtime_includes(out / "emit"),
+        runtime_libs(),
+    )
+    copy_wgpu_dll(out)
+    class_text = _run(class_exe, [str(class_out)], out)
+    _expect(class_text, ["class_cascade_test: PASS"], "class cascade test")
+    # 70 checks: colour/size classification with the layout-pass counter,
+    # specificity, RULES order, source order, !important, inline priority,
+    # relative units, currentColor, text-run inheritance, invalid ids,
+    # clear/restore, toggle cost, the view ABI surface, PNG probes and the
+    # document-replacement binding rule.
+    _expect_checks(class_text, "class cascade test", 70)
+    _python(_suite_dir("core") / "verify_class_cascade.py",
+            ["--dir", str(class_out)], cwd=_suite_dir("core"))
+    log_info("class cascade: PASS")
+
     log_step("fidelity: compile runtime + renders")
     runtime_exe = out / "runtime_fidelity.exe"
     _compile(

@@ -4,7 +4,8 @@
  * The v8 reader accepts only version 8 (a v7 file gets a typed error) and
  * validates CLASSES, RULES and TOKENS before a document exists, so a
  * malformed section can never be partially applied. The per-node mask is
- * stored on UiNode by the loader; nothing applies it to rendering yet.
+ * stored on UiNode by the loader as part of the compiled base; the runtime
+ * class cascade lives in core/model/class.c and keeps its own active mask.
  */
 #include <math.h>
 #include <stdarg.h>

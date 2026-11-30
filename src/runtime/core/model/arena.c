@@ -64,6 +64,9 @@ void wn_model_free_payload(wn_core *c, int node)
         }
         c->class_count[node] = 0;
     }
+    if (c->class_state != NULL) {
+        wn_core_class_free_slot(c, node);
+    }
     if (c->style != NULL) {
         wn_free_(c->style[node].font_family);
         memset(&c->style[node], 0, sizeof(c->style[node]));
@@ -150,6 +153,8 @@ int wn_model_arena_reserve(wn_core *c, int minimum)
     WN_GROW_ARRAY(c, input_scroll, capacity);
     WN_GROW_ARRAY(c, class_count, capacity);
     WN_GROW_ARRAY(c, classes, (size_t)capacity * WN_MAX_CLASSES);
+    WN_GROW_ARRAY(c, class_state, capacity);
+    WN_GROW_ARRAY(c, class_base, capacity);
     WN_GROW_ARRAY(c, scroll_x, capacity);
     WN_GROW_ARRAY(c, scroll_max_x, capacity);
 
@@ -213,6 +218,12 @@ int wn_model_arena_alloc(wn_core *c)
     c->input_anchor[id] = -1;
     c->input_scroll[id] = 0.0f;
     c->class_count[id] = 0;
+    if (c->class_state != NULL) {
+        memset(&c->class_state[id], 0, sizeof(c->class_state[id]));
+    }
+    if (c->class_base != NULL) {
+        c->class_base[id] = NULL;
+    }
     for (i = 0; i < WN_MAX_CLASSES; ++i) {
         c->classes[id * WN_MAX_CLASSES + i] = NULL;
     }

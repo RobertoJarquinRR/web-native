@@ -74,6 +74,52 @@ typedef struct {
     wn_transform transform;
 } WnPaintItem;
 
+/* Blob v8 runtime class overlay (step 2).
+ *
+ * The compiled UiNode.class_mask is a document fact. This record is the
+ * runtime side: the classes a host enabled, the property fields the overlay
+ * materialised into the mutable node, and the inline geometry overrides that
+ * must survive a class recompute. The compiled style is the base (read from
+ * the document for compiled nodes, from the clone snapshot for dynamic ones),
+ * so clearing every class restores it exactly. */
+enum {
+    WN_CLASS_FIELD_BACKGROUND   = 1u << 0,
+    WN_CLASS_FIELD_TEXT_COLOR   = 1u << 1,
+    WN_CLASS_FIELD_BORDER_COLOR = 1u << 2,
+    WN_CLASS_FIELD_FONT_WEIGHT  = 1u << 3,
+    WN_CLASS_FIELD_FONT_SIZE    = 1u << 4,
+    WN_CLASS_FIELD_FONT_FAMILY  = 1u << 5,
+    WN_CLASS_FIELD_LINE_HEIGHT  = 1u << 6,
+    WN_CLASS_FIELD_TEXT_ALIGN   = 1u << 7,
+    WN_CLASS_FIELD_TEXT_OVERFLOW = 1u << 8,
+    WN_CLASS_FIELD_ALL          = 0x1FFu
+};
+
+enum {
+    WN_CLASS_GEOM_WIDTH   = 1u << 0,
+    WN_CLASS_GEOM_HEIGHT  = 1u << 1,
+    WN_CLASS_GEOM_INSET_X = 1u << 2,
+    WN_CLASS_GEOM_INSET_Y = 1u << 3
+};
+
+typedef struct {
+    uint32_t mask[WN_MAX_DOC_CLASS_WORDS]; /* runtime-enabled class ids */
+    uint32_t fields;   /* WN_CLASS_FIELD_* set by the class overlay */
+    uint32_t geom;     /* WN_CLASS_GEOM_* host geometry overrides */
+    float width;       /* host width override (percentage cleared) */
+    float height;      /* host height override (percentage cleared) */
+    float inset[4];    /* host inset pair values, top/right/bottom/left */
+    uint32_t inset_mask; /* host inset declared/percentage bits per axis */
+} WnNodeClass;
+
+/* One active rule in cascade order: specificity then RULES array index. The
+ * array index is the source order the format preserves (class id ascending,
+ * declaration order inside a class). */
+typedef struct {
+    uint16_t specificity;
+    uint32_t index;
+} WnClassRuleOrder;
+
 /* ui-tree/3 text input. Only the spec lives in the document; the text is
  * shaped and rasterized by the runtime like any other string. */
 typedef struct {
@@ -241,6 +287,15 @@ struct wn_core {
     char **classes;
     unsigned char *class_count;
 
+    /* Blob v8 runtime class cascade. class_state is per slot; class_base holds
+     * a style snapshot only for dynamic nodes (compiled nodes read the
+     * document), and class_order is the reusable cascade scratch. */
+    WnNodeClass *class_state;
+    UiNode **class_base;
+    WnClassRuleOrder *class_order;
+    int class_order_capacity;
+    int layout_passes;
+
     wn_text_atlas *text_atlas;
     /* ui-tree/3 text input state. `input_map[node]` indexes input_records
      * (shared by clones); -1 means "not an input". */
@@ -340,6 +395,26 @@ void build_input_decorations(wn_core *c);
 /* Cancel an active composition and tell the platform IME to blur. Used when
  * focus is cleared outside wn_core_blur_input (disabled subtree, removal). */
 void wn_core_ime_abort(wn_core *c);
+
+/* Blob v8 class cascade (core/model/class.c). class_state/class_base are
+ * allocated with the arena; the cascade itself allocates nothing per toggle.
+ * set/clear return 0 ok, -1 invalid node or class id, -2 out of memory (only a
+ * dynamic node's one-time base snapshot can fail). */
+int wn_core_set_class_id(wn_core *c, int node, uint32_t class_id, int enabled);
+int wn_core_clear_classes(wn_core *c, int node);
+uint32_t wn_core_class_mask_word(const wn_core *c, int node, int word);
+/* 1 when the class overlay set a field (WN_CLASS_FIELD_*) on this node. Used by
+ * the paint state helpers so a class colour outranks a compiled state colour. */
+int wn_core_class_has_field(const wn_core *c, int node, unsigned int field);
+/* 1 while a runtime class (or its materialised fields) is active on the node. */
+int wn_core_class_overlay_active(const wn_core *c, int node);
+/* Rebuilds the node's effective style from base + active classes + inline
+ * geometry. Also refreshes generated text runs. Requests a relayout only when
+ * a layout-relevant value changed. */
+void wn_core_class_recompute(wn_core *c, int node);
+/* Clone/free hooks used by the arena and wn_core_clone. */
+int wn_core_class_clone(wn_core *c, int src, int dst);
+void wn_core_class_free_slot(wn_core *c, int node);
 
 /* Per-item geometry ranges for the layer command model (NULL when the page
  * has no group layers). Defined in paint.c; input.c records its synthetic

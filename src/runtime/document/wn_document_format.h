@@ -17,8 +17,8 @@
 /* Blob v8: compiled class mask capacity. One bit per class id (id - 1); the
  * document's CLASSES count is the number of valid bits. 448 classes = 14
  * 32-bit words. A blob with more classes is rejected at load (and the writer
- * refuses to emit it). Step 1 stores the mask; nothing reads it for rendering
- * yet. */
+ * refuses to emit it). The compiled mask is part of the base style; the
+ * runtime toggles live in a separate per-slot overlay (core/model/class.c). */
 #define WN_MAX_DOC_CLASS_WORDS 14
 #define WN_MAX_DOC_CLASSES (WN_MAX_DOC_CLASS_WORDS * 32)
 

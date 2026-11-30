@@ -66,6 +66,12 @@ int main(void)
         wn_node_reset_style;
     wn_status (*app_family)(wn_app *, const char *, int) =
         wn_app_set_font_family;
+    wn_status (*set_class)(wn_app *, wn_node_id, uint32_t, int) =
+        wn_node_set_class;
+    wn_status (*set_class_name)(wn_app *, wn_node_id, const char *, int) =
+        wn_node_set_class_name;
+    wn_status (*clear_classes)(wn_app *, wn_node_id) = wn_node_clear_classes;
+    uint64_t (*class_mask)(wn_app *, wn_node_id, int) = wn_node_class_mask;
     wn_status (*register_provider)(wn_app *, const wn_media_provider_ops *,
                                    void *, int32_t) =
         wn_app_register_media_provider;
@@ -111,6 +117,10 @@ int main(void)
     (void)set_weight;
     (void)reset_style;
     (void)app_family;
+    (void)set_class;
+    (void)set_class_name;
+    (void)clear_classes;
+    (void)class_mask;
     (void)register_provider;
     (void)unregister_provider;
     (void)media_events;

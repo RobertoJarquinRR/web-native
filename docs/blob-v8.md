@@ -1,9 +1,11 @@
 # Blob v8: modelo de clases
 
-> **Estado: paso 1 (formato).** El compilador emite las tres secciones nuevas y
-> el runtime las valida, las guarda y las expone en modo lectura. **Nada de
-> esto se aplica todavía al renderizado**: el estilo de cada nodo sigue siendo
-> exactamente el que compiló la cascada. No hay `set_class` ni setters inertes.
+> **Estado: paso 2 (cascada aplicada).** El compilador emite las tres secciones,
+> el runtime las valida y las guarda, y ahora **aplica las reglas cuando el host
+> alterna una clase**. La capa de runtime arranca vacía: un documento que no
+> alterna ninguna clase renderiza exactamente el estilo compilado. Siguen fuera
+> los tokens en runtime, los selectores de descendiente/`:has` y el estado
+> `data-*` (ver "Lo que el paso 2 no hace").
 
 Este documento describe el formato de la versión 8 del `.wnui` y la regla de
 versión del lector. El contrato del subset sigue en
@@ -154,7 +156,8 @@ typedef struct {          /* 8 bytes */
 - Custom properties declaradas en `:root`, resueltas con
   `resolve_custom_properties` (misma semántica que la cascada).
 - Ordenada por nombre, estrictamente creciente. Máximo 1024 tokens.
-- v8 todavía no las aplica al renderizado (fase 2/4 del plan).
+- El paso 2 las valida y las guarda pero no las aplica al renderizado; el paso 3
+  las expondrá y decidirá si un cambio de token recalcula la cascada.
 
 ### Máscara de clases por nodo
 
@@ -170,8 +173,9 @@ uint32_t class_mask[14];  /* bit c-1 = clase c; palabra w = clases 32w+1.. */
 - El loader valida que ningún bit a partir de `class_count` esté puesto y que
   una máscara no-cero sin `CLASSES` sea imposible; en caso contrario falla con
   `WN_BLOB_ERROR_NODE_MASK`.
-- En memoria, `UiNode.class_mask[14]` (`uint32_t`) se copia tal cual. Nada la
-  lee todavía.
+- En memoria, `UiNode.class_mask[14]` (`uint32_t`) se copia tal cual. La
+  cascada de runtime no la usa como capa activa: la máscara compilada es parte
+  de la base y los toggles del host viven en una máscara aparte por nodo.
 
 ## API de lectura (ABI 8, aditiva)
 
@@ -186,22 +190,134 @@ uint32_t wn_document_class_count(const wn_document *doc);
 - `wn_document_class_name` devuelve NULL para id 0 o fuera de rango.
 - Los ids son válidos mientras el documento esté cargado; se invalidan al
   liberarlo o al reemplazar el documento de una vista.
-- **No hay `set_class`**: un setter inerte es exactamente el defecto que esta
-  ola elimina.
 
-## Qué necesita el paso 2 (aplicar la cascada)
+## Cascada aplicada (paso 2)
 
-1. Un punto de entrada `wn_node_set_class` que actualice la máscara del nodo
-   (core) y marque `dirty`.
-2. Reunir las reglas de las clases activas desde `document->class_rules` /
-   `class_decls`, ordenarlas por `(specificity, orden)` y aplicar sólo las
-   propiedades afectadas (delta).
-3. Resolver en runtime las unidades relativas con el font-size del nodo, el
-   font-size de `html` y el viewport; `currentColor` contra el color del nodo;
-   `auto`/`normal` según la propiedad.
-4. Decidir `needs_layout` por propiedad (color no invalida layout; tamaño,
-   gap, borde y peso sí) y respetar los overrides inline del host.
-5. Un test de contrato para ids/errores/invalidación y otro de estilo aplicado.
+### API
+
+```c
+wn_status wn_node_set_class(wn_app *app, wn_node_id node, uint32_t class_id, int enabled);
+wn_status wn_node_set_class_name(wn_app *app, wn_node_id node, const char *name, int enabled);
+wn_status wn_node_clear_classes(wn_app *app, wn_node_id node);
+uint64_t  wn_node_class_mask(wn_app *app, wn_node_id node, int word);
+```
+
+- `class_id == 0`, un nodo muerto o un id mayor que `class_count` devuelven
+  `WN_ERR_INVALID_ARGUMENT` y no cambian nada. Un fallo de memoria al tomar la
+  instantánea base de un nodo dinámico devuelve `WN_ERR_OUT_OF_MEMORY`.
+- `wn_node_class_mask` devuelve la máscara **de runtime** (palabra 0 = ids
+  1..32, bit 0 = id 1), no la compilada. Palabra fuera de 0..13 o nodo muerto
+  devuelve 0.
+- Los ids están ligados al documento cargado. Tras
+  `wn_view_replace_document` hay que resolver los nombres contra el documento
+  nuevo: un id numéricamente válido del documento anterior no se puede detectar
+  como obsoleto. El camino de fallo es un id fuera del rango del documento
+  nuevo (o un nombre desconocido).
+
+### Modelo
+
+El estilo compilado del nodo es la base. La máscara compilada no se reaplica:
+la cascada de compilación ya resolvió id/tag/descendiente y una regla de clase
+que perdió contra un selector más específico no debe resucitar al arrancar. La
+capa de runtime empieza vacía; `set_class` materializa las reglas de la clase
+en los campos mutables del nodo y `clear_classes` reconstruye la base.
+
+Precedencia por propiedad, de menor a mayor:
+
+1. estilo compilado del nodo;
+2. estilos de estado compilados (`:hover`, `:press`, `:focus`,
+   `:focus-visible`, `:focus-within`, `:disabled`), con la prioridad de
+   siempre;
+3. reglas de las clases activas;
+4. overrides inline del host (`wn_node_set_color/background/font_*` y las
+   geometrías `wn_node_set_size/position`).
+
+Orden de las clases: `(specificity, índice en RULES)`. `RULES` está ordenada
+por `class_id` creciente (orden estable), así que dentro de una clase se
+respeta el orden de aparición y, entre clases con la misma especificidad, decide
+el orden del array (que es el orden alfabético de los nombres, porque el
+compilador asigna los ids por nombre). El formato no guarda el orden global del
+stylesheet; esta es la única fuente de orden que v8 conserva. `!important` se
+evalúa por propiedad: gana a cualquier declaración normal de esa propiedad y,
+entre dos `!important`, la que aparece después.
+
+### Resolución de valores
+
+- `em` se resuelve contra el font-size del nodo (en `font-size`, contra el del
+  padre), `rem` contra el font-size del nodo raíz, `vh`/`vw` contra el
+  viewport.
+- `%` de `width`/`height` usa el carril de porcentaje del motor
+  (`width_pct`/`height_pct`, resuelto por layout contra el bloque
+  contenedor). El resto de `%` (márgenes, padding, gaps, insets, radios,
+  flex-basis, font-size) se resuelve a px contra el content box del padre; un
+  nodo `absolute`/`fixed` usa el ancestro posicionado o el viewport.
+- `auto`: márgenes activan el bit `margin_auto`; `width`/`height` y
+  `flex-basis` pasan a `-1`; los insets limpian el lado; `z-index` pasa a
+  `INT32_MIN`; `grid-auto-rows` a `-1`. `normal` (`line-height`) pasa a 0.
+- `currentColor` usa el color de texto efectivo del nodo (inline > clase >
+  estado > base). Un `line-height` sin unidad se multiplica por el font-size.
+- El nodo tiene un único borde y un único radio (modelo del blob): las cuatro
+  caras se combinan al máximo ancho visible y el primer color visible; un
+  `border-style: solid` sin ancho usa 3 px, como la cascada.
+- Un text run generado hereda del dueño color, font-size, font-family,
+  font-weight, line-height y text-align; `text-overflow: ellipsis` se
+  propaga al run sólo si el dueño queda con `overflow: hidden`, como en el
+  compilador. Los descendientes elemento **no** heredan una clase de runtime.
+- Valores de enum desconocidos o fuera de rango ya los rechaza el loader
+  (`WN_BLOB_ERROR_RULES`); el runtime nunca aplica un valor fuera de contrato.
+
+### Clasificación de dirty
+
+- **Sólo pintura** (sin `needs_layout`): `background`, `color`, colores de
+  borde y sombra, `border-radius`, offset/blur/spread de sombra,
+  `object-fit`, `text-align` y `text-overflow`.
+- **Relayout**: `width`/`height`, márgenes, padding, anchos/estilos de borde,
+  `gap`/`row-gap`/`column-gap`, `display`, propiedades flex,
+  `overflow`, `line-height`, `box-sizing`, `flex-grow/shrink/basis`,
+  `font-size`/`font-weight`/`font-family`, `z-index`, insets, grid y
+  `opacity` (los grupos se construyen en el pase de layout).
+- La decisión compara una proyección de los campos que afectan a layout antes y
+  después del merge: alternar una clase de color con otra de tamaño activa no
+  relayouta, y apagar la clase de tamaño sí.
+- `wn_core_layout_passes()` cuenta los pases que ejecutan el constructor de la
+  display list y el `ensure_layout_for_hit`; es el contador que usa el test.
+
+### Coste medido
+
+En el fixture de 3 nodos del test (D3D11, Release, esta máquina):
+
+| Medida | Valor |
+|---|---|
+| 10.000 alternancias de una clase de color (mediana) | 0,40 µs |
+| 10.000 alternancias (peor caso observado) | 3,5–8,0 µs (ruido de planificación) |
+| Un layout tras activar una clase de tamaño | 0,003–0,006 ms |
+
+No hay asignación por alternancia: el scratch de orden de reglas vive en el
+core y sólo la primera clase de un nodo dinámico toma una instantánea base.
+
+### Lo que el paso 2 no hace
+
+- **Tokens en runtime**: `TOKENS` se valida y se guarda, pero no se expone ni
+  se usa para resolver valores (el compilador ya sustituyó `var()`).
+- Selectores de descendiente, `:has`, multi-clase, id o tag en runtime: v8
+  sólo emite sujetos `.clase`; los demás ya los resolvió la cascada de
+  compilación y no se re-evalúan.
+- Estado `data-*`: sigue siendo azúcar de compilación, no una capa de runtime.
+- `display: none | inline`: el loader los acepta (son valores CSS válidos),
+  pero el nodo no existe en el DOM compilado o no tiene representación en el
+  modelo de nodo; no se aplican en runtime.
+- Herencia de una clase de runtime hacia descendientes elemento, re-resolución
+  de `em`/`rem` en nodos ya materializados cuando cambia el font-size del
+  dueño o de la raíz, sombras con unidades relativas y radios por esquina.
+
+## Qué necesita el paso 3 (tokens en runtime)
+
+1. Exponer `TOKENS` (nombre -> valor ya sustituido) en la API de lectura.
+2. Resolver `var(--x)` en runtime para las declaraciones que lleguen como
+   token, o documentar que el formato siempre las sustituye en compilación.
+3. Decidir si un cambio de token recalcula los nodos con clases activas y cómo
+   se marca el dirty (misma clasificación que este paso).
+4. Tests de contrato para tokens ausentes/duplicados y de aplicación.
 
 ## Medición (documento real de 1.693 nodos)
 

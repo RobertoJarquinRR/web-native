@@ -59,6 +59,15 @@ wn_status wn_view_set_text(wn_view *view, const char *id, const char *text_utf8)
 wn_status wn_view_set_class(wn_view *view, const char *id, const char *class_name,
                             int enabled);
 
+/* Blob v8 class cascade (ABI 8, additive). Same contract as the public
+ * wn_node_set_class family; the app layer forwards to these. */
+wn_status wn_view_node_set_class(wn_view *view, wn_node_id node,
+                                 uint32_t class_id, int enabled);
+wn_status wn_view_node_set_class_name(wn_view *view, wn_node_id node,
+                                      const char *name, int enabled);
+wn_status wn_view_node_clear_classes(wn_view *view, wn_node_id node);
+uint64_t wn_view_node_class_mask(wn_view *view, wn_node_id node, int word);
+
 /* Dynamic UI (ABI v3) internal surface. wn_node_id values are the same opaque
  * handles exposed by include/webnative.h. */
 wn_node_id wn_view_find(wn_view *view, const char *name);

@@ -185,6 +185,14 @@ wn_core *wn_core_create(const wn_document *document)
     c->input_scroll = (float *)calloc(bytes, sizeof(float));
     c->class_count = (unsigned char *)calloc(bytes, sizeof(unsigned char));
     c->classes = (char **)calloc(bytes * WN_MAX_CLASSES, sizeof(char *));
+    c->class_state = (WnNodeClass *)calloc(bytes, sizeof(WnNodeClass));
+    c->class_base = (UiNode **)calloc(bytes, sizeof(UiNode *));
+    c->class_order_capacity =
+        document->class_rule_count > 0 ? document->class_rule_count : 0;
+    if (c->class_order_capacity > 0) {
+        c->class_order = (WnClassRuleOrder *)calloc(
+            (size_t)c->class_order_capacity, sizeof(WnClassRuleOrder));
+    }
     /* Reserved horizontal pair: allocated after the hot layout arrays so the
      * vertical pair and the rest of the arena keep their historical layout. */
     c->scroll_x = (float *)calloc(bytes, sizeof(float));
@@ -226,6 +234,8 @@ wn_core *wn_core_create(const wn_document *document)
         c->input_map == NULL || c->input_value == NULL || c->input_cursor == NULL ||
         c->input_anchor == NULL || c->input_scroll == NULL ||
         c->class_count == NULL || c->classes == NULL ||
+        c->class_state == NULL || c->class_base == NULL ||
+        (c->class_order_capacity > 0 && c->class_order == NULL) ||
     c->vertices == NULL || c->solid_batches == NULL ||
         c->glyph_vertices == NULL || c->glyph_batches == NULL ||
         c->image_vertices == NULL || c->image_batches == NULL ||
@@ -354,95 +364,6 @@ int wn_core_set_image_size(wn_core *core, int node, float width, float height)
     }
     n->image_width = width;
     n->image_height = height;
-    wn_model_mark_dirty(core);
-    return 0;
-}
-
-/* ABI v7: restore one horizontal/vertical inset pair (left/right or top/bottom)
- * from the compiled snapshot, including the percentage bits. */
-static void restore_inset_axis(UiNode *n, const WnNodeBase *base,
-                               int side, int opposite)
-{
-    unsigned int pair = (1u << side) | (1u << opposite) |
-                        (1u << (4 + side)) | (1u << (4 + opposite));
-    n->inset[side] = base->inset[side];
-    n->inset[opposite] = base->inset[opposite];
-    n->inset_mask = (n->inset_mask & ~pair) | (base->inset_mask & pair);
-}
-
-/* ABI v7: declare one inset side in px and clear the opposite side plus any
- * percentage flag on that axis, matching a CSS `left`/`top` declaration. */
-static void set_inset_axis(UiNode *n, int side, int opposite, float value)
-{
-    unsigned int clear = (1u << opposite) | (1u << (4 + opposite)) |
-                         (1u << (4 + side));
-    n->inset[side] = value;
-    n->inset_mask = (n->inset_mask & ~clear) | (1u << side);
-}
-
-/* ABI v7: runtime width/height override. A negative size (including WN_AUTO)
- * restores the compiled value for that axis, including a compiled percentage.
- * Explicit sizes must be finite and non-negative. */
-int wn_core_set_size(wn_core *core, int node, float width, float height)
-{
-    UiNode *n;
-    const WnNodeBase *base;
-    if (core == NULL || !wn_core_node_is_alive(core, node)) {
-        return -1;
-    }
-    if (!isfinite(width) || !isfinite(height)) {
-        return -1;
-    }
-    n = &core->nodes[node];
-    base = &core->base[node];
-    if (width < 0.0f) {
-        n->width = base->width;
-        n->width_pct = base->width_pct;
-    } else {
-        n->width = width;
-        n->width_pct = 0.0f;
-    }
-    if (height < 0.0f) {
-        n->height = base->height;
-        n->height_pct = base->height_pct;
-    } else {
-        n->height = height;
-        n->height_pct = 0.0f;
-    }
-    wn_model_mark_dirty(core);
-    return 0;
-}
-
-/* ABI v7: runtime left/top override for a positioned node. WN_AUTO restores
- * the compiled left/right pair on the horizontal axis and top/bottom on the
- * vertical one; an explicit value clears the opposite side and its percentage
- * flag. A static node has no containing-block offset to override, so it is
- * rejected instead of silently mutating an in-flow box. */
-int wn_core_set_position(wn_core *core, int node, float x, float y)
-{
-    UiNode *n;
-    const WnNodeBase *base;
-    if (core == NULL || !wn_core_node_is_alive(core, node)) {
-        return -1;
-    }
-    if (!isfinite(x) || !isfinite(y)) {
-        return -1;
-    }
-    n = &core->nodes[node];
-    if (n->position == R2_POSITION_STATIC) {
-        return 1;
-    }
-    base = &core->base[node];
-    if (x == WN_AUTO) {
-        restore_inset_axis(n, base, 3, 1);
-    } else {
-        set_inset_axis(n, 3, 1, x);
-    }
-    if (y == WN_AUTO) {
-        restore_inset_axis(n, base, 0, 2);
-    } else {
-        set_inset_axis(n, 0, 2, y);
-    }
     wn_model_mark_dirty(core);
     return 0;
 }
@@ -828,6 +749,9 @@ int wn_core_clone(wn_core *core, int template_node, int parent)
                 oom = 1;
             }
         }
+        if (wn_core_class_clone(core, src, dst) != 0) {
+            oom = 1;
+        }
         if (oom) {
             for (i = 0; i < count; ++i) {
                 wn_model_arena_release(core, new_ids[i]);
@@ -999,6 +923,9 @@ void wn_core_destroy(wn_core *core)
     wn_text_atlas_destroy(core->text_atlas);
     wn_free_(core->classes);
     wn_free_(core->class_count);
+    wn_free_(core->class_state);
+    wn_free_(core->class_base);
+    wn_free_(core->class_order);
     wn_free_(core->vertices);
     wn_free_(core->solid_batches);
     wn_free_(core->glyph_vertices);
