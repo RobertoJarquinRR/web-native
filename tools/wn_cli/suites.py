@@ -75,7 +75,7 @@ PINNED_BLOBS = {
     # Extended state fixture: nth-child, focus-visible/within, state weight,
     # ellipsis (blob v6 additive, d3d11 + wgpu).
     "state_ext": "a914384fabe4226a574cbe2f4b295f897fc973856de8bbb8cccbda19a245e037",
-    # Media fixture: kind 6 video nodes + the optional media section (blob v7).
+    # Media fixture: kind 6 video nodes + the optional media section (blob v8).
     "media": "75d2580c32478cee85123947361518eb7c5ca0a4c2ecbecd02ecf0338f96f0d9",
 }
 
@@ -1711,7 +1711,7 @@ def run_blob() -> int:
         CORE_LIBS,
     )
     _expect(_run(input_exe, [str(input_blob)], out), ["blob_test: PASS"], "input blob test")
-    log_info("blob v7: PASS")
+    log_info("blob v8: PASS")
     return 0
 
 
@@ -1735,7 +1735,7 @@ def run_media() -> int:
     libs = runtime_libs()
     objects = [runtime / item for item in CORE_SOURCES]
 
-    log_step("media: blob v7 media section + malformed inputs")
+    log_step("media: blob v8 media section + malformed inputs")
     blob_exe = out / "media_blob_test.exe"
     _compile(blob_exe, [suite / "media_blob_test.c", *objects], includes,
              CORE_LIBS)
@@ -2166,7 +2166,7 @@ def run_layout_conformance() -> int:
         raise CliError("frontend-rust.exe is missing; run: wn-cli frontend build")
 
     log_step("layout conformance: run the vendored Taffy corpus")
-    _python(
+    text = _python(
         suite / "verify_conformance.py",
         [
             "--suite", str(suite),
@@ -2175,6 +2175,13 @@ def run_layout_conformance() -> int:
             "--runtime", str(exe),
         ],
         cwd=suite,
+    )
+    # Ratchet: the score may only go up. Raising it is a deliberate re-pin in
+    # the same commit as the layout fix; a drop fails the gate.
+    _expect(
+        text,
+        ["layout conformance: 104/180 passed, 1102 skipped, 76 failed"],
+        "layout conformance score",
     )
     log_info("layout conformance: report written to out/report.md")
     return 0
@@ -2187,7 +2194,7 @@ SUITES = {
     "input": ("text input v1 (caret, selection, clipboard, ABI demo)", run_input),
     "offscreen": ("offscreen vtable (d3d11 vs wgpu readback)", run_offscreen),
     "text": ("runtime text v0 (contracts on the fake backend + DirectWrite smoke)", run_text),
-    "blob": ("blob v7 (.wnui load, layout and pixels)", run_blob),
+    "blob": ("blob v8 (.wnui load, layout and pixels)", run_blob),
     "media": ("media v1 E5a (worker, Media Foundation, RGBA sink)", run_media),
     "dump": ("wnui-dump debug projection (text/JSON/errors)", run_dump),
     "layout_conformance": (

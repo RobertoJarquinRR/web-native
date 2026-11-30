@@ -39,7 +39,7 @@ def cmd_all(args: argparse.Namespace) -> int:
     log_step("suite 8/12: runtime text")
     suites.run_suite("text")
 
-    log_step("suite 9/12: blob v7")
+    log_step("suite 9/12: blob v8")
     suites.run_suite("blob")
 
     log_step("suite 10/12: media v1 phase A")
