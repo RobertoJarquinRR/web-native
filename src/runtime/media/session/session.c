@@ -90,6 +90,8 @@ void wn_media_node_reset(wn_core *core, WnMediaNode *m)
     m->state = WN_MEDIA_STATE_IDLE;
     m->error = WN_MEDIA_OK;
     m->position_us = 0;
+    m->pending_start_us = 0;
+    m->has_pending_start = 0;
     m->duration_us = 0;
     m->stream_flags = 0;
     m->auto_open = 0;
@@ -108,6 +110,10 @@ void wn_media_session_fail(wn_core *core, int node, WnMediaNode *m, int status,
     m->error = status;
     m->auto_open = 0;
     m->position_us = 0;
+    /* A failed open consumes the IDLE start: the next attempt must not
+     * silently resume at a position the host asked for another attempt. */
+    m->pending_start_us = 0;
+    m->has_pending_start = 0;
     m->control_drag = 0;
     wn_media_event_push(core, node, WN_MEDIA_EVENT_ERROR, WN_MEDIA_STATE_ERROR,
                         status, m->position_us, m->duration_us, detail);
@@ -271,7 +277,10 @@ void wn_media_begin_open(wn_core *core, int node, WnMediaNode *m)
     wn_media_release_texture(core, m);
     m->state = WN_MEDIA_STATE_OPENING;
     m->error = WN_MEDIA_OK;
-    m->position_us = 0;
+    /* An explicit IDLE seek is the start position of this session; the
+     * flag stays set until the open applies it (thread_sync in worker
+     * mode, inline below otherwise). */
+    m->position_us = m->has_pending_start ? m->pending_start_us : 0;
     m->duration_us = 0;
     m->stream_flags = 0;
     m->intrinsic_w = 0.0f;
@@ -361,13 +370,44 @@ void wn_media_begin_open(wn_core *core, int node, WnMediaNode *m)
     }
     wn_media_apply_open_info(core, m, &info);
     s->hardware_decode = wn_media_diag_hardware();
+    if (m->has_pending_start) {
+        /* 3.9: the IDLE seek is the start position. Seek before decoding so
+         * the first frame comes from the target, not from zero. */
+        int64_t start_us = m->pending_start_us;
+        if (m->duration_us > 0 && start_us > m->duration_us) {
+            start_us = m->duration_us;
+        }
+        if (start_us > 0 && s->ops != NULL) {
+            wn_media_status seek_status = WN_MEDIA_OK;
+            if (s->ops->flush != NULL) {
+                s->ops->flush(s->context, s->session);
+            }
+            if (s->ops->seek != NULL) {
+                seek_status =
+                    s->ops->seek(s->context, s->session, start_us, 0);
+            }
+            if (seek_status != WN_MEDIA_OK &&
+                seek_status != WN_MEDIA_AGAIN &&
+                seek_status != WN_MEDIA_CANCELLED) {
+                wn_media_session_fail(core, node, m, (int)seek_status,
+                                      "media seek failed on open");
+                return;
+            }
+            wn_media_clear_queue(s);
+            s->serial += 1;
+            s->eof = 0;
+        }
+        m->position_us = start_us;
+        m->pending_start_us = 0;
+        m->has_pending_start = 0;
+    }
     m->state = WN_MEDIA_STATE_PAUSED;
     now_us = wn_core_media_now_us(core);
-    s->anchor_position_us = 0;
+    s->anchor_position_us = m->position_us;
     s->anchor_wall_us = now_us;
-    s->last_progress_position_us = 0;
+    s->last_progress_position_us = m->position_us;
     wn_media_event_push(core, node, WN_MEDIA_EVENT_OPENED, m->state,
-                        WN_MEDIA_OK, 0, m->duration_us, detail);
+                        WN_MEDIA_OK, m->position_us, m->duration_us, detail);
     wn_media_core_dirty(core);
 
     if (wn_media_core_autoplay(core, node)) {

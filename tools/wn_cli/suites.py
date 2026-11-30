@@ -1788,7 +1788,7 @@ def run_media() -> int:
     )
     session_text = _run(session_exe, [str(blob)], out)
     _expect(session_text, ["media_session_test: PASS"], "media session test")
-    _expect_checks(session_text, "media_session_test", 46)
+    _expect_checks(session_text, "media_session_test", 53)
 
     log_step("media: worker thread session (open/play/seek/loop/EOF/close)")
     thread_exe = out / "media_thread_test.exe"

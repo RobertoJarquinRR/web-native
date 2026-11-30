@@ -1,7 +1,5 @@
 # Media roadmap after E4
 
-> **Status:** E3a (video element, blob v7, media ABI), E4 (inline session,
-> `media_test`, RGBA sink), **E5a (per-session worker + Media Foundation
 > **Status:** E3a (video element, blob v7, media ABI), E4 (inline session, media_test, RGBA sink), E5a (worker + Media Foundation H.264), E5a1 (texture ring, BGRA, pooled decode, metrics), E5a.2 (one-shot snapshot), E5c (NV12/P010 planes, YUV shaders, D3D11VA import, rotation), E7a (SRT/WebVTT parser, cue index and lookup) and E8a (native video controls) are implemented. This document is the execution plan for the remaining media work.
 > `docs/media-v1.md` remains the contract; this file only sequences it.
 >
@@ -77,8 +75,9 @@ Implemented in this wave:
 
 - Per-session worker thread (`WN_MEDIA_THREADS=1`, product default) with the
   §3.6 ownership: provider calls only on the media thread, serial flush on seek,
-  decoded ring of 3, media→UI event ring of 64, 250 ms decode lead, and a 500 ms
-  close budget with detached workers counted in `media_thread_leaks`.
+  decoded ring of 6, media→UI event ring of 16 in the core (64 in the worker),
+  500 ms decode lead, and a 500 ms close budget with detached workers counted
+  in `media_thread_leaks`.
 - `WN_MEDIA_THREADS=0` inline mode remains the deterministic suite default;
   `media_thread_test` opts into the worker at runtime.
 - `media_mf` Windows provider: SourceReader on `FIRST_VIDEO_STREAM`, RGB32
