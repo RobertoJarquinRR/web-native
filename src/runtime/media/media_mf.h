@@ -15,8 +15,9 @@
 extern "C" {
 #endif
 
-/* Built-in provider vtable. Registered at WN_MEDIA_PRIORITY_COMPILED by
- * wn_media_registry_create() when the build defines WN_MEDIA_MF=1. */
+/* Built-in provider vtable. Registered at WN_MEDIA_PRIORITY_COMPILED by the
+ * product composition (media_composition.c) when the build defines
+ * WN_MEDIA_MF=1. */
 const wn_media_provider_ops *wn_media_mf_ops(void);
 void *wn_media_mf_context(void);
 

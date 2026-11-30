@@ -17,4 +17,3 @@ core_to_platform src/runtime/wn_core.h wn_ime.h IME routing is part of the core 
 document_to_core src/runtime/document/wn_document_internal.h wn_core.h document types reuse core node types
 media_to_core_internal src/runtime/media/media_controls.c core/wn_core_internal.h controls read core node state
 media_to_core_internal src/runtime/media/media_core.c core/wn_core_internal.h session reads core node state
-registry_to_mf src/runtime/media/media_registry.c media/media_mf.h registry registers MF directly

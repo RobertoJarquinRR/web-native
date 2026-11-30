@@ -13,10 +13,6 @@
 #include "wn_internal.h"
 #include "wn_media.h"
 
-#if defined(WN_MEDIA_MF) && WN_MEDIA_MF
-#  include "media/media_mf.h"
-#endif
-
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
@@ -57,19 +53,10 @@ static int registry_reserve(wn_media_registry *registry, int minimum)
 
 wn_media_registry *wn_media_registry_create(void)
 {
-    wn_media_registry *registry =
-        (wn_media_registry *)calloc(1, sizeof(*registry));
-#if defined(WN_MEDIA_MF) && WN_MEDIA_MF
-    if (registry != NULL) {
-        /* Optional built-in provider, below any host/plugin provider and above
-         * the always-present null terminator (§7.5). A failure here is not
-         * fatal: media_null remains the fallback. */
-        (void)wn_media_registry_add(registry, wn_media_mf_ops(),
-                                    wn_media_mf_context(),
-                                    WN_MEDIA_PRIORITY_COMPILED);
-    }
-#endif
-    return registry;
+    /* Provider-agnostic: the product composes compiled providers through
+     * media_composition.h, host code adds its own and media_null terminates the
+     * chain. */
+    return (wn_media_registry *)calloc(1, sizeof(wn_media_registry));
 }
 
 void wn_media_registry_destroy(wn_media_registry *registry)

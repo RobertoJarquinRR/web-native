@@ -63,6 +63,7 @@
       "src/runtime/tools/wn_dump.c"
     ],
     "view": [
+      "src/runtime/media_composition.c",
       "src/runtime/wn_view.c"
     ],
     "app": [
