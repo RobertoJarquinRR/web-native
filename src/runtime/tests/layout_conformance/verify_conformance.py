@@ -386,7 +386,12 @@ def write_report(
         "grid-placement",
     }
     grid_skips = sum(1 for result in results if result.get("reason") in grid_codes)
+    aspect_cases = [
+        result for result in results if "aspect-ratio" in result.get("features", [])
+    ]
     aspect_skips = sum(1 for result in results if result.get("reason") == "aspect-ratio")
+    aspect_run = sum(1 for result in aspect_cases if result["status"] != "skipped")
+    aspect_passed = sum(1 for result in aspect_cases if result["status"] == "passed")
     lines.append("### grid tracks")
     lines.append("")
     lines.append(
@@ -403,10 +408,22 @@ def write_report(
     lines.append("")
     lines.append("### aspect-ratio")
     lines.append("")
-    lines.append(
-        f"0 run, {aspect_skips} skipped. Blob v10 carries aspect-ratio, but layout"
-    )
-    lines.append("does not apply it yet, so the translator still cannot express these cases.")
+    if aspect_skips:
+        lines.append(
+            f"{aspect_run} run ({aspect_passed} passed), {aspect_skips} skipped. The"
+        )
+        lines.append(
+            "translator expresses the field, but some fixtures use a form outside the"
+        )
+        lines.append("v10 grammar and are listed by reason above.")
+    else:
+        lines.append(
+            f"{aspect_run} run, {aspect_passed} passed, 0 skipped. Blob v10 carries"
+        )
+        lines.append(
+            "aspect-ratio and layout resolves the auto axis in block, flex and absolute"
+        )
+        lines.append("positioning (min/max and box-sizing included).")
     lines.append("")
     lines.append("## Artifacts")
     lines.append("")

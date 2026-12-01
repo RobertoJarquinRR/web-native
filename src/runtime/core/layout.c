@@ -108,6 +108,31 @@ float wn_layout_clamp_height(const wn_core *c, int node, float height, float bas
     return fmaxf(height, 0.0f);
 }
 
+/* Blob v10: the declared width/height ratio, or 0 when the property is not
+ * declared. The loader already rejects a declared non-positive or non-finite
+ * ratio, so a positive value means "apply me". */
+static float node_ratio(const UiNode *n)
+{
+    return n->aspect_declared ? n->aspect_ratio : 0.0f;
+}
+
+/* Border-box height implied by an explicit, forced or percentage height; -1
+ * when the axis is auto (the ratio may then fill it). */
+static float definite_height(const UiNode *n, float forced_h,
+                             float parent_content_h)
+{
+    if (forced_h >= 0.0f) {
+        return forced_h;
+    }
+    if (n->height >= 0.0f) {
+        return n->height + WN_DECL_H(n);
+    }
+    if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
+        return parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
+    }
+    return -1.0f;
+}
+
 float layout_node(wn_core *c, int node, float origin_x, float origin_y,
                  float available_w, float parent_content_h,
                  int is_root, float forced_w, float forced_h)
@@ -133,7 +158,18 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         /* A corrupt kind keeps the historical block behaviour. */
         ops = wn_kind_ops(R2_NODE_BLOCK);
     }
-    if (forced_w >= 0.0f) {
+    const float ratio = node_ratio(n);
+    const float height_bbox = definite_height(n, forced_h, parent_content_h);
+    const int width_decl_auto = n->width < 0.0f && n->width_pct <= 0.0f;
+    float ratio_h = -1.0f;
+
+    if (ratio > 0.0f && width_decl_auto && height_bbox >= 0.0f &&
+        (forced_w < 0.0f || c->layout_no_bounds)) {
+        /* Blob v10: an auto width transfers from the definite height. During
+         * flex measurement a forced width is only the intrinsic-content hint,
+         * so the transferred size is the flex base size (CSS Flexbox 9.2). */
+        w = height_bbox * ratio;
+    } else if (forced_w >= 0.0f) {
         w = forced_w;   /* already a border-box width (grid/flex added padding) */
     } else if (n->width >= 0.0f) {
         w = n->width + WN_DECL_W(n);
@@ -151,6 +187,16 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
     if (!c->layout_no_bounds) {
         w = wn_layout_clamp_width(c, node, w, available_w);
     }
+    if (ratio > 0.0f && height_bbox < 0.0f) {
+        /* Blob v10: an auto height follows the used border-box width. The
+         * ratio is clamped by min/max (v9) before padding is removed; flex
+         * measurement suspends the clamp to read the unclamped base. */
+        float h = w / ratio;
+        if (!c->layout_no_bounds) {
+            h = wn_layout_clamp_height(c, node, h, parent_content_h);
+        }
+        ratio_h = h;
+    }
 
     const float pad_l = n->padding[3], pad_r = n->padding[1];
     const float pad_t = n->padding[0], pad_b = n->padding[2];
@@ -166,6 +212,11 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
     } else if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
         content_h = fmaxf(parent_content_h * n->height_pct * 0.01f -
                               (WN_BOX_SIZING(n) ? pad_t + pad_b : 0.0f), 0.0f);
+        definite_h = 1;
+    } else if (ratio_h >= 0.0f) {
+        /* The ratio produced a definite border-box height: children see its
+         * content box, exactly like a declared height. */
+        content_h = fmaxf(ratio_h - pad_t - pad_b, 0.0f);
         definite_h = 1;
     }
 
@@ -189,6 +240,8 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
             h = n->height + WN_DECL_H(n);
         } else if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
             h = parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
+        } else if (ratio_h >= 0.0f) {
+            h = ratio_h;
         } else {
             h = ops->auto_height(c, node, w, content_h);
         }
@@ -267,6 +320,8 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         h = n->height + WN_DECL_H(n);
     } else if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
         h = parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
+    } else if (ratio_h >= 0.0f) {
+        h = ratio_h;
     } else {
         h = content_used + pad_t + pad_b;
     }

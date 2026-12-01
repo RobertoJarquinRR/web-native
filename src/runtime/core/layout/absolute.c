@@ -188,18 +188,50 @@ static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *
     const float bottom = inset_value(n, 2, cb_h);
     const int width_auto = n->width < 0.0f && n->width_pct == 0.0f;
     const int height_auto = n->height < 0.0f && n->height_pct == 0.0f;
+    /* Blob v10: `aspect-ratio` participates in the absolute sizing equations.
+     * A definite width decides an auto height; an auto width with no
+     * left+right stretch transfers from a definite height (a declared
+     * percentage or the top+bottom equation). With both axes definite the
+     * ratio is ignored, as in CSS. */
+    const float ratio = n->aspect_declared ? n->aspect_ratio : 0.0f;
+    const int width_stretch = width_auto && has_left && has_right;
+    const int width_definite = !width_auto || width_stretch;
     float w_outer;
     float forced_h = -1.0f;
+    float height_bbox = -1.0f;
     float bx;
     float by;
     float scroll_dx = 0.0f;
     float scroll_dy = 0.0f;
     int position_by_bottom = 0;
 
-    if (width_auto && has_left && has_right) {
+    if (!height_auto) {
+        height_bbox = n->height >= 0.0f
+                          ? n->height + WN_DECL_H(n)
+                          : cb_h * n->height_pct * 0.01f + WN_DECL_H(n);
+    } else if (has_top && has_bottom &&
+               !(ratio > 0.0f && width_definite)) {
+        /* Top+bottom stretch resolves an auto height, unless a declared ratio
+         * makes the height follow the definite width (the over-constrained
+         * bottom is then ignored, as CSS does). */
+        forced_h = fmaxf(cb_h - top - bottom - n->margin[0] - n->margin[2], 0.0f);
+        height_bbox = forced_h;
+    }
+
+    if (width_stretch) {
         w_outer = fmaxf(cb_w - left - right - n->margin[1] - n->margin[3], 0.0f);
+    } else if (width_auto && ratio > 0.0f && height_bbox >= 0.0f) {
+        w_outer = height_bbox * ratio;
     } else if (width_auto) {
         w_outer = absolute_auto_width(c, node, cb_w);
+        if (ratio > 0.0f && w_outer <= 0.0f) {
+            /* Both axes auto with no content width: a min-height floor
+             * transfers to the width (CSS Sizing 4, transferred size). */
+            float min_h = wn_layout_min_height(c, node, cb_h);
+            if (min_h >= 0.0f) {
+                w_outer = (min_h + WN_DECL_H(n)) * ratio;
+            }
+        }
     } else if (n->width >= 0.0f) {
         w_outer = n->width + WN_DECL_W(n);
     } else {
@@ -208,10 +240,6 @@ static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *
     /* Blob v9: the used border-box width is clamped before a right/bottom
      * anchor derives its x, so max-width/min-width place the box correctly. */
     w_outer = wn_layout_clamp_width(c, node, w_outer, cb_w);
-
-    if (height_auto && has_top && has_bottom) {
-        forced_h = fmaxf(cb_h - top - bottom - n->margin[0] - n->margin[2], 0.0f);
-    }
 
     /* Insets place the margin edge; margins move the border box inside it. */
     if (has_left) {

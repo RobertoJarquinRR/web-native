@@ -730,6 +730,18 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                         float h = item_h[start + j];
                         float w;
                         int auto_cross = n->width < 0.0f && n->width_pct == 0.0f;
+                        /* Blob v10: an auto column main size with a ratio is
+                         * resolved from the used width (CSS Flexbox 9.2). The
+                         * measured base only matters when flexing changed it;
+                         * otherwise let layout_node transfer the ratio so a
+                         * cross min-width reaches the height too. */
+                        int ratio_main = n->aspect_declared &&
+                                         n->aspect_ratio > 0.0f &&
+                                         n->height < 0.0f && n->height_pct <= 0.0f;
+                        float forced_main =
+                            ratio_main && fabsf(h - base[j]) < 0.0001f
+                                ? -1.0f
+                                : h;
                         if (p->align == ALIGN_STRETCH && auto_cross) {
                             w = line_cross[l] - m_cs - m_ce;
                             if (w < 0.0f) {
@@ -737,13 +749,17 @@ static float layout_flex_children(wn_core *c, int parent, float content_x,
                             }
                             w = wn_layout_clamp_width(c, id, w, content_w);
                             layout_node(c, id, 0.0f, 0.0f, content_w,
-                                        content_h, 0, w, h);
+                                        content_h, 0, w, forced_main);
                         } else {
                             /* Keep the used cross size: an auto width here is
                              * the measured fit-content, not the block fill
                              * rule. */
                             layout_node(c, id, 0.0f, 0.0f, content_w,
-                                        content_h, 0, item_w[start + j], h);
+                                        content_h, 0, item_w[start + j],
+                                        forced_main);
+                        }
+                        if (ratio_main) {
+                            h = c->rects[id].h;
                         }
                         w = c->rects[id].w;
                         target_x = content_x + cross_origin +
