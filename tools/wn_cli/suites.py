@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Sequence
@@ -224,7 +226,14 @@ def _compile(
         raise CliError(f"compiler did not produce {exe}")
 
 
-def _run(exe: Path, arguments: Sequence[str], cwd: Path, env: dict[str, str] | None = None) -> str:
+def _run_capture(exe: Path, arguments: Sequence[str], cwd: Path,
+                  env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Runs a probe once and returns (exit code, stdout).
+
+    Combined stdout/stderr are echoed line by line so a failure is never
+    hidden; the exit code is returned instead of raised so the caller can
+    classify a wall-clock budget miss (see _run_probe).
+    """
     merged = None
     if env:
         merged = dict(os.environ)
@@ -239,9 +248,14 @@ def _run(exe: Path, arguments: Sequence[str], cwd: Path, env: dict[str, str] | N
     for line in (completed.stdout + completed.stderr).splitlines():
         if line.strip():
             log_info(line.rstrip())
-    if completed.returncode != 0:
-        raise CliError(f"{exe.name} exited {completed.returncode}")
-    return completed.stdout
+    return completed.returncode, completed.stdout
+
+
+def _run(exe: Path, arguments: Sequence[str], cwd: Path, env: dict[str, str] | None = None) -> str:
+    code, text = _run_capture(exe, arguments, cwd, env)
+    if code != 0:
+        raise CliError(f"{exe.name} exited {code}")
+    return text
 
 
 def _run_logged(exe: Path, arguments: Sequence[str], cwd: Path,
@@ -252,46 +266,43 @@ def _run_logged(exe: Path, arguments: Sequence[str], cwd: Path,
     return text
 
 
-def _retry_timed(label: str, action, attempts: int = 2) -> None:
-    """Repeats a step whose verdict includes a wall-clock budget.
+_CHECK_RE = re.compile(r"^\s*\[(ok|FAIL)\]\s+(.+?)\s*$")
 
-    These probes are correct on an idle machine; another gate compiling on the
-    same host can push one frame over budget. Every attempt is printed through
-    _run/_python and the last failure is raised, so a real regression still
-    fails the gate. Same policy as AGENTS.md's media_thread_test note.
+
+def _failed_labels(text: str) -> list[str]:
+    """Labels of the checks a probe printed as [FAIL], in order."""
+    failures = []
+    for line in text.splitlines():
+        match = _CHECK_RE.match(line)
+        if match is not None and match.group(1) == "FAIL":
+            failures.append(match.group(2))
+    return failures
+
+
+def _run_probe(exe: Path, arguments: Sequence[str], cwd: Path,
+               label: str, timing_only: set[str],
+               env: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """Runs a probe once; timing-only failures are reported, not raised.
+
+    The correctness gate (`test all`) runs every probe exactly once so its
+    structural checks still gate. A failure whose label is a wall-clock budget
+    in `timing_only` is printed as a warning and returned to the caller, which
+    only checks the reported check count; `test perf` runs the same binary and
+    requires every budget. There is no rerun on either path, so a real
+    regression keeps failing the gate that owns it.
     """
-    for attempt in range(1, attempts + 1):
-        try:
-            action()
-            return
-        except CliError:
-            if attempt == attempts:
-                raise
-            log_warn(f"{label}: wall-clock budget missed under machine load; "
-                     f"re-measuring (attempt {attempt + 1}/{attempts})")
-
-
-def _run_logged_with_retry(exe: Path, arguments: Sequence[str], cwd: Path,
-                           log_path: Path, label: str,
-                           attempts: int = 3) -> str:
-    """Reruns a probe that depends on a machine-global, transient resource.
-
-    The input ABI demo copies/pastes through the OS clipboard. Windows opens
-    that clipboard for a few milliseconds right after every write (clipboard
-    history captures the new item), so the demo's own immediate read can be
-    refused with ERROR_ACCESS_DENIED. That is a property of the machine, not of
-    the artifact tree, and a rerun is the documented policy for a
-    resource-sensitive probe (see AGENTS.md, media_thread_test): every attempt
-    is printed and the last failure is raised, never hidden.
-    """
-    for attempt in range(1, attempts + 1):
-        try:
-            return _run_logged(exe, arguments, cwd, log_path)
-        except CliError:
-            if attempt == attempts:
-                raise
-            log_warn(f"{label}: attempt {attempt}/{attempts} failed; retrying "
-                     "(machine-global clipboard was busy)")
+    code, text = _run_capture(exe, arguments, cwd, env)
+    failures = _failed_labels(text)
+    unexpected = [name for name in failures if name not in timing_only]
+    if code != 0 and not failures:
+        raise CliError(f"{label} exited {code} without a check failure")
+    if unexpected:
+        raise CliError(f"{label} failed: " + "; ".join(unexpected))
+    if code != 0:
+        for name in failures:
+            log_warn(f"{label}: wall-clock budget missed on this machine: "
+                     f"{name!r} (reported here, enforced by `wn-cli test perf`)")
+    return text, failures
 
 
 def _python(script: Path, arguments: Sequence[str], cwd: Path) -> str:
@@ -1280,6 +1291,31 @@ def _expect_checks(text: str, label: str, minimum: int) -> None:
         raise CliError(f"{label} ran only {count} checks (expected at least {minimum})")
 
 
+def _expect_tolerated_checks(text: str, label: str, minimum: int,
+                              failed: int) -> None:
+    """Requires `<label>: FAIL (N checks, M failed)` from a timing-only miss.
+
+    The probe still ran every check; only the wall-clock budgets in
+    TIMING_ONLY_CHECKS were allowed to fail. The count floor keeps a deleted
+    probe from shrinking the suite silently.
+    """
+    pattern = re.compile(
+        rf"^{re.escape(label)}: FAIL \((\d+) checks, (\d+) failed\)$")
+    for line in text.splitlines():
+        match = pattern.match(line.strip())
+        if match is None:
+            continue
+        count, failures = int(match.group(1)), int(match.group(2))
+        if count < minimum:
+            raise CliError(f"{label} ran only {count} checks "
+                           f"(expected at least {minimum})")
+        if failures != failed:
+            raise CliError(f"{label} reported {failures} failed checks but "
+                           f"{failed} timing-only labels were recorded")
+        return
+    raise CliError(f"{label} did not report a FAIL check summary")
+
+
 def _expect_reported_checks(text: str, label: str, minimum: int) -> None:
     """Requires the `<label>: N/M passed` summary with N == M and M >= minimum.
 
@@ -1836,23 +1872,148 @@ def run_blob() -> int:
     return 0
 
 
-def run_media() -> int:
+# Wall-clock budgets reported by the media probes. They are measurements of
+# the machine, not of the artifact: another gate compiling on the same host can
+# miss one without a regression. The labels are the exactly printed [ok] /
+# [FAIL] lines of the probe sources; the threshold text is for the report.
+#   * test all  - runs each probe once, reports a miss as perf-only, and does
+#                 not gate on it (structural checks still gate).
+#   * test perf - requires every budget (and every label) in this table.
+PERF_BUDGETS: dict[str, dict[str, str]] = {
+    "media_thread_test": {
+        "worker UI frames stay under 16 ms":
+            "worst UI frame <= 16.0 ms",
+        "close during decode returns in under 500 ms":
+            "close with a blocked read < 500 ms",
+        "close stops waiting at the 500 ms budget":
+            "detach wait >= 400 ms and < 700 ms",
+    },
+    "media_perf_test": {
+        "steady-state upload stays under 2 ms":
+            "upload_ms_last < 2.0 ms",
+    },
+    "media_bench": {
+        "sustained present rate is at least 29 fps":
+            "present_fps >= 29.0",
+        "decoded frames are not dropped before presentation":
+            "dropped_delta <= 2",
+        "a short forward seek is under 1.5 s":
+            "seek 2.5 s -> 5 s < 1500 ms",
+        "steady-state UI render frame is under 16 ms":
+            "worst UI render <= 16.0 ms",
+        "software NV12 upload typical frame is under 2 ms":
+            "upload_ms_last < 2.0 ms (software path)",
+        "software NV12 upload worst frame is under 8 ms":
+            "upload_ms_worst < 8.0 ms (software path)",
+    },
+    "media_mf_smoke": {
+        "at least 30 decoded frames were presented":
+            ">= 30 frames inside the 6 s deadline",
+        "worst render frame is under 16 ms":
+            "worst render <= 16.0 ms",
+    },
+}
+
+# Evaluated only when the decoder takes the software upload path; on a
+# D3D11VA machine the probe reports the import checks instead.
+PERF_CONDITIONAL = {
+    "media_bench": {
+        "software NV12 upload typical frame is under 2 ms",
+        "software NV12 upload worst frame is under 8 ms",
+    },
+}
+
+TIMING_ONLY_CHECKS: dict[str, set[str]] = {
+    probe: set(budgets) for probe, budgets in PERF_BUDGETS.items()
+}
+
+
+def _media_fixtures_dir() -> Path:
+    """Generated real-media fixtures (not shipped): override with WN_MEDIA_FIXTURES."""
+    override = os.environ.get("WN_MEDIA_FIXTURES")
+    if override:
+        return Path(override).expanduser()
+    return Path(tempfile.gettempdir()) / "opencode" / "media-fixtures"
+
+
+def _media_prepare(out: Path) -> tuple[Path, Path, list[Path], list[str]]:
+    """Emits the pinned media fixture blob; returns (blob, page, includes, libs)."""
     suite = _suite_dir("media")
-    out = _suite_out("media")
     page = _stage_page(suite / "page", out / "page")
     fixture = out / "fixture"
     fixture.mkdir(parents=True, exist_ok=True)
-    runtime = get_paths().runtime
-
     log_step("media: deterministic 300x150 poster")
     _python(suite / "make_poster.py", [str(page)], cwd=suite)
-
     log_step("media: frontend-rust --emit-blob (video element + media section)")
     blob = _blob_emit(page, fixture, 400, 640, True)
     _assert_pinned_blob("media", blob)
+    return blob, page, runtime_includes(fixture), runtime_libs()
 
-    includes = runtime_includes(fixture)
-    libs = runtime_libs()
+
+def _build_thread_test(out: Path, suite: Path, includes: Sequence[Path],
+                       runtime: Path) -> Path:
+    exe = out / "media_thread_test.exe"
+    _compile(
+        exe,
+        [suite / "media_thread_test.c", runtime / "media" / "media_test.c",
+         *[runtime / item for item in CORE_SOURCES]],
+        includes,
+        CORE_LIBS,
+    )
+    return exe
+
+
+def _build_perf_test(out: Path, suite: Path, includes: Sequence[Path],
+                     libs: Sequence[str], runtime: Path) -> Path:
+    exe = out / "media_perf_test.exe"
+    _compile(
+        exe,
+        [suite / "media_perf_test.c", runtime / "media" / "media_test.c",
+         *runtime_sources(skip_main=True)],
+        includes,
+        libs,
+    )
+    copy_wgpu_dll(out)
+    return exe
+
+
+def _build_bench(out: Path, suite: Path, includes: Sequence[Path],
+                 libs: Sequence[str], runtime: Path) -> Path:
+    exe = out / "media_bench.exe"
+    _compile(
+        exe,
+        [suite / "media_bench.c",
+         *runtime_sources(skip_main=True),
+         *[runtime / source for source in MEDIA_MF_SOURCES]],
+        includes,
+        [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
+        defines=["WN_MEDIA_MF=1"],
+    )
+    copy_wgpu_dll(out)
+    return exe
+
+
+def _build_mf_smoke(out: Path, suite: Path, includes: Sequence[Path],
+                    libs: Sequence[str], runtime: Path) -> Path:
+    exe = out / "media_mf_smoke.exe"
+    _compile(
+        exe,
+        [suite / "media_mf_smoke.c",
+         *runtime_sources(skip_main=True),
+         *[runtime / source for source in MEDIA_MF_SOURCES]],
+        includes,
+        [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
+        defines=["WN_MEDIA_MF=1"],
+    )
+    copy_wgpu_dll(out)
+    return exe
+
+
+def run_media() -> int:
+    suite = _suite_dir("media")
+    out = _suite_out("media")
+    runtime = get_paths().runtime
+    blob, page, includes, libs = _media_prepare(out)
     objects = [runtime / item for item in CORE_SOURCES]
 
     log_step("media: blob v8 media section + malformed inputs")
@@ -1911,21 +2072,17 @@ def run_media() -> int:
     _expect_checks(session_text, "media_session_test", 53)
 
     log_step("media: worker thread session (open/play/seek/loop/EOF/close)")
-    thread_exe = out / "media_thread_test.exe"
-    _compile(
-        thread_exe,
-        [suite / "media_thread_test.c", runtime / "media" / "media_test.c",
-         *objects],
-        includes,
-        CORE_LIBS,
+    thread_exe = _build_thread_test(out, suite, includes, runtime)
+    thread_text, thread_timed = _run_probe(
+        thread_exe, [str(blob)], out, "media thread test",
+        TIMING_ONLY_CHECKS["media_thread_test"],
     )
-    def measure_thread_session() -> None:
-        thread_text = _run(thread_exe, [str(blob)], out)
+    if thread_timed:
+        _expect_tolerated_checks(thread_text, "media_thread_test", 40,
+                                 len(thread_timed))
+    else:
         _expect(thread_text, ["media_thread_test: PASS"], "media thread test")
         _expect_checks(thread_text, "media_thread_test", 40)
-
-    # AGENTS.md: timing-sensitive; a single rerun is allowed, never hidden.
-    _retry_timed("media: thread session", measure_thread_session)
 
     log_step("media: E7a SRT/WebVTT parser, offsets and seek lookup")
     subs_exe = out / "subtitles_test.exe"
@@ -1941,41 +2098,31 @@ def run_media() -> int:
     _expect_checks(subs_text, "subtitles_test", 160)
 
     log_step("media: Media Foundation H.264 MP4 (worker + D3D11 offscreen)")
-    fixtures = Path(r"C:\Users\Rober\AppData\Local\Temp\opencode\media-fixtures")
+    fixtures = _media_fixtures_dir()
     mp4 = fixtures / "test-h264-aac.mp4"
     mkv = fixtures / "test-h264-aac.mkv"
     if not mp4.is_file() or not mkv.is_file():
         log_info(f"media MF smoke: SKIP (fixtures missing under {fixtures})")
     else:
-        mf_exe = out / "media_mf_smoke.exe"
-        _compile(
-            mf_exe,
-            [suite / "media_mf_smoke.c",
-             *runtime_sources(skip_main=True),
-             *[runtime / source for source in MEDIA_MF_SOURCES]],
-            includes,
-            [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
-            defines=["WN_MEDIA_MF=1"],
+        mf_exe = _build_mf_smoke(out, suite, includes, libs, runtime)
+        mf_text, mf_timed = _run_probe(
+            mf_exe, [str(mp4), str(mkv), str(out)], out,
+            "media MF smoke", TIMING_ONLY_CHECKS["media_mf_smoke"],
+            {"WN_RENDERER": "d3d11"},
         )
-        copy_wgpu_dll(out)
-        def measure_mf_smoke() -> None:
-            mf_text = _run(
-                mf_exe, [str(mp4), str(mkv), str(out)], out,
-                {"WN_RENDERER": "d3d11"},
+        if "media_mf_smoke: PASS" in mf_text:
+            _expect_reported_checks(
+                _python(suite / "verify_mf_frames.py",
+                        ["--dir", str(out)], cwd=suite),
+                "media MF frames", 6,
             )
-            if "media_mf_smoke: PASS" in mf_text:
-                _expect_reported_checks(
-                    _python(suite / "verify_mf_frames.py",
-                            ["--dir", str(out)], cwd=suite),
-                    "media MF frames", 6,
-                )
-            elif "media_mf_smoke: SKIP" in mf_text:
-                log_info("media MF smoke: SKIP (MF or the H.264 codec is unavailable)")
-            else:
-                raise CliError("media_mf_smoke did not report PASS or SKIP")
-
-        # The frame budget inside the smoke is wall-clock: re-take on load.
-        _retry_timed("media: MF smoke", measure_mf_smoke, attempts=3)
+        elif "media_mf_smoke: SKIP" in mf_text:
+            log_info("media MF smoke: SKIP (MF or the H.264 codec is unavailable)")
+        elif mf_timed:
+            _expect_tolerated_checks(mf_text, "media_mf_smoke", 18,
+                                     len(mf_timed))
+        else:
+            raise CliError("media_mf_smoke did not report PASS or SKIP")
 
         # E5a1 measured playback. Only real generated fixtures: 10 s H.264 at
         # 1920x1080/30 and 1280x720/30. Reports FPS, decode/upload/seek ms.
@@ -1983,40 +2130,27 @@ def run_media() -> int:
         bench_720 = fixtures / "bench-720p.mp4"
         if bench_1080.is_file() and bench_720.is_file():
             log_step("media: E5a1 benchmark (1080p/720p, D3D11 offscreen)")
-            bench_exe = out / "media_bench.exe"
-            _compile(
-                bench_exe,
-                [suite / "media_bench.c",
-                 *runtime_sources(skip_main=True),
-                 *[runtime / source for source in MEDIA_MF_SOURCES]],
-                includes,
-                [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
-                defines=["WN_MEDIA_MF=1"],
-            )
-            copy_wgpu_dll(out)
-
-            def measure_benchmark() -> None:
-                for fixture, label in ((bench_1080, "1080p"), (bench_720, "720p")):
-                    bench_dir = out / f"bench-{label}"
-                    bench_dir.mkdir(parents=True, exist_ok=True)
-                    bench_text = _run(
-                        bench_exe, [str(fixture), str(bench_dir), "3"], out,
-                        {"WN_RENDERER": "d3d11"},
-                    )
-                    for line in bench_text.splitlines():
-                        if "[metric]" in line or "media_bench:" in line:
-                            log_info(line.strip())
-                    _expect(bench_text, ["media_bench: PASS"],
-                            f"media benchmark ({label})")
-                _expect_reported_checks(
-                    _python(suite / "verify_media_bench.py",
-                            ["--dir", str(out)], cwd=suite),
-                    "media bench frames", 12,
+            bench_exe = _build_bench(out, suite, includes, libs, runtime)
+            for fixture, tag in ((bench_1080, "1080p"), (bench_720, "720p")):
+                bench_dir = out / f"bench-{tag}"
+                bench_dir.mkdir(parents=True, exist_ok=True)
+                bench_text, bench_timed = _run_probe(
+                    bench_exe, [str(fixture), str(bench_dir), "3"], out,
+                    f"media benchmark ({tag})",
+                    TIMING_ONLY_CHECKS["media_bench"],
+                    {"WN_RENDERER": "d3d11"},
                 )
-
-            # The benchmark asserts wall-clock budgets (16 ms UI frame); another
-            # gate on the same machine can push a single frame over budget.
-            _retry_timed("media: E5a1 benchmark", measure_benchmark, attempts=3)
+                if bench_timed:
+                    _expect_tolerated_checks(
+                        bench_text, "media_bench", 0, len(bench_timed))
+                else:
+                    _expect(bench_text, ["media_bench: PASS"],
+                            f"media benchmark ({tag})")
+            _expect_reported_checks(
+                _python(suite / "verify_media_bench.py",
+                        ["--dir", str(out)], cwd=suite),
+                "media bench frames", 12,
+            )
         else:
             log_info(f"media bench: SKIP (fixtures missing under {fixtures})")
 
@@ -2058,21 +2192,16 @@ def run_media() -> int:
             log_info(f"media snapshot: SKIP (fixtures missing under {fixtures})")
 
     log_step("media: E5a1 texture ring, BGRA path, queue and seek metrics")
-    perf_exe = out / "media_perf_test.exe"
-    _compile(
-        perf_exe,
-        [suite / "media_perf_test.c", runtime / "media" / "media_test.c",
-         *runtime_sources(skip_main=True)],
-        includes,
-        libs,
+    perf_exe = _build_perf_test(out, suite, includes, libs, runtime)
+    perf_text, perf_timed = _run_probe(
+        perf_exe, [str(out)], out, "media perf test",
+        TIMING_ONLY_CHECKS["media_perf_test"], {"WN_RENDERER": "d3d11"},
     )
-    copy_wgpu_dll(out)
-    def measure_perf() -> None:
-        perf_text = _run(perf_exe, [str(out)], out, {"WN_RENDERER": "d3d11"})
+    if perf_timed:
+        _expect_tolerated_checks(perf_text, "media_perf_test", 0,
+                                 len(perf_timed))
+    else:
         _expect(perf_text, ["media_perf_test: PASS"], "media perf test")
-
-    # The ring upload budget is 2 ms of wall clock.
-    _retry_timed("media: perf ring", measure_perf, attempts=3)
     _expect_reported_checks(
         _python(suite / "verify_media_bgra.py", ["--dir", str(out)], cwd=suite),
         "media BGRA frame", 7,
@@ -2256,6 +2385,115 @@ def run_media() -> int:
         log_info(f"media: {backend} png {png}")
 
     log_info("media v1 E5a: PASS")
+    return 0
+
+
+def _perf_report(probe: str, text: str, budgets: dict[str, str],
+                 conditional: set[str]) -> list[str]:
+    """Prints one row per wall-clock budget and returns the failures."""
+    seen: dict[str, bool] = {}
+    for line in text.splitlines():
+        match = _CHECK_RE.match(line)
+        if match is not None:
+            seen[match.group(2)] = match.group(1) == "ok"
+    failures = []
+    for label, threshold in budgets.items():
+        if label not in seen:
+            if label in conditional:
+                log_info(f"[perf] {probe}: {threshold} -> n/a (hardware path)")
+                continue
+            log_info(f"[perf] {probe}: {threshold} -> MISSING")
+            failures.append(f"{probe}: budget check disappeared: {label!r}")
+            continue
+        ok = seen[label]
+        log_info(f"[perf] {probe}: {threshold} -> {'ok' if ok else 'FAIL'}")
+        if not ok:
+            failures.append(f"{probe}: {threshold}")
+    return failures
+
+
+def run_perf() -> int:
+    """Runs the wall-clock budgets that the correctness gate must not own.
+
+    Every probe is the same binary the media suite builds; nothing here is
+    rerun. A miss is a measurement of this machine, so a loaded host fails this
+    gate with the numbers printed. Structural checks and pixels stay in
+    `test all`.
+    """
+    suite = _suite_dir("media")
+    out = _suite_out("perf")
+    runtime = get_paths().runtime
+    blob, _, includes, libs = _media_prepare(out)
+    fixtures = _media_fixtures_dir()
+    failures: list[str] = []
+    probes = 0
+
+    def probe(name: str, exe: Path, arguments: Sequence[str], cwd: Path,
+              env: dict[str, str] | None = None,
+              allow_skip: bool = False) -> None:
+        nonlocal probes
+        probes += 1
+        code, text = _run_capture(exe, arguments, cwd, env)
+        if allow_skip and f"{name}: PASS" not in text:
+            skip_line = next((line.strip() for line in text.splitlines()
+                              if f"{name}: SKIP" in line), None)
+            if skip_line is not None:
+                log_info(f"[perf] {name}: {skip_line}")
+                return
+        local = _perf_report(name, text, PERF_BUDGETS[name],
+                             PERF_CONDITIONAL.get(name, set()))
+        if code != 0 and not local:
+            local.append(f"{name}: exited {code} without a budget miss")
+        if code != 0 and f"{name}: PASS" not in text:
+            log_warn(f"[perf] {name}: probe did not report PASS")
+        failures.extend(local)
+
+    log_step("perf: worker session UI frame and close budgets")
+    probe("media_thread_test",
+          _build_thread_test(out, suite, includes, runtime), [str(blob)], out)
+
+    log_step("perf: texture-ring upload budget")
+    probe("media_perf_test",
+          _build_perf_test(out, suite, includes, libs, runtime), [str(out)],
+          out, {"WN_RENDERER": "d3d11"})
+
+    mp4 = fixtures / "test-h264-aac.mp4"
+    mkv = fixtures / "test-h264-aac.mkv"
+    if mp4.is_file() and mkv.is_file():
+        log_step("perf: Media Foundation render budget")
+        probe("media_mf_smoke",
+              _build_mf_smoke(out, suite, includes, libs, runtime),
+              [str(mp4), str(mkv), str(out)], out,
+              {"WN_RENDERER": "d3d11"}, allow_skip=True)
+    else:
+        log_info(f"[perf] media_mf_smoke: SKIP (fixtures missing under {fixtures})")
+
+    bench_1080 = fixtures / "bench-1080p.mp4"
+    bench_720 = fixtures / "bench-720p.mp4"
+    if bench_1080.is_file() and bench_720.is_file():
+        log_step("perf: E5a1 benchmark windows (1080p/720p, D3D11 offscreen)")
+        bench_exe = _build_bench(out, suite, includes, libs, runtime)
+        for fixture, tag in ((bench_1080, "1080p"), (bench_720, "720p")):
+            bench_dir = out / f"bench-{tag}"
+            bench_dir.mkdir(parents=True, exist_ok=True)
+            probe("media_bench", bench_exe, [str(fixture), str(bench_dir), "3"],
+                  out, {"WN_RENDERER": "d3d11"}, allow_skip=True)
+        _expect_reported_checks(
+            _python(suite / "verify_media_bench.py",
+                    ["--dir", str(out)], cwd=suite),
+            "media bench frames", 12,
+        )
+    else:
+        log_info(f"[perf] media_bench: SKIP (fixtures missing under {fixtures})")
+
+    log_info(f"[perf] {probes} probes, {sum(len(item) for item in PERF_BUDGETS.values())} "
+             "wall-clock budgets")
+    if failures:
+        log_warn("[perf] this gate measures wall-clock time: a failure here can "
+                 "mean the machine was loaded, not that the engine regressed. "
+                 "Correctness is gated by 'wn-cli test all'.")
+        raise CliError("perf budgets failed: " + " | ".join(failures))
+    log_info("[perf] all wall-clock budgets met")
     return 0
 
 
