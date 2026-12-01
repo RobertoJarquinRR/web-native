@@ -745,3 +745,55 @@ WN_API wn_status wn_media_snapshot_file(const char *path_utf8,
     }
     return media_snapshot_status(media);
 }
+
+/* ---------------------------------------------------- E7b overlay snapshot */
+/* The view resolves the active cues on the UI thread and stores the composed
+ * UTF-8 block on the node; paint reads it back through the same accessor. The
+ * pointer is borrowed from the view and replaced on the next resolve. */
+void wn_core_media_set_subtitle_text(wn_core *core, int node, const char *text,
+                                     uint32_t length, int active)
+{
+    WnMediaNode *m;
+    if (core == NULL || !wn_core_node_is_video(core, node)) {
+        return;
+    }
+    m = wn_media_core_media(core, node);
+    if (m == NULL) {
+        return;
+    }
+    if (!active || text == NULL || length == 0u) {
+        m->subtitle_text = NULL;
+        m->subtitle_text_length = 0;
+        m->subtitle_active = 0;
+        return;
+    }
+    m->subtitle_text = text;
+    m->subtitle_text_length = length;
+    m->subtitle_active = 1;
+}
+
+int wn_core_media_subtitle_text(const wn_core *core, int node,
+                                const char **text, uint32_t *length)
+{
+    const WnMediaNode *m;
+    if (text != NULL) {
+        *text = NULL;
+    }
+    if (length != NULL) {
+        *length = 0;
+    }
+    if (core == NULL || !wn_core_node_is_video(core, node)) {
+        return 0;
+    }
+    m = wn_media_core_media_const(core, node);
+    if (m == NULL || !m->subtitle_active || m->subtitle_text == NULL) {
+        return 0;
+    }
+    if (text != NULL) {
+        *text = m->subtitle_text;
+    }
+    if (length != NULL) {
+        *length = m->subtitle_text_length;
+    }
+    return 1;
+}

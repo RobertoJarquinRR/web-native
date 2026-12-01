@@ -330,6 +330,53 @@ int main(void)
     check("media controls reject a dead handle",
           wn_view_media_open(view, WN_NODE_INVALID) == WN_ERR_INVALID_ARGUMENT);
 
+    /* E7b: host-added sidecars are live at ABI 8 (additive, no blob). */
+    {
+        static const char srt[] =
+            "1\n00:00:00,000 --> 00:00:02,000\nHi\n";
+        FILE *file = fopen("abi_subtitle.srt", "wb");
+        int written = file != NULL &&
+                      fwrite(srt, 1, sizeof(srt) - 1, file) == sizeof(srt) - 1;
+        if (file != NULL) {
+            fclose(file);
+        }
+        check("subtitle fixture writes", written);
+    }
+    check("add_subtitle is live",
+          wn_view_media_add_subtitle(view, video, "abi_subtitle.srt", "en",
+                                     "English", 1) == WN_OK);
+    check("subtitle count and default selection",
+          wn_view_media_subtitle_count(view, video) == 1 &&
+              wn_view_media_subtitle_selected(view, video) == 0);
+    check("select_subtitle validates the index",
+          wn_view_media_select_subtitle(view, video, 4) ==
+              WN_ERR_INVALID_ARGUMENT);
+    check("select_subtitle -1 turns them off",
+          wn_view_media_select_subtitle(view, video, -1) == WN_OK &&
+              wn_view_media_subtitle_selected(view, video) == -1);
+    check("select_subtitle turns them back on",
+          wn_view_media_select_subtitle(view, video, 0) == WN_OK &&
+              wn_view_media_subtitle_selected(view, video) == 0);
+    check("set_subtitle_delay is live",
+          wn_view_media_set_subtitle_delay(view, video, 250) == WN_OK);
+    check("clear_subtitles drops the track",
+          wn_view_media_clear_subtitles(view, video) == WN_OK &&
+              wn_view_media_subtitle_count(view, video) == 0 &&
+              wn_view_media_subtitle_selected(view, video) == -1);
+    check("a sidecar needs a video node",
+          wn_view_media_add_subtitle(view, root, "abi_subtitle.srt", NULL,
+                                     NULL, 0) == WN_ERR_UNSUPPORTED &&
+              wn_view_media_subtitle_count(view, root) == -1);
+    check("a sidecar needs a live handle",
+          wn_view_media_add_subtitle(view, WN_NODE_INVALID, "abi_subtitle.srt",
+                                     NULL, NULL, 0) ==
+              WN_ERR_INVALID_ARGUMENT &&
+              wn_view_media_subtitle_selected(view, WN_NODE_INVALID) == -2);
+    check("re-add before the document replacement",
+          wn_view_media_add_subtitle(view, video, "abi_subtitle.srt", NULL,
+                                     NULL, 1) == WN_OK &&
+              wn_view_media_subtitle_count(view, video) == 1);
+
     /* Deterministic order: descending priority, registration order for ties,
      * media_null always last. */
     check("register compiled provider",
@@ -370,6 +417,9 @@ int main(void)
               wn_core_media_provider_count(wn_view_core(view)) == 5);
     check("replacement keeps media_null last",
           wn_core_media_provider_is_null(wn_view_core(view), 4));
+    check("replacement clears the host sidecars",
+          wn_view_media_subtitle_count(view, video) == 0 &&
+              wn_view_media_subtitle_selected(view, video) == -1);
 
     /* With a registered provider whose probe does not claim the file, the
      * chain still ends in media_null: the typed "no codec" path. */
@@ -437,9 +487,24 @@ int main(void)
             wn_app_on_media_event;
         wn_status (*state_fn)(wn_app *, wn_node_id, wn_media_state_info *) =
             wn_node_media_get_state;
+        wn_status (*add_sub_fn)(wn_app *, wn_node_id, const char *,
+                                const char *, const char *, int) =
+            wn_node_media_add_subtitle;
+        wn_status (*clear_subs_fn)(wn_app *, wn_node_id) =
+            wn_node_media_clear_subtitles;
+        int (*count_subs_fn)(wn_app *, wn_node_id) =
+            wn_node_media_subtitle_count;
+        wn_status (*select_sub_fn)(wn_app *, wn_node_id, int32_t) =
+            wn_node_media_select_subtitle;
+        int (*selected_sub_fn)(wn_app *, wn_node_id) =
+            wn_node_media_subtitle_selected;
         check("public media symbols are present",
-              open_fn != NULL && events_fn != NULL && state_fn != NULL);
+              open_fn != NULL && events_fn != NULL && state_fn != NULL &&
+                  add_sub_fn != NULL && clear_subs_fn != NULL &&
+                  count_subs_fn != NULL && select_sub_fn != NULL &&
+                  selected_sub_fn != NULL);
     }
+    remove("abi_subtitle.srt");
 
     if (failures != 0) {
         printf("media_abi_test: FAIL (%d checks, %d failed)\n", checks,

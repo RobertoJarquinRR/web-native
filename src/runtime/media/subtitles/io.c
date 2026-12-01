@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "webnative.h"
 #include "wn_internal.h"
 
 #if defined(_WIN32)
@@ -17,16 +18,20 @@
 #include <windows.h>
 #endif
 
-wn_subtitles *wn_subtitles_load_file(const char *path_utf8)
+wn_subtitle_load_status wn_subtitles_load_file_ex(const char *path_utf8,
+                                                  wn_subtitles **out)
 {
     wn_subtitles *subtitles;
     char *buffer;
     size_t size;
 
+    if (out != NULL) {
+        *out = NULL;
+    }
     wn_clear_error();
     if (path_utf8 == NULL || path_utf8[0] == '\0') {
         wn_set_error("subtitle path is empty");
-        return NULL;
+        return WN_SUBTITLE_LOAD_INVALID;
     }
 #if defined(_WIN32)
     {
@@ -39,25 +44,25 @@ wn_subtitles *wn_subtitles_load_file(const char *path_utf8)
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (file == INVALID_HANDLE_VALUE) {
             wn_set_error("cannot open subtitle file '%s'", path_utf8);
-            return NULL;
+            return WN_SUBTITLE_LOAD_IO;
         }
         if (!GetFileSizeEx(file, &length) || length.QuadPart <= 0) {
             CloseHandle(file);
             wn_set_error("cannot read subtitle file '%s'", path_utf8);
-            return NULL;
+            return WN_SUBTITLE_LOAD_IO;
         }
         if ((uint64_t)length.QuadPart > (uint64_t)WN_SUBTITLE_MAX_BYTES) {
             CloseHandle(file);
             wn_set_error("subtitle file exceeds %u bytes",
                          (unsigned)WN_SUBTITLE_MAX_BYTES);
-            return NULL;
+            return WN_SUBTITLE_LOAD_PARSE;
         }
         size = (size_t)length.QuadPart;
         buffer = (char *)subs_pool_alloc(size);
         if (buffer == NULL) {
             CloseHandle(file);
             wn_set_error("out of memory reading subtitle file");
-            return NULL;
+            return WN_SUBTITLE_LOAD_MEMORY;
         }
         while (total_read < (uint64_t)size) {
             uint64_t remaining = (uint64_t)size - total_read;
@@ -75,7 +80,7 @@ wn_subtitles *wn_subtitles_load_file(const char *path_utf8)
         if (total_read != (uint64_t)size) {
             subs_pool_release(buffer, size);
             wn_set_error("cannot read subtitle file '%s'", path_utf8);
-            return NULL;
+            return WN_SUBTITLE_LOAD_IO;
         }
     }
 #else
@@ -84,32 +89,32 @@ wn_subtitles *wn_subtitles_load_file(const char *path_utf8)
         long length;
         if (file == NULL) {
             wn_set_error("cannot open subtitle file '%s'", path_utf8);
-            return NULL;
+            return WN_SUBTITLE_LOAD_IO;
         }
         if (fseek(file, 0, SEEK_END) != 0 ||
             (length = ftell(file)) <= 0 || fseek(file, 0, SEEK_SET) != 0) {
             fclose(file);
             wn_set_error("cannot read subtitle file '%s'", path_utf8);
-            return NULL;
+            return WN_SUBTITLE_LOAD_IO;
         }
         if ((unsigned long)length > (unsigned long)WN_SUBTITLE_MAX_BYTES) {
             fclose(file);
             wn_set_error("subtitle file exceeds %u bytes",
                          (unsigned)WN_SUBTITLE_MAX_BYTES);
-            return NULL;
+            return WN_SUBTITLE_LOAD_PARSE;
         }
         size = (size_t)length;
         buffer = (char *)subs_pool_alloc(size);
         if (buffer == NULL) {
             fclose(file);
             wn_set_error("out of memory reading subtitle file");
-            return NULL;
+            return WN_SUBTITLE_LOAD_MEMORY;
         }
         if (fread(buffer, 1, size, file) != size) {
             subs_pool_release(buffer, size);
             fclose(file);
             wn_set_error("cannot read subtitle file '%s'", path_utf8);
-            return NULL;
+            return WN_SUBTITLE_LOAD_IO;
         }
         fclose(file);
     }
@@ -117,6 +122,23 @@ wn_subtitles *wn_subtitles_load_file(const char *path_utf8)
 
     subtitles = wn_subtitles_parse(buffer, size);
     subs_pool_release(buffer, size);
+    if (subtitles == NULL) {
+        const char *error = wn_last_error();
+        if (error != NULL && strstr(error, "out of memory") != NULL) {
+            return WN_SUBTITLE_LOAD_MEMORY;
+        }
+        return WN_SUBTITLE_LOAD_PARSE;
+    }
+    if (out != NULL) {
+        *out = subtitles;
+    }
+    return WN_SUBTITLE_LOAD_OK;
+}
+
+wn_subtitles *wn_subtitles_load_file(const char *path_utf8)
+{
+    wn_subtitles *subtitles = NULL;
+    (void)wn_subtitles_load_file_ex(path_utf8, &subtitles);
     return subtitles;
 }
 

@@ -499,6 +499,183 @@ int main(void)
                                 wn_subtitles_active(NULL, 0, 0, NULL, 0) == 0 &&
                                 wn_subtitles_next(NULL, 0, 0, &cue) == 0);
 
+    /* --- E7b host-selected tracks and the active set ------------------- */
+    {
+        wn_subtitle_set *set = wn_subtitle_set_create();
+        wn_subtitle_track track;
+        wn_subtitle_state state;
+        wn_subtitle_state other;
+        check("set create", set != NULL);
+        check("set starts empty", wn_subtitle_set_count(set) == 0 &&
+                                      wn_subtitle_set_selected(set) == -1);
+        check("empty set has no active cues",
+              wn_subtitle_set_active(set, 1500000, cues, 4) == 0);
+
+        subs = wn_subtitles_parse(srt_window, sizeof(srt_window) - 1);
+        check("track window parse", subs != NULL);
+        check("add default track",
+              wn_subtitle_set_add(set, subs, "en", "English", 1) == 0);
+        check("added track counts", wn_subtitle_set_count(set) == 1);
+        check("default track selects itself",
+              wn_subtitle_set_selected(set) == 0);
+        /* The set plus the parsed document it now owns. */
+        check("add takes ownership", wn_subtitles_live_objects() == 2);
+        check("track descriptor",
+              wn_subtitle_set_track(set, 0, &track) == 1 &&
+                  track.cues == subs && track.is_default == 1 &&
+                  track.lang != NULL && strcmp(track.lang, "en") == 0 &&
+                  track.label != NULL &&
+                  strcmp(track.label, "English") == 0);
+        check("track descriptor rejects a bad index",
+              wn_subtitle_set_track(set, 3, &track) == 0);
+
+        check("selected track resolves cues",
+              wn_subtitle_set_active(set, 1500000, cues, 4) == 1 &&
+                  text_is(&cues[0], "Window"));
+        check("select off", wn_subtitle_set_select(set, -1) == 0 &&
+                                wn_subtitle_set_selected(set) == -1);
+        check("off has no active cues",
+              wn_subtitle_set_active(set, 1500000, cues, 4) == 0);
+        check("select out of range", wn_subtitle_set_select(set, 5) == -1 &&
+                                         wn_subtitle_set_select(set, -2) == -1);
+        check("select back on", wn_subtitle_set_select(set, 0) == 0 &&
+                                    wn_subtitle_set_selected(set) == 0);
+
+        /* Delay is applied at lookup: +1 s moves the window to 2..4 s. */
+        wn_subtitle_set_delay(set, WN_SUBTITLE_MS_TO_US(1000));
+        check("delay stored", wn_subtitle_set_delay_us(set) == US(1));
+        check("delay hides the cue early",
+              wn_subtitle_set_active(set, 1500000, cues, 4) == 0);
+        check("delay shows the cue late",
+              wn_subtitle_set_active(set, 2500000, cues, 4) == 1);
+        wn_subtitle_set_delay(set, -WN_SUBTITLE_MS_TO_US(1000));
+        check("negative delay advances",
+              wn_subtitle_set_active(set, 500000, cues, 4) == 1 &&
+                  wn_subtitle_set_active(set, 2500000, cues, 4) == 0);
+        wn_subtitle_set_delay(set, 0);
+
+        /* A second track does not steal the explicit selection. */
+        subs = wn_subtitles_parse(srt_seek, sizeof(srt_seek) - 1);
+        check("second track parse", subs != NULL);
+        check("add non-default track",
+              wn_subtitle_set_add(set, subs, NULL, NULL, 0) == 0);
+        check("two tracks", wn_subtitle_set_count(set) == 2);
+        check("selection stays on the first track",
+              wn_subtitle_set_selected(set) == 0);
+        check("second track selectable", wn_subtitle_set_select(set, 1) == 0 &&
+                                             wn_subtitle_set_selected(set) == 1);
+        check("second track resolves",
+              wn_subtitle_set_active(set, 10500000, cues, 4) == 1 &&
+                  text_is(&cues[0], "B"));
+        check("delay kept while tracks change",
+              wn_subtitle_set_delay_us(set) == 0);
+
+        /* Active-set summary: overlapping cues, window and signature. */
+        subs = wn_subtitles_parse(srt_overlap, sizeof(srt_overlap) - 1);
+        check("overlap track parse", subs != NULL);
+        check("add overlap track",
+              wn_subtitle_set_add(set, subs, "es", "Latino", 0) == 0);
+        check("three tracks", wn_subtitle_set_count(set) == 3);
+        check("select overlap track", wn_subtitle_set_select(set, 2) == 0);
+        wn_subtitle_set_state(set, 5500000, &state);
+        check("state reports the active set", state.active == 1 &&
+                                                  state.count == 3);
+        check("state window spans the cues",
+              state.start_us == US(1) && state.end_us == US(7));
+        check("state signature is stable",
+              (wn_subtitle_set_state(set, 5600000, &other), other.active == 1 &&
+                   other.signature == state.signature));
+        wn_subtitle_set_state(set, US(6), &other);
+        check("state signature changes at a cue boundary",
+              other.active == 1 && other.count == 1 &&
+                  other.signature != state.signature);
+        wn_subtitle_set_state(set, 8000000, &other);
+        check("state clears after the last cue", other.active == 0 &&
+                                                     other.count == 0 &&
+                                                     other.signature == 0);
+        check("state windows include every active cue",
+              (wn_subtitle_set_state(set, 1500000, &other), other.count == 2 &&
+                   other.start_us == US(1) && other.end_us == US(6)));
+
+        /* Fill the set to its documented cap. */
+        for (i = wn_subtitle_set_count(set); i < WN_SUBTITLE_MAX_TRACKS; ++i) {
+            subs = wn_subtitles_parse(srt_window, sizeof(srt_window) - 1);
+            if (subs == NULL ||
+                wn_subtitle_set_add(set, subs, NULL, NULL, 0) != 0) {
+                if (subs != NULL) {
+                    wn_subtitles_free(subs);
+                }
+                break;
+            }
+        }
+        check("set fills to the track cap",
+              i == WN_SUBTITLE_MAX_TRACKS &&
+                  wn_subtitle_set_count(set) == WN_SUBTITLE_MAX_TRACKS);
+        subs = wn_subtitles_parse(srt_window, sizeof(srt_window) - 1);
+        check("a track past the cap is refused",
+              subs != NULL && wn_subtitle_set_add(set, subs, NULL, NULL, 0) == -1);
+        wn_subtitles_free(subs);
+
+        check("clear keeps the delay and turns selection off",
+              (wn_subtitle_set_delay(set, US(2)), wn_subtitle_set_clear(set),
+               wn_subtitle_set_count(set) == 0 &&
+                   wn_subtitle_set_selected(set) == -1 &&
+                   wn_subtitle_set_delay_us(set) == US(2)));
+        wn_subtitle_set_delay(set, 0);
+        wn_subtitle_set_free(set);
+        check("set released", wn_subtitles_live_objects() == 0 &&
+                                  wn_subtitles_live_bytes() == 0);
+    }
+
+    check("null track set accessors",
+          wn_subtitle_set_count(NULL) == 0 &&
+              wn_subtitle_set_selected(NULL) == -1 &&
+              wn_subtitle_set_delay_us(NULL) == 0 &&
+              wn_subtitle_set_active(NULL, 0, NULL, 0) == 0 &&
+              wn_subtitle_set_add(NULL, NULL, NULL, NULL, 0) == -1 &&
+              wn_subtitle_set_select(NULL, 0) == -1 &&
+              wn_subtitle_set_track(NULL, 0, NULL) == 0);
+    wn_subtitle_set_clear(NULL);
+    wn_subtitle_set_free(NULL);
+
+    /* --- E7b file load with a typed reason ---------------------------- */
+    remove("subtitles_status.srt");
+    check("write status fixture",
+          write_bytes("subtitles_status.srt", srt_file, sizeof(srt_file) - 1));
+    {
+        wn_subtitles *loaded = NULL;
+        check("load ex succeeds",
+              wn_subtitles_load_file_ex("subtitles_status.srt", &loaded) ==
+                      WN_SUBTITLE_LOAD_OK &&
+                  loaded != NULL && wn_subtitles_count(loaded) == 2);
+        wn_subtitles_free(loaded);
+        loaded = NULL;
+        check("load ex reports a missing file",
+              wn_subtitles_load_file_ex("subtitles_status_missing.srt",
+                                        &loaded) == WN_SUBTITLE_LOAD_IO &&
+                  loaded == NULL);
+        check("load ex reports an empty path",
+              wn_subtitles_load_file_ex("", &loaded) ==
+                      WN_SUBTITLE_LOAD_INVALID &&
+                  loaded == NULL);
+        check("load ex reports a bad payload",
+              wn_subtitles_load_file_ex("subtitles_status_bad.srt", &loaded) ==
+                      WN_SUBTITLE_LOAD_IO &&
+                  loaded == NULL);
+        check("write bad status fixture",
+              write_bytes("subtitles_status_bad.srt", no_cues,
+                          sizeof(no_cues) - 1));
+        check("load ex reports an unparsable payload",
+              wn_subtitles_load_file_ex("subtitles_status_bad.srt", &loaded) ==
+                      WN_SUBTITLE_LOAD_PARSE &&
+                  loaded == NULL);
+    }
+    check("remove status fixture", remove("subtitles_status.srt") == 0);
+    check("remove bad status fixture",
+          remove("subtitles_status_bad.srt") == 0);
+    check("no live after tracks", wn_subtitles_live_objects() == 0 &&
+                                      wn_subtitles_live_bytes() == 0);
+
     check("remove fixture", remove("subtitles_fixture.srt") == 0);
     check("remove oversized fixture", remove("subtitles_oversized.srt") == 0);
 

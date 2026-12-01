@@ -142,6 +142,38 @@ wn_status wn_view_media_set_source(wn_view *view, wn_node_id node,
                                    const char *path_utf8);
 wn_status wn_view_media_get_state(wn_view *view, wn_node_id node,
                                   wn_media_state_info *out);
+
+/* E7b: host-added SRT/WebVTT sidecars. Tracks are never read from a
+ * document-level <track> (the app already indexes its sidecars and a <track>
+ * would force a blob change owned by another wave). path_utf8 is loaded and
+ * parsed once; lang/label are copied and may be NULL. A track added with
+ * is_default selects itself only while nothing is selected. */
+wn_status wn_view_media_add_subtitle(wn_view *view, wn_node_id node,
+                                     const char *path_utf8, const char *lang,
+                                     const char *label, int is_default);
+wn_status wn_view_media_clear_subtitles(wn_view *view, wn_node_id node);
+int wn_view_media_subtitle_count(wn_view *view, wn_node_id node);
+/* -1 turns subtitles off; 0..count-1 selects that track. */
+wn_status wn_view_media_select_subtitle(wn_view *view, wn_node_id node,
+                                        int index);
+/* Selected index, -1 when off. */
+int wn_view_media_subtitle_selected(wn_view *view, wn_node_id node);
+wn_status wn_view_media_set_subtitle_delay(wn_view *view, wn_node_id node,
+                                           int32_t delay_ms);
+
+/* Internal cue-change hook. The media event family has no cuechange slot at
+ * ABI v8 and this wave may not add a public event struct, so the overlay
+ * reports the change here instead (documented in docs/media-roadmap.md E7b).
+ * Fires once per resolve when the visible cue set changes, including when it
+ * becomes empty; text is the composed UTF-8 block for the new set and is only
+ * valid during the call. */
+typedef void (*wn_subtitle_change_cb)(void *userdata, wn_node_id node,
+                                      int active, int64_t start_us,
+                                      int64_t end_us, const char *text,
+                                      uint32_t text_length);
+void wn_view_on_subtitle_change(wn_view *view, wn_subtitle_change_cb cb,
+                                void *userdata);
+
 /* Test/tooling: replaces the wall clock used by the inline media loop. NULL
  * restores wn_now_ms(); the view keeps the pair across document replacement. */
 void wn_view_set_media_clock(wn_view *view,

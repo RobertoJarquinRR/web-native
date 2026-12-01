@@ -192,7 +192,8 @@ core, nunca en el `.wnui`.
 | `wn_node_media_open/play/pause/seek` | control por nodo `kind == 6` |
 | `wn_node_media_set_volume/set_muted/set_loop/set_source` | estado de runtime; no toca el blob |
 | `wn_node_media_get_state(app, node, &info)` | lectura copiada, nunca bloquea |
-| `wn_node_media_select_subtitle/set_subtitle_delay` | contrato reservado; hoy `WN_ERR_UNSUPPORTED` |
+| `wn_node_media_add_subtitle/clear_subtitles/subtitle_count/subtitle_selected` | **E7b** pistas SRT/WebVTT que añade el host en runtime (sin `<track>` ni blob); aditivo en ABI v8 |
+| `wn_node_media_select_subtitle/set_subtitle_delay` | selección (`-1` apaga) y desplazamiento en la búsqueda; ya no devuelven `WN_ERR_UNSUPPORTED` |
 | `wn_media_snapshot_file(path, us, w, h, &frame)` | **E5a.2** extrae un frame BGRA8 de un fichero local sin sesión ni worker; devuelve `wn_status` y el detalle tipado en `wn_last_error()` |
 
 Cadena de proveedores:

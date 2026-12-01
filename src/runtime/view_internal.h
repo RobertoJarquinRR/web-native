@@ -16,6 +16,26 @@
 #include "wn_renderer.h"
 #include "wn_internal.h"
 
+/* E7b: the parsed sidecar set is owned by media/subtitles (tracks.c). The view
+ * only keeps one per <video> node plus the composed text handed to paint. */
+struct wn_subtitle_set;
+struct wn_subtitles;
+
+/* One node's host-added subtitle state. Keyed by the opaque node handle, so a
+ * removed node (or a recycled slot with a new generation) never inherits the
+ * tracks of its predecessor. */
+typedef struct WnViewSubtitleNode {
+    wn_node_id node;
+    struct wn_subtitle_set *set;
+    char *text;                /* composed active cue text, owned */
+    size_t text_capacity;
+    size_t text_length;
+    uint64_t signature;        /* active set of the last resolve (0 = none) */
+    int active;
+    int64_t start_us;
+    int64_t end_us;
+} WnViewSubtitleNode;
+
 struct wn_view {
     wn_core *core;
     const wn_renderer_ops *ops;
@@ -65,6 +85,15 @@ struct wn_view {
     /* Injectable media clock so tests advance playback deterministically. */
     int64_t (*media_now_us)(void *context);
     void *media_now_context;
+    /* E7b host-added subtitle sidecars: one record per <video> node that ever
+     * received a track. Cleared by view_free and by document replacement. */
+    WnViewSubtitleNode *subtitle_nodes;
+    int subtitle_node_count;
+    int subtitle_node_capacity;
+    /* Internal cue-change hook (no public event struct): fires once whenever
+     * the active cue set of a node changes between resolves. */
+    wn_subtitle_change_cb subtitle_callback;
+    void *subtitle_userdata;
     /* Re-entrancy guard: a callback may destroy this view while it is still
      * dispatching (own event or a nested wn_view_event on another view). The
      * free is deferred until the outermost dispatch returns so the flags below
@@ -83,6 +112,18 @@ void view_free(wn_view *view);
 void view_media_provider_restore(wn_view *view);
 void view_install_media(wn_view *view, wn_core *core);
 void view_flush_media_events(wn_view *view);
+
+/* subtitles.c: per-node sidecar tracks, cue resolution and the paint snapshot.
+ * Every entry point is UI-thread only; `index` is a live core node index. */
+void view_subtitles_reset(wn_view *view);
+void view_subtitles_refresh(wn_view *view);
+int view_subtitles_add(wn_view *view, int index, struct wn_subtitles *parsed,
+                       const char *lang, const char *label, int is_default);
+void view_subtitles_clear(wn_view *view, int index);
+int view_subtitles_count(wn_view *view, int index);
+int view_subtitles_select(wn_view *view, int index, int track);
+int view_subtitles_selected(wn_view *view, int index);
+int view_subtitles_set_delay(wn_view *view, int index, int64_t delay_us);
 
 /* render.c: resize shared with the event path. */
 void view_resize_internal(wn_view *view, int width, int height, float dpi);

@@ -105,6 +105,44 @@ def expect_fill(img: Image.Image, group: str, index: int,
               f"{actual} != {expected}")
 
 
+def bright_text_mask(img: Image.Image, region: tuple[int, int, int, int]
+                     ) -> tuple[int, int, int, int, int]:
+    """Bounding box of the cue glyphs in a region.
+
+    The cue text is the engine's white (242,244,248) at full alpha; the frame's
+    colour bars always have a zero channel and its white blocks/bars are pure
+    255, so "min >= 200 and max <= 250" isolates the glyphs. Returns
+    (left, top, right, bottom, count); count 0 means no text.
+    """
+    x0, y0, x1, y1 = region
+    left, top, right, bottom = x1, y1, x0, y0
+    count = 0
+    pixels = img.load()
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = pixels[x, y][:3]
+            if min(r, g, b) >= 200 and max(r, g, b) <= 250:
+                count += 1
+                left = min(left, x)
+                top = min(top, y)
+                right = max(right, x + 1)
+                bottom = max(bottom, y + 1)
+    return left, top, right, bottom, count
+
+
+def mean_luma(img: Image.Image, box: tuple[int, int, int, int]) -> float:
+    x0, y0, x1, y1 = box
+    total = 0.0
+    count = 0
+    pixels = img.load()
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = pixels[x, y][:3]
+            total += 0.299 * r + 0.587 * g + 0.114 * b
+            count += 1
+    return total / count if count else 0.0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dir", required=True)
@@ -116,9 +154,15 @@ def main() -> int:
     first = Image.open(root / "frame_first.png").convert("RGB")
     seek = Image.open(root / "frame_seek.png").convert("RGB")
     paused = Image.open(root / "frame_paused.png").convert("RGB")
+    sub_off = Image.open(root / "frame_subtitle_off.png").convert("RGB")
+    sub = Image.open(root / "frame_subtitle.png").convert("RGB")
+    sub_wrap = Image.open(root / "frame_subtitle_wrap.png").convert("RGB")
+    sub_overlap = Image.open(root / "frame_subtitle_overlap.png").convert("RGB")
 
     check("capture", "all 400x640", all(
-        image.size == (400, 640) for image in (poster, first, seek, paused)),
+        image.size == (400, 640)
+        for image in (poster, first, seek, paused, sub_off, sub, sub_wrap,
+                      sub_overlap)),
         str(first.size))
 
     # Before any frame: the poster node keeps its poster and the poster-less
@@ -182,6 +226,59 @@ def main() -> int:
                 same = False
     check("pause", "the paused PNG equals the seek frame", same,
           "cover box sampled")
+
+    # --- E7b subtitle overlay on the untouched #auto box. The C test writes
+    # the layout rect it used (provider intrinsic size, not a fixed 300x150).
+    geom_path = root / "frame_subtitle_geometry.txt"
+    gx, gy, gw, gh = (float(value) for value in
+                      geom_path.read_text(encoding="utf-8").split()[:4])
+    center_x = gx + gw / 2.0
+    region = (int(gx), int(gy), int(gx + gw), int(gy + gh))
+    off_text = bright_text_mask(sub_off, region)
+    check("subtitle", "no track paints no cue text", off_text[4] == 0,
+          f"{off_text[4]} bright pixels")
+
+    left, top, right, bottom, count = bright_text_mask(sub, region)
+    check("subtitle", "the cue text is painted", count >= 30,
+          f"{count} glyph pixels")
+    center = (left + right) / 2.0
+    check("subtitle", "the cue is centered in the video box",
+          abs(center - center_x) <= 3.0,
+          f"center {center:.1f} vs {center_x:.1f}")
+    check("subtitle", "the cue sits near the bottom of the box",
+          gy + gh - 70.0 <= bottom <= gy + gh - 5.0,
+          f"bottom {bottom} in box {gy:.0f}..{gy + gh:.0f}")
+    check("subtitle", "the cue box hugs a short line",
+          right - left < 150, f"{right - left}px wide")
+
+    # The UA box paints its dark background behind the text: the same strip is
+    # much darker than the untouched frame at the same instant.
+    strip = (left - 4, top - 2, right + 4, bottom + 2)
+    luma_off = mean_luma(sub_off, strip)
+    luma_on = mean_luma(sub, strip)
+    check("subtitle", "the cue box darkens the frame", luma_on < luma_off * 0.6,
+          f"{luma_on:.1f} vs {luma_off:.1f}")
+
+    # A long line wraps to the content width instead of overflowing the video.
+    wl, wt, wr, wb, wcount = bright_text_mask(sub_wrap, region)
+    single_height = bottom - top
+    check("subtitle-wrap", "the long cue paints text", wcount >= 200,
+          f"{wcount} glyph pixels")
+    check("subtitle-wrap", "wrapped text stays inside the video box",
+          wl >= gx + 2 and wr <= gx + gw - 2, f"x {wl}..{wr}")
+    check("subtitle-wrap", "wrapped text uses more than one line",
+          (wb - wt) >= single_height * 1.8,
+          f"height {wb - wt} vs single {single_height}")
+    check("subtitle-wrap", "wrapping fills the capped box width",
+          (wr - wl) >= 200, f"{wr - wl}px wide")
+
+    # Two cues active at once are composed as two paragraphs.
+    ol, ot, oright, ob, ocount = bright_text_mask(sub_overlap, region)
+    check("subtitle-overlap", "both overlapping cues are painted",
+          ocount >= 60, f"{ocount} glyph pixels")
+    check("subtitle-overlap", "overlapping cues stack on two lines",
+          (ob - ot) >= single_height * 1.8,
+          f"height {ob - ot} vs single {single_height}")
 
     passed = sum(1 for item in CHECKS if item["ok"])
     total = len(CHECKS)

@@ -53,13 +53,14 @@ src/runtime/
       snapshot.c          extracción one-shot (wn_media_snapshot_file)
     media_registry.c      cadena de proveedores (agnóstica del proveedor)
     media_controls.c/.h   controles nativos de <video>
-    subtitles/            parser SRT/WebVTT (E7a)
+    subtitles/            parser SRT/WebVTT y pistas del host (E7a/E7b)
       subtitles_internal.h  structs y helpers privados del módulo
       parse.c             tokenizer, UTF-8, timestamps, bloques
       index.c             merge sort, índice max-end y lookups
-      io.c                carga de archivo y liberación
+      io.c                carga de archivo (con motivo tipado) y liberación
       pool.c              asignación y contadores live de test
       api.c               accessors de solo lectura
+      tracks.c            set de sidecars, selección, delay y conjunto activo
   text/                   contrato de texto y backend DirectWrite
   renderer/d3d11/         backend D3D11 (M2)
     internal.h            tipos privados (WnD3D11, imagen, vídeo, capas)

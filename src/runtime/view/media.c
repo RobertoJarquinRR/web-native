@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "media/media_subtitles.h"
 #include "media_composition.h"
 
 #include "view_internal.h"
@@ -392,6 +393,139 @@ wn_status wn_view_media_get_state(wn_view *view, wn_node_id node,
                : WN_ERR_INVALID_ARGUMENT;
 }
 
+/* ------------------------------------------------- E7b subtitle sidecars */
+
+static wn_status view_subtitle_load_status(wn_subtitle_load_status status)
+{
+    switch (status) {
+    case WN_SUBTITLE_LOAD_OK:
+        return WN_OK;
+    case WN_SUBTITLE_LOAD_INVALID:
+        return WN_ERR_INVALID_ARGUMENT;
+    case WN_SUBTITLE_LOAD_IO:
+        return WN_ERR_IO;
+    case WN_SUBTITLE_LOAD_PARSE:
+        return WN_ERR_PARSE;
+    case WN_SUBTITLE_LOAD_MEMORY:
+        return WN_ERR_OUT_OF_MEMORY;
+    default:
+        return WN_ERR_INTERNAL;
+    }
+}
+
+wn_status wn_view_media_add_subtitle(wn_view *view, wn_node_id node,
+                                     const char *path_utf8, const char *lang,
+                                     const char *label, int is_default)
+{
+    wn_subtitles *parsed = NULL;
+    wn_subtitle_load_status load;
+    int index;
+    int result;
+    wn_clear_error();
+    index = view_media_index(view, node, "wn_node_media_add_subtitle");
+    if (index < 0) {
+        return index == -2 ? WN_ERR_UNSUPPORTED : WN_ERR_INVALID_ARGUMENT;
+    }
+    if (path_utf8 == NULL || path_utf8[0] == '\0') {
+        wn_set_error("wn_node_media_add_subtitle: path is empty");
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    load = wn_subtitles_load_file_ex(path_utf8, &parsed);
+    if (load != WN_SUBTITLE_LOAD_OK) {
+        return view_subtitle_load_status(load);
+    }
+    result = view_subtitles_add(view, index, parsed, lang, label, is_default);
+    if (result != 0) {
+        wn_subtitles_free(parsed);
+        if (result == -2) {
+            wn_set_error("wn_node_media_add_subtitle: out of memory");
+            return WN_ERR_OUT_OF_MEMORY;
+        }
+        wn_set_error("wn_node_media_add_subtitle: the node has the maximum of "
+                     "%d subtitle tracks", WN_SUBTITLE_MAX_TRACKS);
+        return WN_ERR_STATE;
+    }
+    return WN_OK;
+}
+
+wn_status wn_view_media_clear_subtitles(wn_view *view, wn_node_id node)
+{
+    int index;
+    wn_clear_error();
+    index = view_media_index(view, node, "wn_node_media_clear_subtitles");
+    if (index < 0) {
+        return index == -2 ? WN_ERR_UNSUPPORTED : WN_ERR_INVALID_ARGUMENT;
+    }
+    view_subtitles_clear(view, index);
+    return WN_OK;
+}
+
+int wn_view_media_subtitle_count(wn_view *view, wn_node_id node)
+{
+    int index;
+    wn_clear_error();
+    index = view_media_index(view, node, "wn_node_media_subtitle_count");
+    if (index < 0) {
+        return -1;
+    }
+    return view_subtitles_count(view, index);
+}
+
+wn_status wn_view_media_select_subtitle(wn_view *view, wn_node_id node,
+                                        int index_value)
+{
+    int index;
+    wn_clear_error();
+    index = view_media_index(view, node, "wn_node_media_select_subtitle");
+    if (index < 0) {
+        return index == -2 ? WN_ERR_UNSUPPORTED : WN_ERR_INVALID_ARGUMENT;
+    }
+    if (view_subtitles_select(view, index, index_value) != 0) {
+        wn_set_error("wn_node_media_select_subtitle: index %d is out of range "
+                     "(-1 turns subtitles off)", index_value);
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    return WN_OK;
+}
+
+int wn_view_media_subtitle_selected(wn_view *view, wn_node_id node)
+{
+    int index;
+    wn_clear_error();
+    index = view_media_index(view, node, "wn_node_media_subtitle_selected");
+    if (index < 0) {
+        return -2;
+    }
+    return view_subtitles_selected(view, index);
+}
+
+wn_status wn_view_media_set_subtitle_delay(wn_view *view, wn_node_id node,
+                                           int32_t delay_ms)
+{
+    int index;
+    wn_clear_error();
+    index = view_media_index(view, node, "wn_node_media_set_subtitle_delay");
+    if (index < 0) {
+        return index == -2 ? WN_ERR_UNSUPPORTED : WN_ERR_INVALID_ARGUMENT;
+    }
+    if (view_subtitles_set_delay(view, index,
+                                 WN_SUBTITLE_MS_TO_US(delay_ms)) != 0) {
+        wn_set_error("wn_node_media_set_subtitle_delay: out of memory");
+        return WN_ERR_OUT_OF_MEMORY;
+    }
+    return WN_OK;
+}
+
+void wn_view_on_subtitle_change(wn_view *view, wn_subtitle_change_cb cb,
+                                void *userdata)
+{
+    if (view == NULL) {
+        return;
+    }
+    view->subtitle_callback = cb;
+    view->subtitle_userdata = userdata;
+}
+
 wn_status wn_view_tick(wn_view *view)
 {
     wn_clear_error();
@@ -402,6 +536,9 @@ wn_status wn_view_tick(wn_view *view)
     wn_core_mark_dirty(view->core);
     view->geometry_dirty = 1;
     wn_core_media_tick(view->core);
+    /* E7b: the tick is also a resolve point, so a host that only ticks still
+     * receives cue changes and the next render paints the right block. */
+    view_subtitles_refresh(view);
     view_flush_media_events(view);
     return WN_OK;
 }

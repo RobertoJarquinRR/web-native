@@ -695,53 +695,6 @@ wn_status wn_node_media_set_source(wn_app *app, wn_node_id node,
     return wn_view_media_set_source(app->view, node, path_utf8);
 }
 
-wn_status wn_node_media_select_subtitle(wn_app *app, wn_node_id node,
-                                        int32_t stream_index)
-{
-    int index;
-    (void)stream_index;
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_media_select_subtitle: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    index = wn_app_node_index(app, node);
-    if (index < 0) {
-        wn_set_error("wn_node_media_select_subtitle: node handle is not alive");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    if (!wn_core_node_is_video(wn_view_core(app->view), index)) {
-        return WN_ERR_UNSUPPORTED;
-    }
-    wn_set_error("wn_node_media_select_subtitle: subtitle tracks are not "
-                 "implemented in this phase");
-    return WN_ERR_UNSUPPORTED;
-}
-
-wn_status wn_node_media_set_subtitle_delay(wn_app *app, wn_node_id node,
-                                           int32_t delay_ms)
-{
-    int index;
-    (void)delay_ms;
-    wn_clear_error();
-    if (app == NULL || app->view == NULL) {
-        wn_set_error("wn_node_media_set_subtitle_delay: app is NULL");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    index = wn_app_node_index(app, node);
-    if (index < 0) {
-        wn_set_error("wn_node_media_set_subtitle_delay: node handle is not "
-                     "alive");
-        return WN_ERR_INVALID_ARGUMENT;
-    }
-    if (!wn_core_node_is_video(wn_view_core(app->view), index)) {
-        return WN_ERR_UNSUPPORTED;
-    }
-    wn_set_error("wn_node_media_set_subtitle_delay: subtitle tracks are not "
-                 "implemented in this phase");
-    return WN_ERR_UNSUPPORTED;
-}
-
 wn_status wn_node_media_get_state(wn_app *app, wn_node_id node,
                                   wn_media_state_info *out)
 {

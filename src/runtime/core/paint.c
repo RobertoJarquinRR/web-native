@@ -218,6 +218,11 @@ void wn_core_build_display_list(wn_core *core)
             draw->control_glyph.clip = item->clip;
         }
     }
+    /* E7b: subtitle overlay. After the frame and the native controls (so the
+     * cue sits on the picture), before the text pass (so its glyphs join the
+     * same stream and our own box never needs a second draw list). It is not a
+     * node: hit testing never sees it and the video keeps the pointer. */
+    build_subtitles(core);
     wn_paint_use_item(core, NULL);
     build_text_geometry(core, (float)core->width, (float)core->height);
     build_input_text_geometry(core, (float)core->width, (float)core->height);

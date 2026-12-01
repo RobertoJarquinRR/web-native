@@ -36,6 +36,8 @@ void build_text_geometry(wn_core *c, float viewport_w, float viewport_h);
 
 /* overlay.c: synthetic scrollbar post-pass (not nodes, never hit tested). */
 void build_scrollbars(wn_core *c);
+/* overlay.c: E7b subtitle box/glyphs for the nodes whose view resolved one. */
+void build_subtitles(wn_core *c);
 
 /* clip.c: closes the vertex span of one batch list. */
 void finalize_draw_batches(wn_draw_batch *batches, int *count, int vertex_count);

@@ -456,6 +456,16 @@ int wn_core_media_active(const wn_core *core);
 /* Media position of a node at the injected clock (0 when idle). */
 int64_t wn_core_media_position_us(const wn_core *core, int node);
 
+/* E7b overlay snapshot. The view owns the parsed sidecars and resolves the
+ * active cues on the UI thread; it stores the composed UTF-8 block here before
+ * the display list is built. The pointer is borrowed (valid until the next
+ * store) and paint only reads it. active == 0 clears the snapshot. */
+void wn_core_media_set_subtitle_text(wn_core *core, int node, const char *text,
+                                     uint32_t length, int active);
+/* 1 when a block is active; writes the borrowed pointer/length. */
+int wn_core_media_subtitle_text(const wn_core *core, int node,
+                                const char **text, uint32_t *length);
+
 /* ABI v8 native <video controls>: keyboard routing for the node that owns the
  * internal media focus. Space toggles play/pause while the session is ready.
  * Input focus wins when a text field is focused; the caller checks that first.
