@@ -65,6 +65,10 @@ typedef struct {
 #define WN_D3D11_VIDEO_RING 4
 #define WN_D3D11_VIDEO_IMPORTS 8
 
+/* Gradient constants: kind/stop count/repeating, the axis, and eight stop
+ * positions + colours as float4 rows (one 16-byte row per array element). */
+#define WN_D3D11_GRADIENT_PARAMS_BYTES 288
+
 typedef struct {
     uint64_t id;
     ID3D11Texture2D *texture;      /* plane 0, or the RGB output/import */
@@ -120,6 +124,12 @@ typedef struct {
     ID3D11VertexShader *shape_vs;
     ID3D11PixelShader *shape_ps;
     ID3D11InputLayout *shape_layout;
+
+    /* Blob v10 gradients: the same vertex and SDF edge as a rounded shape, so
+     * the shape VS/layout are reused; only the pixel shader and the per-quad
+     * constant buffer (one gradient's stops + axis) are new. */
+    ID3D11PixelShader *gradient_ps;
+    ID3D11Buffer *gradient_params;
 
     ID3D11VertexShader *text_vs;
     ID3D11PixelShader *text_ps;
@@ -235,10 +245,11 @@ int wn_d3d11_ensure_layer_target(WnD3D11 *gpu, int depth);
 
 /* draw.c */
 int wn_d3d11_set_scissor(WnD3D11 *gpu, float x, float y, float w, float h);
-/* Draws one solid vertex span, splitting it into plain-quad and rounded-shape
- * runs (both pipelines share the vertex buffer and stride). */
-void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_vertex *vertices,
-                              int first, int count);
+/* Draws one solid vertex span, splitting it into plain-quad, rounded-shape and
+ * gradient runs (all three share the vertex buffer and stride). `list` is
+ * only read for the gradient descriptors, one per 6-vertex gradient quad. */
+void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_display_list *list,
+                              const wn_vertex *vertices, int first, int count);
 void wn_d3d11_draw_paint_item(WnD3D11 *gpu, const wn_display_list *list,
                               const wn_paint_draw *draw);
 int wn_d3d11_render_layered(WnD3D11 *gpu, const wn_display_list *list);

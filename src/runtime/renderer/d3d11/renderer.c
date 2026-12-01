@@ -111,6 +111,8 @@ void wn_d3d11_destroy(void *context)
     wn_free_(gpu->images);
     wn_d3d11_video_textures_destroy(gpu);
     wn_d3d11_video_imports_destroy(gpu);
+    wn_d3d11_release((IUnknown *)gpu->gradient_params);
+    wn_d3d11_release((IUnknown *)gpu->gradient_ps);
     wn_d3d11_release((IUnknown *)gpu->video_params);
     wn_d3d11_release((IUnknown *)gpu->video_layout);
     wn_d3d11_release((IUnknown *)gpu->video_yuv_ps);

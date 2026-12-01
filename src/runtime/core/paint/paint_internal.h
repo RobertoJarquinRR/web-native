@@ -25,11 +25,28 @@ void push_rounded_quad(wn_core *c, float x, float y, float w, float h,
 void push_box_shape(wn_core *c, float x, float y, float w, float h,
                     float radius, unsigned int argb);
 void push_box_shadow(wn_core *c, const UiNode *n, const wn_rect *r);
+/* Effective item alpha for a primitive (opacity 1 returns the byte). */
+uint8_t wn_paint_alpha(wn_core *c, uint8_t a);
+/* One SDF quad with an explicit shape mode and `half_width` payload. The
+ * rounded fills/rings use modes 1/2; gradient.c uses 3/4 and puts its
+ * descriptor index in half_width. */
+void wn_paint_shape_quad(wn_core *c, float x, float y, float w, float h,
+                         float radius, float half_width, float mode,
+                         float vw, float vh,
+                         uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 void push_image_quad(wn_core *c, int node, const wn_rect *clip);
 void push_video_poster(wn_core *c, int node, const wn_rect *clip);
 void push_video_frame(wn_core *c, int node, const wn_rect *clip);
 void push_video_placeholder(wn_core *c, int node, const wn_rect *clip);
 int video_has_frame(const wn_core *c, int node);
+
+/* gradient.c: blob v10 fills. `wn_node_has_gradient` validates the descriptor
+ * against the document's STOPS table; `push_gradient_quad` resolves the CSS
+ * angle/centre/radius for the box and appends one gradient quad plus its
+ * descriptor. Returns 1 when a quad was emitted. */
+int wn_node_has_gradient(const wn_core *c, int node);
+int push_gradient_quad(wn_core *c, int node, float x, float y, float w,
+                       float h, float radius);
 
 /* glyphs.c: one text pass over the paint items into the glyph stream. */
 void build_text_geometry(wn_core *c, float viewport_w, float viewport_h);

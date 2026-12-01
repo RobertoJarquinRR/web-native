@@ -37,7 +37,7 @@ const WnBlobSection *wn_blob_find_section(const WnBlobSection *sections,
     return NULL;
 }
 
-static int stop_valid(const WnBlobStop *stop, uint32_t index, float previous,
+static int stop_valid(const WnBlobStop *stop, uint32_t index,
                       const char *origin)
 {
     if (!isfinite(stop->pos) || stop->pos < 0.0f || stop->pos > 1.0f) {
@@ -45,15 +45,32 @@ static int stop_valid(const WnBlobStop *stop, uint32_t index, float previous,
                             "stop %u has position %.4f (expected 0..1)", index,
                             (double)stop->pos);
     }
-    if (index > 0u && stop->pos < previous) {
-        return wn_blob_fail(WN_BLOB_ERROR_STOPS, origin,
-                            "stop %u (%.4f) is below the previous stop (%.4f)",
-                            index, (double)stop->pos, (double)previous);
+    return 1;
+}
+
+/* Positions must not decrease inside one gradient's range. The STOPS table is
+ * a concatenation of per-node ranges in node order, so each gradient restarts
+ * at its own first position: the ordering rule is per range, not across the
+ * whole section. */
+static int stops_ordered(const WnBlobStop *records, const WnBlobFill *fill,
+                         uint32_t node, const char *origin)
+{
+    uint32_t i;
+    for (i = 1; i < fill->stop_count; ++i) {
+        const WnBlobStop *previous = &records[fill->stop_offset + i - 1u];
+        const WnBlobStop *current = &records[fill->stop_offset + i];
+        if (current->pos < previous->pos) {
+            return wn_blob_fail(WN_BLOB_ERROR_STOPS, origin,
+                                "node %u stop %u (%.4f) is below the previous stop (%.4f)",
+                                node, fill->stop_offset + i,
+                                (double)current->pos, (double)previous->pos);
+        }
     }
     return 1;
 }
 
-static int fill_valid(const WnBlobFill *fill, uint32_t node, uint32_t stop_count,
+static int fill_valid(const WnBlobFill *fill, uint32_t node,
+                      uint32_t stop_count, const WnBlobStop *records,
                       const char *origin)
 {
     if ((fill->flags & (uint8_t)(0xFFu ^ WN_BLOB_FILL_FLAG_ALL)) != 0u ||
@@ -93,6 +110,9 @@ static int fill_valid(const WnBlobFill *fill, uint32_t node, uint32_t stop_count
                             "node %u stop range %u+%u is outside the %u stops",
                             node, fill->stop_offset, (unsigned)fill->stop_count,
                             stop_count);
+    }
+    if (!stops_ordered(records, fill, node, origin)) {
+        return 0;
     }
     if (fill->kind == WN_BLOB_FILL_LINEAR) {
         if (fill->p0 < 0.0f || fill->p0 > 360.0f || fill->p1 != 0.0f ||
@@ -176,14 +196,13 @@ int wn_blob_v10_prepare(const unsigned char *data, const WnBlobHeader *header,
         count = size / (uint32_t)sizeof(WnBlobStop);
         records = (const WnBlobStop *)(data + section->offset);
         for (i = 0; i < count; ++i) {
-            if (!stop_valid(&records[i], i,
-                            i > 0u ? records[i - 1u].pos : 0.0f, origin)) {
+            if (!stop_valid(&records[i], i, origin)) {
                 return 0;
             }
         }
     }
     for (i = 0; i < header->node_count; ++i) {
-        if (!fill_valid(&nodes[i].fill, i, count, origin) ||
+        if (!fill_valid(&nodes[i].fill, i, count, records, origin) ||
             !aspect_valid(&nodes[i], i, origin)) {
             return 0;
         }

@@ -78,6 +78,89 @@ static const char *kShapeShader =
     "  return float4(input.color.rgb, input.color.a * coverage);\n"
     "}\n";
 
+/* Blob v10 gradients. The quad, the `rect`/`params` SDF block and the
+ * edge AA are exactly the rounded-shape pass (this shader is linked against
+ * the shape VS and input layout), so only the fill evaluation is new.
+ *
+ * The gradient axis travels in pixel-normalised box terms:
+ *   linear: t = 0.5 + dot(uv - 0.5, axis.xy)
+ *   radial: t = length((uv - axis.xy) / axis.zw)
+ * CSS interpolates in sRGB by default, so the stop colours stay straight
+ * sRGB and are premultiplied only for the lerp (no dark fringe around a
+ * transparent stop). The result is straight alpha for the SrcAlpha blend. */
+static const char *kGradientShader =
+    "cbuffer GradientParams : register(b0) {\n"
+    "  float4 g_params;   /* x kind (1 linear, 2 radial), y stop count, z repeating */\n"
+    "  float4 g_axis;\n"
+    "  float4 g_stop_pos[8];\n"
+    "  float4 g_stop_rgba[8];\n"
+    "};\n"
+    "struct VSIn {\n"
+    "  float2 pos : POSITION;\n"
+    "  float4 color : COLOR0;\n"
+    "  float4 rect : TEXCOORD0;\n"
+    "  float4 params : TEXCOORD1;\n"
+    "};\n"
+    "struct VSOut {\n"
+    "  float4 pos : SV_Position;\n"
+    "  float4 color : COLOR0;\n"
+    "  float4 rect : TEXCOORD0;\n"
+    "  float4 params : TEXCOORD1;\n"
+    "};\n"
+    "float4 sample_stops(float t) {\n"
+    "  int count = (int)g_params.y;\n"
+    "  if (t <= g_stop_pos[0].x) { return g_stop_rgba[0]; }\n"
+    "  if (t >= g_stop_pos[count - 1].x) { return g_stop_rgba[count - 1]; }\n"
+    "  float4 result = g_stop_rgba[0];\n"
+    "  for (int i = 1; i < 8; ++i) {\n"
+    "    if (i >= count) { break; }\n"
+    "    float p0 = g_stop_pos[i - 1].x;\n"
+    "    float p1 = g_stop_pos[i].x;\n"
+    "    if (t >= p0 && t <= p1) {\n"
+    "      float f = saturate((t - p0) / max(p1 - p0, 1e-5));\n"
+    "      float4 a = g_stop_rgba[i - 1];\n"
+    "      float4 b = g_stop_rgba[i];\n"
+    "      float4 pa = float4(a.rgb * a.a, a.a);\n"
+    "      float4 pb = float4(b.rgb * b.a, b.a);\n"
+    "      float4 pc = lerp(pa, pb, f);\n"
+    "      result = float4(pc.rgb / max(pc.a, 1e-5), pc.a);\n"
+    "    }\n"
+    "  }\n"
+    "  return result;\n"
+    "}\n"
+    "float4 ps_main(VSOut input) : SV_Target {\n"
+    "  float2 half_size = (input.rect.zw - input.rect.xy) * 0.5;\n"
+    "  float2 center = input.rect.xy + half_size;\n"
+    "  float2 p = input.pos.xy - center;\n"
+    "  float2 b = half_size;\n"
+    "  float r = max(input.params.x, 0.0);\n"
+    "  float2 q = abs(p) - b + r;\n"
+    "  float sd = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;\n"
+    "  float coverage;\n"
+    "  if (input.params.z > 0.0 && q.x > 0.0 && q.y > 0.0) {\n"
+    "    float w = max(fwidth(sd), 1e-5) * input.params.z;\n"
+    "    coverage = 1.0 - smoothstep(-0.5 * w, 0.5 * w, sd);\n"
+    "  } else {\n"
+    "    coverage = sd <= 0.0 ? 1.0 : 0.0;\n"
+    "  }\n"
+    "  float2 size = max(input.rect.zw - input.rect.xy, float2(1e-5, 1e-5));\n"
+    "  float2 uv = (input.pos.xy - input.rect.xy) / size;\n"
+    "  float t;\n"
+    "  if (g_params.x > 1.5) {\n"
+    "    float2 d = (uv - g_axis.xy) / max(g_axis.zw, float2(1e-5, 1e-5));\n"
+    "    t = length(d);\n"
+    "  } else {\n"
+    "    t = 0.5 + dot(uv - 0.5, g_axis.xy);\n"
+    "  }\n"
+    "  if (g_params.z > 0.5) {\n"
+    "    t = t - floor(t);\n"
+    "  } else {\n"
+    "    t = saturate(t);\n"
+    "  }\n"
+    "  float4 c = sample_stops(t);\n"
+    "  return float4(c.rgb, c.a * coverage * input.color.a);\n"
+    "}\n";
+
 static const char *kTextShader =
     "Texture2D atlas_texture : register(t0);\n"
     "SamplerState atlas_sampler : register(s0);\n"
@@ -312,7 +395,7 @@ static int create_pixel_shader(WnD3D11 *gpu, const char *source,
         code->lpVtbl->GetBufferSize(code), NULL, ps);
     code->lpVtbl->Release(code);
     if (FAILED(hr)) {
-        wn_d3d11_set_error(gpu, "video CreatePixelShader failed (hr=0x%08lX)",
+        wn_d3d11_set_error(gpu, "CreatePixelShader failed (hr=0x%08lX)",
                   (unsigned long)hr);
         return 1;
     }
@@ -387,6 +470,12 @@ int wn_d3d11_create_pipelines(WnD3D11 *gpu)
     if (create_pipeline(gpu, kShapeShader, shape_elements,
                         (UINT)(sizeof(shape_elements) / sizeof(shape_elements[0])),
                         &gpu->shape_vs, &gpu->shape_ps, &gpu->shape_layout) != 0) {
+        return 1;
+    }
+    /* Gradients reuse the shape VS/layout (same vertex signature) and only
+     * replace the pixel shader; the per-quad stops live in the constant
+     * buffer created by device.c. */
+    if (create_pixel_shader(gpu, kGradientShader, &gpu->gradient_ps) != 0) {
         return 1;
     }
     if (create_pipeline(gpu, kTextShader, text_elements,

@@ -251,6 +251,13 @@ struct wn_core {
     int solid_batch_count;
     int solid_batch_capacity;
 
+    /* Blob v10 gradient descriptors, one per gradient quad emitted into the
+     * solid vertex stream. Grown on demand; reset at the start of every
+     * display-list build and published through wn_display_list.gradients. */
+    wn_gradient *gradients;
+    int gradient_count;
+    int gradient_capacity;
+
     wn_glyph_vertex *glyph_vertices;
     int glyph_vertex_count;
     int glyph_vertex_capacity;

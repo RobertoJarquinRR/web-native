@@ -1,13 +1,15 @@
 # Blob v10: rellenos con gradiente, tokens, aspect-ratio y gaps
 
-> **Estado: formato cerrado; tokens y aspect-ratio ya ejecutables.** El blob v10
-> transporta y valida cuatro features. `wn_app_set_token` y la API de lectura de
-> tokens funcionan, y `aspect-ratio` participa en layout (block, flex y
-> posicionamiento absoluto); los gaps ya se emiten resueltos por eje. Sigue
-> pendiente solo el shader/PSO de los gradientes. El resto del formato es v9 sin
-> cambios: las secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases,
-> las cajas `min/max` y la semántica de cascada descritas en
-> [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
+> **Estado: formato y comportamiento cerrados.** El blob v10 transporta y valida
+> cuatro features y las cuatro se aplican: gradientes (shader, PSO y muestreo de
+> stops), tokens en runtime (`wn_app_set_token` más la API de lectura),
+> `aspect-ratio` en layout (block, flex y posicionamiento absoluto) y gaps por
+> eje. Quedan fuera del motor la migración de los scrims en la app, la
+> comparación de gradientes contra Chromium y los tokens dentro de registros
+> compuestos. El resto del formato es v9 sin cambios: las secciones `CLASSES`,
+> `RULES` y `TOKENS`, la máscara de clases, las cajas `min/max` y la semántica
+> de cascada descritas en [`blob-v8.md`](blob-v8.md) y
+> [`blob-v9.md`](blob-v9.md) siguen vigentes.
 > `min/max` y la semántica de cascada descritas en
 > [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 
@@ -217,15 +219,17 @@ Todos los errores son tipados (`WN_BLOB_ERROR_STOPS`,
 
 ## Lo que queda para las olas de comportamiento
 
-1. **Gradientes**: shader y PSO nuevos (lineal y radial), muestreo de los
-   stops, migración de los scrims, comparación contra Chromium.
 
-2. **Tokens**: hecho el caso de un valor simple (color, longitud, keyword,
-   número, `font-weight`, `z-index`, `font-family`). Queda re-resolver los
-   registros compuestos (`grid-template-columns`, `box-shadow`), que necesitan
-   guardar el texto del shorthand o una resolución por sub-campo.
+1. **Gradientes**: hecho en el runtime (shader, PSO y muestreo de stops; ver
+   [`gradients.md`](gradients.md)). Queda la migración de los scrims en la app
+   y la comparación contra Chromium.
+2. **Tokens**: hecho para valores simples (color, longitud, keyword, número,
+   `font-weight`, `z-index`, `font-family`). Quedan los registros compuestos
+   (`grid-template-columns`, `box-shadow`), que necesitan el texto del shorthand
+   o una resolución por sub-campo.
 3. **aspect-ratio**: hecho en block, flex y posicionamiento absoluto, con
-   `min/max` (v9).
+   `min/max` (v9). Grid solo consulta el ratio para la altura automática de su
+   item.
 4. **gaps**: no queda trabajo de formato; el longhand ya llega y
    `gap_row_gap_align_items_end` pasa. Falta auditar los gaps de grid y las
    páginas no compactas en la ola de layout.

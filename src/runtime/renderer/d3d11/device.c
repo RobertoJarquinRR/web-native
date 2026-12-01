@@ -456,6 +456,21 @@ int wn_d3d11_init(void **out, const wn_surface_desc *surface, int width, int hei
         goto fail;
     }
 
+    /* Blob v10 gradient constants: 2 float4 rows plus 8 rows of stop
+     * positions and 8 rows of stop colours (288 bytes). */
+    memset(&buffer_desc, 0, sizeof(buffer_desc));
+    buffer_desc.ByteWidth = WN_D3D11_GRADIENT_PARAMS_BYTES;
+    buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
+    buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = gpu->device->lpVtbl->CreateBuffer(gpu->device, &buffer_desc, NULL,
+                                           &gpu->gradient_params);
+    if (FAILED(hr)) {
+        wn_d3d11_set_error(gpu, "gradient CreateBuffer failed (hr=0x%08lX)",
+                  (unsigned long)hr);
+        goto fail;
+    }
+
     memset(&raster_desc, 0, sizeof(raster_desc));
     raster_desc.FillMode = D3D11_FILL_SOLID;
     raster_desc.CullMode = D3D11_CULL_NONE;
@@ -525,6 +540,8 @@ fail:
     /* Release everything allocated so far; *out stays NULL. */
     {
         int i;
+        if (gpu->gradient_params != NULL) gpu->gradient_params->lpVtbl->Release(gpu->gradient_params);
+        if (gpu->gradient_ps != NULL) gpu->gradient_ps->lpVtbl->Release(gpu->gradient_ps);
         if (gpu->video_params != NULL) gpu->video_params->lpVtbl->Release(gpu->video_params);
         if (gpu->video_layout != NULL) gpu->video_layout->lpVtbl->Release(gpu->video_layout);
         if (gpu->video_yuv_ps != NULL) gpu->video_yuv_ps->lpVtbl->Release(gpu->video_yuv_ps);
