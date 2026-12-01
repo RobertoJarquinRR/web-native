@@ -421,6 +421,7 @@ static int node_equal(const UiNode *a, const UiNode *b)
            a->position == b->position &&
            memcmp(a->inset, b->inset, sizeof(a->inset)) == 0 &&
            a->inset_mask == b->inset_mask && a->z_index == b->z_index &&
+           a->calc_flags == b->calc_flags &&
            a->text_flags == b->text_flags &&
            state_styles_equal(a, b);
 }
@@ -820,6 +821,26 @@ static void run_v8_class_checks(void)
         nodes[0].max_height.value = -1.0f;
         check("a negative v9 box value is rejected",
               class_blob_rejected(copy, size, WN_BLOB_ERROR_NONE, "invalid px"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        wn_document *calc_document;
+        nodes[0].max_height.flags = WN_BLOB_BOX_DECLARED | WN_BLOB_BOX_CALC;
+        nodes[0].max_height.value = -10.0f;
+        nodes[0].max_height.pct = 50.0f;
+        nodes[0].max_height.rel_value = 1.0f;
+        nodes[0].max_height.rel_unit = WN_BLOB_BOX_UNIT_EM;
+        calc_document = wn_document_load_blob_memory(copy, size);
+        check("a v10 calc() box accepts the summed lanes",
+              calc_document != NULL &&
+                  calc_document->nodes[0].max_height.calc != 0u &&
+                  calc_document->nodes[0].max_height.pct == 50.0f);
+        if (calc_document != NULL) {
+            wn_document_destroy(calc_document);
+        }
         free(copy);
     }
     {

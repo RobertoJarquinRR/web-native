@@ -19,6 +19,7 @@
 //! (`border-style: none` is the initial value). The initial color is
 //! `currentColor`, as in CSS.
 
+use crate::style::calc::parse_calc;
 use crate::style::color::{color_with_alpha, length};
 
 /// Unit of a v3 CSS length.
@@ -390,6 +391,14 @@ fn border_width_token(token: Option<&String>) -> (f64, Option<RelLength>) {
         "" => return (0.0, None),
         _ => {}
     }
+    // Blob v10 calc(): a percentage is invalid for a border width, so only the
+    // px and relative terms travel (the side keeps the declared rel unit).
+    if let Some(parsed) = parse_calc(raw) {
+        return match parsed {
+            Ok(calc) if calc.pct == 0.0 => (calc.px, calc.rel),
+            _ => (0.0, None),
+        };
+    }
     if let Some(px) = length(Some(raw)) {
         return (px, None);
     }
@@ -410,7 +419,9 @@ pub fn resolve_border_side(
     let declared = width.is_some() || style.is_some() || color.is_some();
     let (mut width_px, width_rel) = border_width_token(width);
     if let Some(rel) = width_rel {
-        width_px = ctx.resolve(rel);
+        // calc() can combine a px term with the relative one; a plain `2em`
+        // starts at 0 and keeps the historical resolution.
+        width_px += ctx.resolve(rel);
     }
     let style = match style.map(|value| value.trim().to_ascii_lowercase()) {
         Some(value) if value == "solid" => "solid".to_string(),
@@ -597,6 +608,8 @@ pub fn box_shadow_is_valid(value: &str) -> bool {
 /// changes (declared units), plus borders, radius and shadows.
 #[derive(Debug, Clone)]
 pub struct StyleV3 {
+    /// Blob v10 `calc()`: which of the six box lengths are a lane sum.
+    pub calc_flags: u8,
     pub width_rel: Option<RelLength>,
     pub height_rel: Option<RelLength>,
     pub min_width: Option<f64>,
@@ -628,6 +641,7 @@ pub struct StyleV3 {
 impl Default for StyleV3 {
     fn default() -> Self {
         StyleV3 {
+            calc_flags: 0,
             width_rel: None,
             height_rel: None,
             min_width: None,
@@ -659,7 +673,8 @@ impl StyleV3 {
     /// `true` if the page uses the v3 layer and therefore needs schema `/2`
     /// (v3 fields are not written under `/1`).
     pub fn declares_style(&self) -> bool {
-        self.width_rel.is_some()
+        self.calc_flags != 0
+            || self.width_rel.is_some()
             || self.height_rel.is_some()
             || self.min_width.is_some()
             || self.min_width_pct != 0.0

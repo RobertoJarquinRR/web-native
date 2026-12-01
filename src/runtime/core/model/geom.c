@@ -76,16 +76,24 @@ int wn_core_set_size(wn_core *core, int node, float width, float height)
     if ((state->geom & WN_CLASS_GEOM_WIDTH) != 0u) {
         n->width = state->width;
         n->width_pct = 0.0f;
+        n->calc_flags &= (unsigned char)(0xFFu ^ WN_BLOB_CALC_WIDTH);
     } else {
         n->width = base->width;
         n->width_pct = base->width_pct;
+        n->calc_flags = (unsigned char)
+            ((n->calc_flags & (0xFFu ^ WN_BLOB_CALC_WIDTH)) |
+             (base->calc_flags & WN_BLOB_CALC_WIDTH));
     }
     if ((state->geom & WN_CLASS_GEOM_HEIGHT) != 0u) {
         n->height = state->height;
         n->height_pct = 0.0f;
+        n->calc_flags &= (unsigned char)(0xFFu ^ WN_BLOB_CALC_HEIGHT);
     } else {
         n->height = base->height;
         n->height_pct = base->height_pct;
+        n->calc_flags = (unsigned char)
+            ((n->calc_flags & (0xFFu ^ WN_BLOB_CALC_HEIGHT)) |
+             (base->calc_flags & WN_BLOB_CALC_HEIGHT));
     }
     wn_model_mark_dirty(core);
     return 0;

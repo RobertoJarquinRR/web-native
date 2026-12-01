@@ -62,9 +62,17 @@ static void box_rel(WnBlobBoxLength *box, float value, uint8_t unit)
 
 static const char kStrings[] = "\0";
 
+/* Blob v10 calc(): the flags and the summed lanes (value may be negative). */
+static void box_calc(WnBlobBoxLength *box, float value, float pct)
+{
+    box->flags = WN_BLOB_BOX_DECLARED | WN_BLOB_BOX_CALC;
+    box->value = value;
+    box->pct = pct;
+}
+
 static unsigned char *build_blob(size_t *out_size)
 {
-    const uint32_t node_count = 6u;
+    const uint32_t node_count = 8u;
     const uint32_t section_bytes = 3u * (uint32_t)sizeof(WnBlobSection);
     const uint32_t nodes_offset = align_up8(WN_BLOB_HEADER_SIZE + section_bytes);
     const uint32_t nodes_bytes = node_count * (uint32_t)sizeof(WnBlobNode);
@@ -159,6 +167,22 @@ static unsigned char *build_blob(size_t *out_size)
     nodes[5].width = 10.0f;
     nodes[5].height = 10.0f;
     box_value(&nodes[5].min_width, 400.0f);
+
+    /* calc(): 100% - 32px of the 280px content = 248, then a max-width
+     * calc(50% - 20px) = 120 wins. */
+    nodes[6].parent = 0;
+    nodes[6].width = -32.0f;
+    nodes[6].width_pct = 100.0f;
+    nodes[6].height = 10.0f;
+    nodes[6].calc_flags = WN_BLOB_CALC_WIDTH;
+    box_calc(&nodes[6].max_width, -20.0f, 50.0f);
+
+    /* calc(): 50% - 10px of the 180px content height = 80. */
+    nodes[7].parent = 0;
+    nodes[7].width = 100.0f;
+    nodes[7].height = -10.0f;
+    nodes[7].height_pct = 50.0f;
+    nodes[7].calc_flags = WN_BLOB_CALC_HEIGHT;
 
     {
         uint32_t *name_offsets = (uint32_t *)(data + names_offset);
@@ -514,7 +538,7 @@ int main(void)
     rects = wn_core_rects(core, &count);
 
     snprintf(detail, sizeof(detail), "count=%d", count);
-    if (check("all fixture nodes have a rect", count == 6, detail)) {
+    if (check("all fixture nodes have a rect", count == 8, detail)) {
         snprintf(detail, sizeof(detail), "w=%.1f h=%.1f", rects[1].w, rects[1].h);
         check("min-width/min-height win over a smaller max", 
               near(rects[1].w, 50.0f) && near(rects[1].h, 60.0f), detail);
@@ -534,6 +558,14 @@ int main(void)
                  rects[0].w, rects[5].w);
         check("the containing block is not clamped by a child min-width",
               near(rects[0].w, 300.0f) && near(rects[5].w, 400.0f), detail);
+
+        snprintf(detail, sizeof(detail), "w=%.1f", rects[6].w);
+        check("calc(): 100% - 32px is a sum, and calc(50% - 20px) clamps it",
+              near(rects[6].w, 120.0f), detail);
+
+        snprintf(detail, sizeof(detail), "h=%.1f", rects[7].h);
+        check("calc(): height 50% - 10px is a sum", near(rects[7].h, 80.0f),
+              detail);
     }
 
     wn_core_destroy(core);

@@ -112,12 +112,13 @@ typedef struct {
 
 /* Blob v9: one min/max box constraint, mirroring WnBlobBoxLength. */
 typedef struct {
-    float value;                /* resolved px fallback */
+    float value;                /* resolved px fallback or calc() px term */
     float pct;                  /* percentage number, 0 none */
     float rel_value;            /* numeric value in rel_unit */
     unsigned char rel_unit;     /* 0 none, 1 em, 2 rem, 3 vh, 4 vw */
     unsigned char declared;     /* 1 when the property was declared */
-    unsigned short reserved;    /* 0 */
+    unsigned char calc;         /* blob v10: the lanes are a sum */
+    unsigned char reserved;     /* 0 */
 } UiBoxLength;
 
 /* Blob v10: background fill descriptor, mirroring WnBlobFill. `kind` 0 is a
@@ -230,7 +231,13 @@ typedef struct {
     UiFill fill;
     float aspect_ratio;
     unsigned char aspect_declared;
+    /* Blob v10 calc(): WN_CALC_* bits; width/height store a px term plus a
+     * percentage that layout adds (value may be negative in that sum). */
+    unsigned char calc_flags;
 } UiNode;
+
+#define WN_CALC_WIDTH  0x01u
+#define WN_CALC_HEIGHT 0x02u
 
 typedef struct {
     int32_t node;               /* UiNode id (NODE_INPUT) */

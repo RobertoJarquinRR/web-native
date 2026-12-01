@@ -38,9 +38,15 @@ int wn_core_set_size_pct(wn_core *core, int node, float width_pct,
     }
     n = &core->nodes[node];
     base = &core->base[node];
+    /* Blob v10: a compiled calc() px offset only travels with its percentage
+     * lane; an explicit host percentage restores that lane and drops the
+     * offset (WN_AUTO brings the compiled pair back). */
+    n->calc_flags &= (unsigned char)
+        (0xFFu ^ (WN_BLOB_CALC_WIDTH | WN_BLOB_CALC_HEIGHT));
     if (width_pct == WN_AUTO) {
         n->width = base->width;
         n->width_pct = base->width_pct;
+        n->calc_flags |= base->calc_flags & WN_BLOB_CALC_WIDTH;
     } else if (width_pct == 0.0f) {
         n->width = 0.0f;
         n->width_pct = 0.0f;
@@ -51,6 +57,7 @@ int wn_core_set_size_pct(wn_core *core, int node, float width_pct,
     if (height_pct == WN_AUTO) {
         n->height = base->height;
         n->height_pct = base->height_pct;
+        n->calc_flags |= base->calc_flags & WN_BLOB_CALC_HEIGHT;
     } else if (height_pct == 0.0f) {
         n->height = 0.0f;
         n->height_pct = 0.0f;

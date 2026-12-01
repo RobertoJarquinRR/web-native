@@ -1175,21 +1175,20 @@ mod tests {
         );
     }
 
-    /// `calc()`/`clamp()` are deferred: they are diagnosed instead of being
-    /// compiled as a bogus length.
+    /// Blob v10 calc() is part of the length grammar; clamp() (and min/max)
+    /// stay deferred and are diagnosed instead of compiled as a bogus length.
     #[test]
-    fn calc_and_clamp_are_diagnosed_as_deferred() {
+    fn calc_is_compiled_and_clamp_stays_deferred() {
         let diagnostics = css(
             ".a {\n  width: calc(100% - 10px);\n}\n.b {\n  font-size: clamp(10px, 2vw, 20px);\n}\n",
         );
-        assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
-        for item in &diagnostics {
-            assert!(
-                item.message.contains("diferido"),
-                "unexpected message: {}",
-                item.message
-            );
-        }
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert!(
+            diagnostics[0].message.contains("clamp()")
+                && diagnostics[0].message.contains("diferido"),
+            "unexpected message: {}",
+            diagnostics[0].message
+        );
     }
 
     /// State pseudos are only semantic on the subject compound. The ancestor

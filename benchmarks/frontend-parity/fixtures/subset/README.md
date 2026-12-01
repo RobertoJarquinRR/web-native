@@ -26,17 +26,16 @@ Salida esperada: **ninguna línea `[subset]`** y **exit 0**. El IR se escribe co
 `index.html` + `style.css` mezclan features fuera de v1: `script`, `iframe`,
 `display: grid`, `grid-template-columns`, `position`, `box-shadow`,
 `transition`, `animation`, `background` con gradiente y con `url()`,
-`width: 10em`, `height: calc(...)`, `border: dashed`, `opacity > 1`,
-`hsl()` y `transform` inline. También usa `onclick`, que no está en la lista de
-atributos.
+`width: 10em`, `border: dashed`, `opacity > 1`, `hsl()` y `transform` inline.
+También usa `onclick`, que no está en la lista de atributos.
 
 ```powershell
-# modo estricto: 19 diagnósticos como error y exit 1
+# modo estricto: 18 diagnósticos como error y exit 1
 src/frontend/rust/target/release/frontend-rust.exe `
   --html benchmarks/frontend-parity/fixtures/subset/unsupported/index.html `
   --width 400 --height 300 --out "$env:TEMP\unsupported.ir.json" --strict-subset
 
-# sin el flag: los mismos 19 diagnósticos como warning y exit 0
+# sin el flag: los mismos 18 diagnósticos como warning y exit 0
 src/frontend/rust/target/release/frontend-rust.exe `
   --html benchmarks/frontend-parity/fixtures/subset/unsupported/index.html `
   --width 400 --height 300 --out "$env:TEMP\unsupported.ir.json"
@@ -54,7 +53,6 @@ Diagnósticos esperados (archivo:línea, feature):
 | `style.css:16` | `box-shadow` | `propiedad CSS 'box-shadow' no soportada` |
 | `style.css:17` | `transition` | `propiedad CSS 'transition' no soportada` |
 | `style.css:21` | `10em` | `unidad o valor '10em' no soportado en 'width'` |
-| `style.css:22` | `calc()` | `calc() no soportado en 'height'` |
 | `style.css:23` | `border: dashed` | `valor 'dashed' no soportado en 'border'` |
 | `style.css:27` | `animation` | `propiedad CSS 'animation' no soportada` |
 | `style.css:28` | `opacity: 1.5` | `valor '1.5' no soportado en 'opacity'` |

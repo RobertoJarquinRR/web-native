@@ -117,6 +117,11 @@ typedef struct {
 } WnBlobBoxLength;
 
 #define WN_BLOB_BOX_DECLARED 0x01u
+/* Blob v10: the three lanes are one calc() sum (value + pct*basis + rel).
+ * With this bit pct and rel_unit may coexist, value may be negative and the
+ * loader/reader sum instead of picking a single lane. */
+#define WN_BLOB_BOX_CALC     0x02u
+#define WN_BLOB_BOX_FLAG_ALL 0x03u
 #define WN_BLOB_BOX_UNIT_NONE 0u
 #define WN_BLOB_BOX_UNIT_EM   1u
 #define WN_BLOB_BOX_UNIT_REM  2u
@@ -252,10 +257,16 @@ typedef struct {
     WnBlobFill fill;
     float aspect_ratio;
     uint8_t aspect_flags;
-    uint8_t aspect_reserved[3];
+    /* Blob v10 calc(): bits 0/1 mark a width/height whose px and percentage
+     * lanes are a sum (see docs/blob-v10.md). Bits 2..7 are reserved (0). */
+    uint8_t calc_flags;
+    uint8_t aspect_reserved[2];
 } WnBlobNode;
 
 #define WN_BLOB_ASPECT_DECLARED 0x01u
+#define WN_BLOB_CALC_WIDTH     0x01u
+#define WN_BLOB_CALC_HEIGHT    0x02u
+#define WN_BLOB_CALC_FLAG_ALL  0x03u
 
 typedef struct {
     int32_t node;

@@ -67,15 +67,18 @@ pub(crate) fn push_fill(out: &mut Vec<u8>, gradient: Option<&Gradient>, stop_ran
     push_u32(out, stop_range.0);
 }
 
-/// Writes the 8-byte aspect-ratio field: `ratio`, a declared flag and three
-/// reserved zero bytes. An undeclared field is all zero.
-pub(crate) fn push_aspect(out: &mut Vec<u8>, ratio: Option<f64>) {
-    match ratio {
-        Some(ratio) if ratio.is_finite() && ratio > 0.0 => {
-            push_f32(out, ratio as f32);
-            out.push(1);
-            out.extend_from_slice(&[0, 0, 0]);
-        }
-        _ => out.resize(out.len() + 8, 0),
-    }
+/// Writes the 8-byte aspect-ratio field: `ratio`, a declared flag, the blob
+/// v10 `calc()` width/height flag byte (bits 0/1) and two reserved zero bytes.
+/// A page without calc() writes the same zeros as before.
+pub(crate) fn push_aspect(out: &mut Vec<u8>, ratio: Option<f64>, calc_flags: u8) {
+    push_f32(
+        out,
+        match ratio {
+            Some(ratio) if ratio.is_finite() && ratio > 0.0 => ratio as f32,
+            _ => 0.0,
+        },
+    );
+    out.push(u8::from(ratio.is_some_and(|ratio| ratio.is_finite() && ratio > 0.0)));
+    out.push(calc_flags & 0x03);
+    out.extend_from_slice(&[0, 0]);
 }

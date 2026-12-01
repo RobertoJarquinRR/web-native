@@ -142,9 +142,9 @@ static int aspect_valid(const WnBlobNode *node_blob, uint32_t node,
     int declared = (node_blob->aspect_flags & WN_BLOB_ASPECT_DECLARED) != 0u;
     if ((node_blob->aspect_flags &
          (uint8_t)(0xFFu ^ WN_BLOB_ASPECT_DECLARED)) != 0u ||
+        (node_blob->calc_flags & (uint8_t)(0xFFu ^ WN_BLOB_CALC_FLAG_ALL)) != 0u ||
         node_blob->aspect_reserved[0] != 0u ||
-        node_blob->aspect_reserved[1] != 0u ||
-        node_blob->aspect_reserved[2] != 0u) {
+        node_blob->aspect_reserved[1] != 0u) {
         return wn_blob_fail(WN_BLOB_ERROR_NODE_RATIO, origin,
                             "node %u has aspect flags 0x%x", node,
                             (unsigned)node_blob->aspect_flags);
@@ -227,6 +227,7 @@ void wn_blob_v10_node(const WnBlobNode *src, UiNode *dst)
     dst->aspect_ratio = src->aspect_ratio;
     dst->aspect_declared =
         (unsigned char)((src->aspect_flags & WN_BLOB_ASPECT_DECLARED) != 0u);
+    dst->calc_flags = (unsigned char)(src->calc_flags & WN_BLOB_CALC_FLAG_ALL);
 }
 
 void wn_blob_v10_attach(struct wn_document *document, const WnBlobStops *stops)
