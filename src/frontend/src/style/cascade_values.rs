@@ -317,3 +317,24 @@ pub(crate) fn keyword_value(value: Option<&String>, allowed: &[&str]) -> Option<
         None
     }
 }
+
+/// `aspect-ratio: <ratio> | <ratio> / <ratio> | auto`.
+///
+/// The blob stores a single `width / height` number; `auto` and invalid
+/// declarations (zero, negative, non-numeric) leave the field undeclared.
+pub(crate) fn parse_aspect_ratio(value: &str) -> Option<f64> {
+    let text = value.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    let (width, height) = match text.split_once('/') {
+        Some((width, height)) => (width.trim(), height.trim()),
+        None => (text, "1"),
+    };
+    let width = parse_number(width)?;
+    let height = parse_number(height)?;
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(width / height)
+}

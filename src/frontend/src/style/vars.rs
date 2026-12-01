@@ -40,6 +40,19 @@ pub(crate) fn has_var_function(value: &str) -> bool {
     find_var(value, 0).is_some()
 }
 
+/// Name of the first (outermost) `var()` reference in `value`.
+///
+/// Blob v10 stores one token id per declaration; a value that references more
+/// than one token keeps the reference to the first one and the already
+/// resolved value for every other token. Returns `None` for malformed calls
+/// (the declaration is invalid at computed-value time anyway).
+pub(crate) fn first_var_name(value: &str) -> Option<&str> {
+    match find_var(value, 0)? {
+        VarScan::Call(call) => Some(call.name),
+        VarScan::Invalid { .. } | VarScan::Unterminated => None,
+    }
+}
+
 /// One `var()` call. `end` is the index just after the closing `)`.
 struct VarCall<'a> {
     start: usize,

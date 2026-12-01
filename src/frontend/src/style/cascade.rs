@@ -12,6 +12,7 @@ use crate::parse::css::{
 use crate::parse::dom::{ua_display, Dom, NodeId};
 use crate::style::background::{parse_color_alpha, ColorParser};
 use crate::style::color::parse_color;
+use crate::style::gradient::{self, Gradient};
 use crate::style::grid::{
     parse_grid_auto_rows, parse_grid_template_columns, GridAutoRows, GridTemplateColumns,
 };
@@ -23,8 +24,8 @@ use crate::style::vars::{
     has_var_function, is_custom_property, resolve_custom_properties, substitute_vars,
 };
 use crate::style::cascade_values::{
-    keyword, keyword_value, parse_z_index, resolve_box_length, resolve_flex, resolve_font_size,
-    resolve_insets, resolve_line_height, resolve_side, SIDES,
+    keyword, keyword_value, parse_aspect_ratio, parse_z_index, resolve_box_length, resolve_flex,
+    resolve_font_size, resolve_insets, resolve_line_height, resolve_side, SIDES,
 };
 
 // Re-exported: class_values interprets `font-weight` with the cascade grammar.
@@ -57,6 +58,12 @@ pub(crate) struct ComputedStyle {
     pub(crate) width_pct: f64,
     pub(crate) height_pct: f64,
     pub(crate) background: Option<String>,
+    /// Blob v10: the first `linear-gradient()`/`radial-gradient()` of the
+    /// background, already normalized (bounded stops). Data only: the runtime
+    /// does not paint it yet.
+    pub(crate) gradient: Option<Gradient>,
+    /// Blob v10: `aspect-ratio` as width / height; `None` = auto.
+    pub(crate) aspect_ratio: Option<f64>,
     pub(crate) color: String,
     pub(crate) font_size: f64,
     pub(crate) font_family: String,
@@ -610,6 +617,18 @@ fn resolve(
         _ => raw.get("background").map(String::as_str),
     };
     let background = parse_color_alpha(background_value);
+    // Blob v10: a gradient travels in the node's fill descriptor; the solid
+    // ARGB field keeps the `background-color` lane (0 when there is none).
+    let gradient = raw
+        .get("background-image")
+        .and_then(|value| gradient::parse_background_image(value))
+        .or_else(|| {
+            raw.get("background")
+                .and_then(|value| gradient::parse_background_image(value))
+        });
+    let aspect_ratio = raw
+        .get("aspect-ratio")
+        .and_then(|value| parse_aspect_ratio(value));
 
     let color =
         parse_color(raw.get("color").map(String::as_str)).unwrap_or_else(|| "#000000".to_string());
@@ -692,6 +711,8 @@ fn resolve(
         width_pct,
         height_pct,
         background,
+        gradient,
+        aspect_ratio,
         font_size,
         gap,
         row_gap,

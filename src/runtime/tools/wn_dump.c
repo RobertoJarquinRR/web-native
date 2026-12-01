@@ -22,7 +22,7 @@
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
 
-#define FORMAT_NAME "wnui/9"
+#define FORMAT_NAME "wnui/10"
 
 static const char *kind_name(int kind)
 {
@@ -108,6 +108,15 @@ static const char *wrap_name(int value)
 static const char *box_sizing_name(int value)
 {
     return value != 0 ? "border-box" : "content-box";
+}
+
+static const char *fill_name(int value)
+{
+    switch (value) {
+    case WN_BLOB_FILL_LINEAR: return "linear";
+    case WN_BLOB_FILL_RADIAL: return "radial";
+    default: return "solid";
+    }
 }
 
 static const char *position_name(int value)
@@ -208,6 +217,26 @@ static void text_box4(FILE *out, const char *key, const float values[4])
             fmt_float(b, sizeof(b), values[1]),
             fmt_float(c, sizeof(c), values[2]),
             fmt_float(d, sizeof(d), values[3]));
+}
+
+/* Blob v10: the fill descriptor and aspect ratio are printed only when they
+ * carry data, so a solid, ratio-less document keeps its v9 projection. */
+static void text_fill(FILE *out, const UiNode *node)
+{
+    if (node->fill.kind != WN_BLOB_FILL_SOLID) {
+        fprintf(out, " fill=%s stops=%u flags=%u", fill_name(node->fill.kind),
+                (unsigned)node->fill.stop_count, (unsigned)node->fill.flags);
+        if (node->fill.kind == WN_BLOB_FILL_LINEAR) {
+            text_float(out, "angle", node->fill.p0);
+        } else {
+            text_float(out, "center-x", node->fill.p0);
+            text_float(out, "center-y", node->fill.p1);
+            text_float(out, "radius", node->fill.p2);
+        }
+    }
+    if (node->aspect_declared != 0u) {
+        text_float(out, "aspect", node->aspect_ratio);
+    }
 }
 
 static void text_state_styles(FILE *out, const UiNode *node)
@@ -408,6 +437,7 @@ static void text_node(FILE *out, int index, const UiNode *node, const char *name
     if ((node->text_flags & WN_TEXT_FLAG_ELLIPSIS) != 0u) {
         fputs(" text-flags=ellipsis", out);
     }
+    text_fill(out, node);
     text_state_styles(out, node);
     text_initial_state(out, node);
     text_string(out, "text", node->text);
@@ -441,6 +471,17 @@ static void json_box4(FILE *out, const char *key, const float values[4])
 static void json_color(FILE *out, const char *key, unsigned int argb)
 {
     fprintf(out, "      \"%s\": \"#%08x\",\n", key, argb);
+}
+
+static void json_fill(FILE *out, const UiNode *node)
+{
+    if (node->fill.kind == WN_BLOB_FILL_SOLID) {
+        return;
+    }
+    fprintf(out, "      \"fill_kind\": \"%s\",\n", fill_name(node->fill.kind));
+    fprintf(out, "      \"fill_stops\": %u,\n", (unsigned)node->fill.stop_count);
+    fprintf(out, "      \"fill_flags\": %u,\n", (unsigned)node->fill.flags);
+    json_box4(out, "fill_params", &node->fill.p0);
 }
 
 static void json_state_styles(FILE *out, const UiNode *node)
@@ -578,6 +619,10 @@ static void json_node(FILE *out, int index, const UiNode *node, const char *name
     if ((node->text_flags & WN_TEXT_FLAG_ELLIPSIS) != 0u) {
         fprintf(out, "      \"text_flags\": [\"ellipsis\"],\n");
     }
+    json_fill(out, node);
+    if (node->aspect_declared != 0u) {
+        json_float(out, "aspect_ratio", node->aspect_ratio);
+    }
     json_state_styles(out, node);
     {
         char buffer[64];
@@ -609,9 +654,17 @@ static void usage(FILE *out, const char *program)
 static void dump_classes(const wn_document *document)
 {
     int index;
-    printf("format=" FORMAT_NAME " classes=%d rules=%d declarations=%d tokens=%d\n",
+    uint32_t token_refs = 0;
+    uint32_t decl;
+    for (decl = 0; decl < (uint32_t)document->class_decl_count; ++decl) {
+        if (document->class_decls[decl].token_id != 0u) {
+            ++token_refs;
+        }
+    }
+    printf("format=" FORMAT_NAME " classes=%d rules=%d declarations=%d tokens=%d "
+           "token-refs=%u stops=%u\n",
            document->class_count, document->class_rule_count, document->class_decl_count,
-           document->token_count);
+           document->token_count, token_refs, document->stop_count);
     for (index = 0; index < document->class_count; ++index) {
         uint32_t id = (uint32_t)index + 1u;
         uint32_t declarations = 0;
@@ -625,11 +678,11 @@ static void dump_classes(const wn_document *document)
         quote_text(stdout, wn_document_class_name(document, id));
         printf(" declarations=%u\n", declarations);
     }
-    printf("sections classes=%u rules=%u tokens=%u total=%u\n",
+    printf("sections classes=%u rules=%u tokens=%u stops=%u total=%u\n",
            document->class_section_size, document->rules_section_size,
-           document->token_section_size,
+           document->token_section_size, document->stops_section_size,
            document->class_section_size + document->rules_section_size +
-               document->token_section_size);
+               document->token_section_size + document->stops_section_size);
 }
 
 int main(int argc, char **argv)

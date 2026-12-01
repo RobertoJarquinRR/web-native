@@ -1,13 +1,14 @@
-//! `--emit-blob`: the `.wnui` v8 document. NODES/NAMES/STRINGS keep the
-//! historical layout (the node record gains the v8 class mask); CLASSES,
-//! RULES and TOKENS are the v8 class model and are always written.
+//! `--emit-blob`: the `.wnui` v10 document. NODES/NAMES/STRINGS keep the
+//! historical layout (the node record gains the v8 mask, v9 boxes and v10
+//! fill + aspect-ratio); CLASSES, RULES and TOKENS are the v8 class model and
+//! are always written, and STOPS carries the gradient stops.
 //!
 //! The tree is already parsed into `NodeOut`; this module only reproduces the
 //! normalizations the emitter applies when reading the pre-layout tree, so the
 //! blob is byte-for-byte identical. `detailed == false` (historical schema
-//! `/1`) implies the page carries no v2 section: the contract there is to use
-//! `gap` for `row_gap`/`column_gap` and grid at zero. `overflow` is v1, so it
-//! is always emitted (`hidden` adds no scroll).
+//! `/1`) keeps grid and the image extras at zero, but `row_gap`/`column_gap`
+//! are always emitted resolved (the compact variant no longer collapses them
+//! into `gap`). `overflow` is v1, so it is always emitted.
 
 use std::collections::HashMap;
 use std::fs;
@@ -15,12 +16,13 @@ use std::path::Path;
 
 use crate::emit::class_table::{ClassTable, CLASS_MASK_WORDS, MAX_CLASSES};
 use crate::emit::blob_box::push_box_length;
+use crate::emit::blob_fill::{collect_stops, push_aspect, push_fill};
 use crate::emit::ui_tree::{NodeOut, KIND_TEXT, KIND_VIDEO};
 use crate::style::color::argb;
 use crate::style::grid::{GridAutoRows, GridTemplateColumns};
 
 const BLOB_MAGIC: u32 = 0x4955_4E57; // "WNUI"
-const BLOB_VERSION: u32 = 9;
+const BLOB_VERSION: u32 = 10;
 
 /// Blob v5: `z-index: auto` sentinel (INT32_MIN). Every other int32 is an
 /// explicit stacking level.
@@ -30,11 +32,17 @@ const BLOB_SECTION_SIZE: usize = 16;
 
 const SECTION_NODES: u32 = 1;
 
-/// Size of one `WnBlobNode` record in the v9 NODES section (252 bytes in v7
-/// plus the 56-byte v8 class mask plus four 16-byte v9 min/max boxes). Tests
-/// must import this instead of copying the number, or a format change silently
+/// Size of one `WnBlobNode` record in the v10 NODES section (252 bytes in v7
+/// plus the 56-byte v8 class mask, four 16-byte v9 min/max boxes, a 24-byte
+/// v10 fill descriptor and the 8-byte v10 aspect-ratio field). Tests must
+/// import this instead of copying the number, or a format change silently
 /// mis-reads every record.
-pub const NODE_RECORD_SIZE: usize = 372;
+pub const NODE_RECORD_SIZE: usize = 404;
+
+/// Offset of the v10 fill descriptor inside a node record.
+pub const NODE_FILL_OFFSET: usize = 372;
+/// Offset of the v10 aspect-ratio field inside a node record.
+pub const NODE_ASPECT_OFFSET: usize = 396;
 
 /// Offset of the ARGB `background` field inside a node record. The v8 mask and
 /// the v9 boxes are appended at the end, so this offset is unchanged from v7.
@@ -53,6 +61,9 @@ const SECTION_MEDIA: u32 = 7;
 const SECTION_CLASSES: u32 = 8;
 const SECTION_RULES: u32 = 9;
 const SECTION_TOKENS: u32 = 10;
+/// Blob v10 optional gradient stops (8 bytes each). Absent when no node has a
+/// gradient.
+const SECTION_STOPS: u32 = 11;
 
 /// Property id of `font-family`; its value_a is a string-pool offset.
 const PROP_FONT_FAMILY: u16 = 46;
@@ -317,6 +328,7 @@ pub(crate) fn image_size(source: Option<&str>, base_dir: &Path) -> (f64, f64) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_node_record(
     out: &mut Vec<u8>,
     node: &NodeOut,
@@ -324,6 +336,7 @@ fn push_node_record(
     detailed: bool,
     asset_dir: &Path,
     class_mask: &[u32; CLASS_MASK_WORDS],
+    stop_range: (u32, u8),
 ) {
     let style = &node.style;
     let is_text = node.kind == KIND_TEXT;
@@ -343,11 +356,10 @@ fn push_node_record(
     } else {
         -1.0
     };
-    let (row_gap, column_gap) = if detailed {
-        (style.row_gap, style.column_gap)
-    } else {
-        (style.gap, style.gap)
-    };
+    // Blob v10: the compact variant keeps the resolved per-axis gaps. The
+    // runtime reads `row_gap`/`column_gap` directly, so collapsing them into
+    // `gap` lost the longhand values on schema-/1 pages.
+    let (row_gap, column_gap) = (style.row_gap, style.column_gap);
     /* `overflow` is a v1 field: `hidden` does not add scroll, so it must reach
      * the runtime even when the rest of the historical schema is untouched. */
     let overflow = overflow_code(style.overflow.as_deref());
@@ -473,6 +485,10 @@ fn push_node_record(
     push_box_length(out, css3.max_width, css3.max_width_pct, css3.max_width_rel);
     push_box_length(out, css3.min_height, css3.min_height_pct, css3.min_height_rel);
     push_box_length(out, css3.max_height, css3.max_height_pct, css3.max_height_rel);
+    // Blob v10: background fill descriptor (solid or a gradient range in
+    // STOPS) and `aspect-ratio`.
+    push_fill(out, style.gradient.as_ref(), stop_range);
+    push_aspect(out, style.aspect_ratio);
 }
 
 /// Writes the v5 `.wnui` document. `asset_dir` is the directory the document's
@@ -513,7 +529,8 @@ pub(crate) fn write_blob(
         masks.push(mask);
     }
 
-    let mut node_records = Vec::with_capacity(nodes.len() * 276);
+    let stops = collect_stops(nodes);
+    let mut node_records = Vec::with_capacity(nodes.len() * NODE_RECORD_SIZE);
     for (index, node) in nodes.iter().enumerate() {
         push_node_record(
             &mut node_records,
@@ -522,6 +539,7 @@ pub(crate) fn write_blob(
             detailed,
             asset_dir,
             &masks[index],
+            stops.ranges[index],
         );
     }
 
@@ -652,6 +670,9 @@ pub(crate) fn write_blob(
         };
         push_u32(&mut rule_records, value_a);
         push_u32(&mut rule_records, declaration.value_b);
+        // Blob v10: token reference (0 = the value was resolved at compile
+        // time and no later `wn_app_set_token` needs to revisit it).
+        push_u32(&mut rule_records, declaration.token_id);
     }
 
     // Blob v8 TOKENS: global custom properties, sorted by name.
@@ -677,6 +698,9 @@ pub(crate) fn write_blob(
     }
     if !media_records.is_empty() {
         sections.push((SECTION_MEDIA, media_records));
+    }
+    if !stops.data.is_empty() {
+        sections.push((SECTION_STOPS, stops.data));
     }
     sections.push((SECTION_CLASSES, class_records));
     sections.push((SECTION_RULES, rule_records));

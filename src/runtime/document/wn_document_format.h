@@ -120,6 +120,19 @@ typedef struct {
     unsigned short reserved;    /* 0 */
 } UiBoxLength;
 
+/* Blob v10: background fill descriptor, mirroring WnBlobFill. `kind` 0 is a
+ * solid background (the historical `background` ARGB field) and leaves every
+ * other member zero. A gradient carries `stop_count` records that start at
+ * `stop_offset` in the document's borrowed STOPS table. */
+typedef struct {
+    unsigned char kind;        /* WN_BLOB_FILL_* */
+    unsigned char stop_count;  /* 0 solid, 2..8 gradient */
+    unsigned char flags;       /* WN_BLOB_FILL_REPEATING/_CIRCLE */
+    unsigned char reserved;    /* 0 */
+    float p0, p1, p2, p3;      /* kind-specific, see wn_blob.h */
+    unsigned int stop_offset;  /* index into wn_document.stops */
+} UiFill;
+
 typedef struct {
     int parent;                 /* -1 root */
     int kind;
@@ -210,6 +223,13 @@ typedef struct {
     UiBoxLength max_width;
     UiBoxLength min_height;
     UiBoxLength max_height;
+    /* Blob v10: background fill and `aspect-ratio` (width / height). The
+     * gradient stops live in the document (borrowed), indexed by
+     * `fill.stop_offset`. Neither field is painted or laid out yet: the
+     * behaviour waves consume them. */
+    UiFill fill;
+    float aspect_ratio;
+    unsigned char aspect_declared;
 } UiNode;
 
 typedef struct {

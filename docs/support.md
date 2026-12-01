@@ -22,7 +22,7 @@ Leyenda:
 | Contrato                | Versión                    | Estado                   |
 | ----------------------- | -------------------------- | ------------------------ |
 | Display list R1         | `webnative.display-list/1` | archivado, ya no se emite |
-| Documento `.wnui`       | blob v8                    | ✅                       |
+| Documento `.wnui`       | blob v10                    | ✅                       |
 | Grid, scroll e imágenes | campos v2 del blob         | ✅ pilot                 |
 | Text input              | sección `inputs` del blob  | ✅ pilot                 |
 | IME (IMM32, una línea)  | eventos v7 + `wn_ime_ops`  | Parcial: composición/commit/cancel con backend falso; smoke manual Win32 pendiente |

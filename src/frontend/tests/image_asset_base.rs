@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use frontend_rust::build_tree_from_file;
 
-// Blob v9 `WnBlobNode`: 372 bytes (v5 record + v8 class mask + v9 boxes). The image size
+// Blob v10 `WnBlobNode`: 404 bytes (v5 record + v8 mask + v9 boxes + v10
+// fill/aspect). The image size
 // offsets are unchanged.
 const NODE_RECORD_SIZE: usize = frontend_rust::NODE_RECORD_SIZE;
 const IMAGE_WIDTH_OFFSET: usize = 132;

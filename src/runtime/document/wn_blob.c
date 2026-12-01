@@ -5,6 +5,8 @@
 #include "webnative.h"
 #include "document/wn_blob.h"
 #include "document/wn_blob_map.h"
+#include "document/wn_blob_section.h"
+#include "document/wn_blob_v10.h"
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
 
@@ -12,23 +14,6 @@ _Static_assert(sizeof(WnBlobStateRecord) == 8, "WnBlobStateRecord must stay 8 by
 _Static_assert(sizeof(WnBlobStateStyle) == 16, "WnBlobStateStyle must stay 16 bytes");
 _Static_assert(sizeof(WnBlobTextExtras) == 8, "WnBlobTextExtras must stay 8 bytes");
 _Static_assert(sizeof(WnBlobMediaRecord) == 16, "WnBlobMediaRecord must stay 16 bytes");
-
-static const WnBlobSection *find_section(const WnBlobSection *sections, uint32_t count,
-                                         uint32_t id, uint32_t file_size, uint32_t *out_size)
-{
-    for (uint32_t i = 0; i < count; ++i) {
-        const WnBlobSection *section = &sections[i];
-        if (section->id != id) {
-            continue;
-        }
-        if (section->offset > file_size || section->size > file_size - section->offset) {
-            return NULL;
-        }
-        *out_size = section->size;
-        return section;
-    }
-    return NULL;
-}
 
 /* ABI v6: live-document registry. release() checks it before dereferencing so
  * a double release of an already-freed document is clamped instead of walking
@@ -190,6 +175,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
     uint32_t video_count = 0;
     const WnBlobMediaRecord *media_records = NULL;
     uint32_t state_total = 0;
+    WnBlobStops v10;
     UiStateStyle *states = NULL;
     const char *strings;
     wn_document *document;
@@ -227,33 +213,33 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
         return NULL;
     }
     sections = (const WnBlobSection *)(data + WN_BLOB_HEADER_SIZE);
-    nodes_section = find_section(sections, header->section_count, WN_BLOB_SECTION_NODES,
+    nodes_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_NODES,
                                  header->file_size, &nodes_size);
-    names_section = find_section(sections, header->section_count, WN_BLOB_SECTION_NAMES,
+    names_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_NAMES,
                                  header->file_size, &names_size);
-    strings_section = find_section(sections, header->section_count, WN_BLOB_SECTION_STRINGS,
+    strings_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_STRINGS,
                                    header->file_size, &strings_size);
     if (nodes_section == NULL || names_section == NULL || strings_section == NULL) {
         wn_set_error("wn_document_load_blob: %s: missing required section", origin);
         return NULL;
     }
-    inputs_section = find_section(sections, header->section_count, WN_BLOB_SECTION_INPUTS,
+    inputs_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_INPUTS,
                                   header->file_size, &inputs_size);
     if (inputs_section == NULL) {
         inputs_size = 0;
     }
-    states_section = find_section(sections, header->section_count, WN_BLOB_SECTION_STATES,
+    states_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_STATES,
                                   header->file_size, &states_size);
     if (states_section == NULL) {
         states_size = 0;
     }
-    text_extras_section = find_section(sections, header->section_count,
+    text_extras_section = wn_blob_find_section(sections, header->section_count,
                                        WN_BLOB_SECTION_TEXT_EXTRAS, header->file_size,
                                        &text_extras_size);
     if (text_extras_section == NULL) {
         text_extras_size = 0;
     }
-    media_section = find_section(sections, header->section_count,
+    media_section = wn_blob_find_section(sections, header->section_count,
                                  WN_BLOB_SECTION_MEDIA, header->file_size,
                                  &media_size);
     if (media_section == NULL) {
@@ -268,6 +254,9 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
 
     strings = (const char *)(data + strings_section->offset);
     blob_nodes = (const WnBlobNode *)(data + nodes_section->offset);
+    if (!wn_blob_v10_prepare(data, header, sections, blob_nodes, &v10, origin)) {
+        return NULL;
+    }
     {
         const uint32_t *name_offsets =
             (const uint32_t *)(data + names_section->offset);
@@ -590,6 +579,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
         return NULL;
     }
     document->refs = 1;
+    wn_blob_v10_attach(document, &v10);
     if (document_track(document) != 0) {
         wn_set_error("wn_document_load_blob: %s: out of memory tracking the document",
                      origin);
@@ -667,6 +657,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
             }
         }
         if (!wn_blob_node_boxes(src, dst, i, origin)) goto fail;
+        wn_blob_v10_node(src, dst);
         if (src->kind == WN_BLOB_NODE_VIDEO) {
             ++video_count;
             if (media_records == NULL ||

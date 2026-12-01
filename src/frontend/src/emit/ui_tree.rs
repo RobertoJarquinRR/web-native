@@ -21,6 +21,7 @@ use crate::parse::css::Rule;
 use crate::parse::dom::{Dom, NodeId};
 use crate::style::cascade::ComputedStyle;
 use crate::style::color::argb;
+use crate::style::gradient::Gradient;
 use crate::style::grid::{GridAutoRows, GridTemplateColumns};
 use crate::style::state::StateStyles;
 use crate::style::style_ext::StyleV3;
@@ -73,6 +74,10 @@ pub struct StyleOut {
     pub margin: [f64; 4],
     pub padding: [f64; 4],
     pub background: Option<String>,
+    /// Blob v10: normalized background gradient (data only, not painted yet).
+    pub(crate) gradient: Option<Gradient>,
+    /// Blob v10: `aspect-ratio` as width / height; `None` = auto.
+    pub aspect_ratio: Option<f64>,
     pub color: String,
     pub font_size: f64,
     pub font_family: String,
@@ -388,6 +393,8 @@ impl<'a> Builder<'a> {
                 margin: style.margin,
                 padding: style.padding,
                 background: style.background.clone(),
+                gradient: style.gradient.clone(),
+                aspect_ratio: style.aspect_ratio,
                 color: style.color.clone(),
                 font_size: style.font_size,
                 font_family: style.font_family.clone(),
@@ -543,6 +550,8 @@ impl<'a> Builder<'a> {
                 margin: [0.0; 4],
                 padding: [0.0; 4],
                 background: None,
+                gradient: None,
+                aspect_ratio: None,
                 color: style.color.clone(),
                 font_size: size,
                 font_family: family,

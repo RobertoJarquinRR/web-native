@@ -94,7 +94,7 @@ extern "C" {
  * typed error, so a host that ships a compiler and a runtime from different
  * builds must compare this value before loading a document. It is a macro and
  * not a symbol on purpose: a consumer can bake the check without linking. */
-#define WN_BLOB_VERSION 9u
+#define WN_BLOB_VERSION 10u
 
 /* Modifier bits for wn_event.modifiers. */
 #define WN_MOD_SHIFT 0x01u

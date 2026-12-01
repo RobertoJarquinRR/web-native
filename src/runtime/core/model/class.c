@@ -175,6 +175,11 @@ static void reset_from_base(UiNode *n, const UiNode *base)
     memcpy(n->inset, base->inset, sizeof(n->inset));
     n->inset_mask = base->inset_mask;
     n->text_flags = base->text_flags;
+    /* Blob v10: a class toggle resets to the compiled base and must keep the
+     * gradient/aspect-ratio payload (no class rule changes them yet). */
+    n->fill = base->fill;
+    n->aspect_ratio = base->aspect_ratio;
+    n->aspect_declared = base->aspect_declared;
 }
 
 /* A generated text run follows the owner's class for the inherited fields. */

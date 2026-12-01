@@ -404,9 +404,9 @@ def write_report(
     lines.append("### aspect-ratio")
     lines.append("")
     lines.append(
-        f"0 run, {aspect_skips} skipped. The cascade has no aspect-ratio property, so the"
+        f"0 run, {aspect_skips} skipped. Blob v10 carries aspect-ratio, but layout"
     )
-    lines.append("translator cannot express these cases without inventing a size.")
+    lines.append("does not apply it yet, so the translator still cannot express these cases.")
     lines.append("")
     lines.append("## Artifacts")
     lines.append("")

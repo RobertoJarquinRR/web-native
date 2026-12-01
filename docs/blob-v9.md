@@ -1,5 +1,9 @@
 # Blob v9: restricciones min/max por nodo
 
+> **Histórico.** Un lector v10 rechaza un blob v9 con
+> `WN_BLOB_ERROR_VERSION_V9`; el formato vigente es
+> [`blob-v10.md`](blob-v10.md).
+>
 > **Estado: ola 1 de layout.** El frontend ya parseaba y resolvía
 > `min-width`, `min-height`, `max-width` y `max-height`; v9 los escribe en el
 > registro de nodo y el runtime los aplica en layout. El resto del formato es

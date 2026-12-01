@@ -51,6 +51,12 @@ struct wn_document {
     uint32_t rules_section_size;
     uint32_t token_section_size;
 
+    /* Blob v10 gradient stops: borrowed from the blob storage, same lifetime
+     * as the string pool. `UiNode.fill.stop_offset` indexes this table. */
+    const WnBlobStop *stops;
+    uint32_t stop_count;
+    uint32_t stops_section_size;
+
     int refs;
 };
 
