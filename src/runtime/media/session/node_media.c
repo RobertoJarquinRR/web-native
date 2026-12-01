@@ -563,6 +563,10 @@ int wn_core_media_present(wn_core *core)
             s->last_progress_position_us = frame.pts_us;
             m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                          : WN_MEDIA_STATE_PAUSED;
+            /* The seek flushed the sink and left it paused; the node state
+             * alone does not re-arm it. Without this a resumed file plays
+             * video in silence. */
+            wn_media_audio_play(s, s->resume_playing);
             if (s->threaded) {
                 wn_media_thread_want(s, m, m->position_us);
             }

@@ -900,6 +900,13 @@ El motor pide frames al host mientras haya alguna sesión en
   bloquear en `WaitMessage()`, y vuelve a dormir cuando no hay nada que
   pintar. Un vídeo reproduciéndose se pinta a la tasa de pantalla sin que el
   host pida nada.
+El build de producto compila con `WN_MEDIA_THREADS=1` (la CLI lo fija al
+configurar): el worker decodifica fuera del hilo de UI y el presentador solo
+elige el frame debido, así que una lectura de Media Foundation no bloquea el
+bucle. El modo inline queda para tests y hosts embedded. Con el worker, un
+vídeo 1080p a 24 fps se presenta a 24 fps con 0 descartes; en inline la misma
+lectura bloquea el hilo ~80 ms y lo deja en ~12 fps descartando la mitad.
+
 - `wn_app_set_tick_ms` y `max_frames` quedan como overrides explícitos
   (animaciones propias del host, tests deterministas), no como requisito para
   ver el vídeo. Un host embedded usa su propio loop y llama `wn_view_render`
@@ -1508,7 +1515,9 @@ position_us = anchor_pts_us + (GetPosition() - anchor_pos) * 1e6 / GetFrequency(
   ha asentado se descartan los frames de audio anteriores al destino (el
   proveedor puede seguir leyendo la posición vieja) y el resampler se
   reconstruye con el primer frame posterior al flush: el audio no se queda
-  mudo ni vuelve a anclar el reloj en la posición anterior. `pause`: se para el
+  mudo ni vuelve a anclar el reloj en la posición anterior. Al asentar el seek
+  el sink se rearma con `resume_playing`, para que reanudar no quede mudo.
+  `pause`: se para el
   dispositivo y el reloj audible se congela; `play` lo reanuda.
 
 ### 5.3 Cambio de dispositivo

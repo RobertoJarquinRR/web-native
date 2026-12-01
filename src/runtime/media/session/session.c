@@ -608,6 +608,9 @@ static void media_tick_seeking(wn_core *core, int node, WnMediaNode *m,
         s->seek_ms_last = (double)(now_us - s->seek_start_wall_us) / 1000.0;
         m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                      : WN_MEDIA_STATE_PAUSED;
+        /* The seek flushed the sink and left it paused; the state alone does
+         * not re-arm it, so a resumed file would play video in silence. */
+        wn_media_audio_play(s, s->resume_playing);
         if (s->threaded) {
             wn_media_thread_want(s, m, m->position_us);
         }
@@ -625,6 +628,9 @@ static void media_tick_seeking(wn_core *core, int node, WnMediaNode *m,
         s->seek_pending = 0;
         m->state = s->resume_playing ? WN_MEDIA_STATE_PLAYING
                                      : WN_MEDIA_STATE_PAUSED;
+        /* The seek flushed the sink and left it paused; the state alone does
+         * not re-arm it, so a resumed file would play video in silence. */
+        wn_media_audio_play(s, s->resume_playing);
         if (s->threaded) {
             wn_media_thread_want(s, m, m->position_us);
         }

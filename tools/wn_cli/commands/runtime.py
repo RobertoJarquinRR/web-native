@@ -133,6 +133,10 @@ def cmd_build(args: argparse.Namespace) -> int:
             f"-DCMAKE_BUILD_TYPE={args.config}",
             f"-DWN_GENERATED_DIR={generated_dir}",
             f"-DWN_WGPU={wgpu_flag}",
+            # The product decodes on the media worker. A stale cache that
+            # says OFF would silently put Media Foundation on the UI thread
+            # and halve the video to ~12 fps; always state it explicitly.
+            "-DWN_MEDIA_THREADS=ON",
         ],
         cwd=paths.root,
         use_build_env=True,
