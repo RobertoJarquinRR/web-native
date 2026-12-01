@@ -279,6 +279,9 @@ static void recompute_node(wn_core *c, int node, int inherit)
         apply_inherited(c, node);
     }
     wn_class_merge_style(c, node, base);
+    /* Blob v10: token overrides are a document layer above the class rules;
+     * inline geometry is still applied last and keeps priority. */
+    wn_class_apply_token_decls(c, node, base);
     apply_geom(c, node);
     wn_class_fill_layout_key(c, node, &after);
     if (memcmp(&before, &after, sizeof(before)) != 0) {

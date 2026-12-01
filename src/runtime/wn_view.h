@@ -69,6 +69,10 @@ wn_status wn_view_node_set_class_name(wn_view *view, wn_node_id node,
 wn_status wn_view_node_clear_classes(wn_view *view, wn_node_id node);
 uint64_t wn_view_node_class_mask(wn_view *view, wn_node_id node, int word);
 
+/* Blob v10 runtime tokens (ABI 8, additive). Same contract as
+ * wn_app_set_token(): NULL resets the token to its compiled value. */
+wn_status wn_view_set_token(wn_view *view, uint32_t token_id, const char *value);
+
 /* Dynamic UI (ABI v3) internal surface. wn_node_id values are the same opaque
  * handles exposed by include/webnative.h. */
 wn_node_id wn_view_find(wn_view *view, const char *name);

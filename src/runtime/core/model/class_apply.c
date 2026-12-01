@@ -33,6 +33,7 @@ typedef struct {
     float border_w[4];
     int border_style[4];
     unsigned int border_color[4];
+    unsigned int border_color_base; /* fallback when no side is visible */
     int border_color_set;
     float shadow_x;
     float shadow_y;
@@ -421,10 +422,19 @@ static void apply_decl(WnClassMerge *m, const WnBlobRuleDecl *d)
             n->font_weight = (int)(int32_t)d->value_a;
             m->fields |= WN_CLASS_FIELD_FONT_WEIGHT;
             break;
-        case WN_BLOB_PROP_FONT_FAMILY:
-            n->font_family = m->core->doc->strings + d->value_a;
+        case WN_BLOB_PROP_FONT_FAMILY: {
+            /* Blob v10: a token override keeps an owned string in the core;
+             * every other declaration keeps using the blob pool. */
+            uint32_t decl_index = (uint32_t)(d - m->decls);
+            const char *family = m->core->decl_text != NULL
+                                     ? m->core->decl_text[decl_index]
+                                     : NULL;
+            n->font_family = family != NULL
+                                 ? family
+                                 : m->core->doc->strings + d->value_a;
             m->fields |= WN_CLASS_FIELD_FONT_FAMILY;
             break;
+        }
         case WN_BLOB_PROP_Z_INDEX:
             n->z_index = (flags & WN_BLOB_DECL_AUTO) != 0u
                              ? R2_Z_INDEX_AUTO
@@ -557,6 +567,44 @@ static int build_order(wn_core *c, const uint32_t *mask)
     return count;
 }
 
+/* Writes the staged border/shadow/display state into the node. Shared by the
+ * class merge and the token overlay so both classify identically. */
+static void merge_finalize(WnClassMerge *m)
+{
+    UiNode *n = m->n;
+    float width = 0.0f;
+    unsigned int color = m->border_color_base;
+    int found = 0;
+    int side;
+    for (side = 0; side < 4; ++side) {
+        if (m->border_style[side] && m->border_w[side] > width) {
+            width = m->border_w[side];
+        }
+    }
+    for (side = 0; side < 4; ++side) {
+        if (m->border_style[side] && m->border_w[side] > 0.0f) {
+            color = m->border_color[side];
+            found = 1;
+            break;
+        }
+    }
+    n->border_width = width;
+    n->border_color = found ? color : m->border_color_base;
+    if (m->border_color_set) {
+        m->fields |= WN_CLASS_FIELD_BORDER_COLOR;
+    }
+    n->shadow_x = m->shadow_x;
+    n->shadow_y = m->shadow_y;
+    n->shadow_blur = m->shadow_blur;
+    n->shadow_spread = m->shadow_spread;
+    n->shadow_color = m->shadow_color;
+    /* A class never turns a replaced/text leaf into a layout container. */
+    if (m->base->kind == R2_NODE_BLOCK || m->base->kind == R2_NODE_FLEX ||
+        m->base->kind == R2_NODE_GRID) {
+        n->kind = m->kind;
+    }
+}
+
 void wn_class_merge_style(wn_core *c, int node, const UiNode *base)
 {
     WnClassMerge m;
@@ -579,6 +627,7 @@ void wn_class_merge_style(wn_core *c, int node, const UiNode *base)
     m.font_size = effective_font_size(&m);
     m.current_color = effective_text_color(&m);
     init_borders(&m);
+    m.border_color_base = base->border_color;
     m.kind = base->kind;
     m.shadow_x = base->shadow_x;
     m.shadow_y = base->shadow_y;
@@ -592,39 +641,91 @@ void wn_class_merge_style(wn_core *c, int node, const UiNode *base)
             apply_decl(&m, &m.decls[rule->decl_offset + d]);
         }
     }
-    /* A class never turns a replaced/text leaf into a layout container. */
-    if (base->kind == R2_NODE_BLOCK || base->kind == R2_NODE_FLEX ||
-        base->kind == R2_NODE_GRID) {
-        m.n->kind = m.kind;
+    merge_finalize(&m);
+    c->class_state[node].fields = m.fields;
+}
+
+/* ---------------------------------------------------------- token overlay */
+
+/* Re-applies only the declarations that reference an overridden token, for the
+ * classes present on this node (compiled mask plus runtime mask). The rest of
+ * the style stays exactly as the class merge left it, so an unaffected
+ * property never changes. Called from the node recompute after the class merge
+ * and before the inline geometry overrides. */
+void wn_class_apply_token_decls(wn_core *c, int node, const UiNode *base)
+{
+    WnClassMerge m;
+    uint32_t mask[WN_MAX_DOC_CLASS_WORDS];
+    UiNode *n;
+    int word;
+    int i;
+
+    if (c->token_override_count == 0 || c->doc->class_rule_count <= 0) {
+        return;
     }
-    {
-        float width = 0.0f;
-        unsigned int color = base->border_color;
-        int found = 0;
-        int side;
-        for (side = 0; side < 4; ++side) {
-            if (m.border_style[side] && m.border_w[side] > width) {
-                width = m.border_w[side];
+    if (c->token_decl_offsets == NULL || c->token_decl_ids == NULL ||
+        c->token_value == NULL || c->decl_effective == NULL ||
+        c->class_order == NULL) {
+        return;
+    }
+    n = &c->nodes[node];
+    for (word = 0; word < WN_MAX_DOC_CLASS_WORDS; ++word) {
+        mask[word] = n->class_mask[word] | c->class_state[node].mask[word];
+    }
+    memset(&m, 0, sizeof(m));
+    m.core = c;
+    m.node = node;
+    m.n = n;
+    m.base = base;
+    m.rules = c->doc->class_rules;
+    m.decls = c->decl_effective;
+    m.order = c->class_order;
+    m.order_count = build_order(c, mask);
+    m.fields = c->class_state[node].fields;
+    m.viewport_w = (float)c->width;
+    m.viewport_h = (float)c->height;
+    m.root_font = root_font_size(c, node, base);
+    m.parent_font = parent_font_size(c, node);
+    containing_block(c, node, &m.cb_w, &m.cb_h);
+    m.font_size = n->font_size > 0.0f ? n->font_size : WN_CLASS_DEFAULT_FONT;
+    m.current_color = wn_core_node_text_color(c, node);
+    for (i = 0; i < 4; ++i) {
+        m.border_w[i] = n->border_width;
+        m.border_style[i] = n->border_width > 0.0f ? 1 : 0;
+        m.border_color[i] = n->border_color;
+    }
+    m.border_color_base = n->border_color;
+    m.kind = n->kind;
+    m.shadow_x = n->shadow_x;
+    m.shadow_y = n->shadow_y;
+    m.shadow_blur = n->shadow_blur;
+    m.shadow_spread = n->shadow_spread;
+    m.shadow_color = n->shadow_color;
+    for (i = 0; i < m.order_count; ++i) {
+        const WnBlobRule *rule = &m.rules[m.order[i].index];
+        uint32_t d;
+        for (d = 0; d < (uint32_t)rule->decl_count; ++d) {
+            const WnBlobRuleDecl *decl =
+                &m.decls[rule->decl_offset + d];
+            if (decl->token_id == 0u ||
+                c->token_value[decl->token_id - 1u] == NULL) {
+                continue;
+            }
+            if (decl->property == WN_BLOB_PROP_FONT_SIZE) {
+                /* Resolve the size before the properties that measure in em. */
+                float size = resolve_font_size(&m, decl);
+                n->font_size = size;
+                m.font_size = size;
+                m.fields |= WN_CLASS_FIELD_FONT_SIZE;
+                continue;
+            }
+            apply_decl(&m, decl);
+            if (decl->property == WN_BLOB_PROP_COLOR) {
+                m.current_color = n->text_color;
             }
         }
-        for (side = 0; side < 4; ++side) {
-            if (m.border_style[side] && m.border_w[side] > 0.0f) {
-                color = m.border_color[side];
-                found = 1;
-                break;
-            }
-        }
-        m.n->border_width = width;
-        m.n->border_color = found ? color : base->border_color;
     }
-    if (m.border_color_set) {
-        m.fields |= WN_CLASS_FIELD_BORDER_COLOR;
-    }
-    m.n->shadow_x = m.shadow_x;
-    m.n->shadow_y = m.shadow_y;
-    m.n->shadow_blur = m.shadow_blur;
-    m.n->shadow_spread = m.shadow_spread;
-    m.n->shadow_color = m.shadow_color;
+    merge_finalize(&m);
     c->class_state[node].fields = m.fields;
 }
 

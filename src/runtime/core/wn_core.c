@@ -12,7 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 #include "builtin_blob.h"
 #include "document/wn_blob.h"
 #include "wn_core_internal.h"
@@ -239,8 +238,8 @@ wn_core *wn_core_create(const wn_document *document)
     c->vertices == NULL || c->solid_batches == NULL ||
         c->glyph_vertices == NULL || c->glyph_batches == NULL ||
         c->image_vertices == NULL || c->image_batches == NULL ||
-        c->overlay_batches == NULL) {
-        wn_set_error("wn_core_create: out of memory for the node arena");
+        c->overlay_batches == NULL || wn_token_index_build(c) != 0) {
+        wn_set_error("wn_core_create: out of memory for the core tables");
         wn_core_destroy(c);
         return NULL;
     }
@@ -926,6 +925,7 @@ void wn_core_destroy(wn_core *core)
     wn_free_(core->class_state);
     wn_free_(core->class_base);
     wn_free_(core->class_order);
+    wn_token_index_free(core);
     wn_free_(core->vertices);
     wn_free_(core->solid_batches);
     wn_free_(core->glyph_vertices);

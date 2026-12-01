@@ -383,6 +383,25 @@ uint32_t wn_core_class_mask_word(const wn_core *core, int node, int word);
 /* Name -> class id in the core's document (0 = unknown/absent). */
 uint32_t wn_core_class_id(const wn_core *core, const char *name);
 
+/* The compiled document this core was created from. Never NULL for a live
+ * core; the API layer uses it to resolve document-bound ids (classes, tokens)
+ * even when the view was built around a borrowed core. */
+const wn_document *wn_core_document(const wn_core *core);
+
+/* Blob v10 runtime custom properties (token overrides).
+ *
+ * token_id is 1..wn_document_token_count(); a NULL value resets the token to
+ * the value compiled into the document. A non-NULL value is parsed against
+ * the contract of every declaration that references the token; if any one of
+ * them rejects it, nothing changes. On success only the nodes whose compiled
+ * or runtime class mask carries an affected class are re-merged, and the class
+ * cascade's layout projection decides paint-only vs relayout.
+ *
+ * Returns 0 on success, -1 for a bad id/value (nothing changed), -2 when a
+ * referencing property cannot be re-resolved from a single value (composite
+ * records such as the box-shadow pair) and -3 on allocation failure. */
+int wn_core_set_token(wn_core *core, uint32_t token_id, const char *value);
+
 /* ------------------------------------------------------ dynamic UI (v0) */
 /*
  * Mutable tree operations used by the ABI layer. All int node ids are core

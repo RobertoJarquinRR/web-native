@@ -57,6 +57,9 @@
  *  - v8 additive (style lane): wn_node_set_size_pct() sets a compiled
  *        percentage width/height at runtime (the same basis layout already
  *        resolves, WN_AUTO restores). Additive: no struct, event or blob change.
+ *  - v8 additive (token lane): wn_app_set_token() re-resolves the declarations
+ *        of blob v10 that carry a TOKENS reference, plus the read-only
+ *        wn_document_token_* table. Additive: no struct, event or blob change.
  *  - v8: `<video>` and the optional media provider seam (docs/media-v1.md).
  *        Adds include/webnative_media.h (WN_MEDIA_ABI_VERSION 1), provider
  *        registration, wn_node_media_* controls and the wn_media_event family.
@@ -384,6 +387,22 @@ WN_API const char *wn_document_class_name(const wn_document *document,
                                           uint32_t class_id);
 WN_API uint32_t wn_document_class_count(const wn_document *document);
 
+/* Blob v10 read-only token table (ABI 8, additive).
+ *
+ * TOKENS is the sorted list of :root custom properties the compiler kept. Ids
+ * start at 1 (0 means "missing"). These calls only read the compiled table:
+ * wn_document_token_value() is the value baked into the document, not a
+ * runtime override set with wn_app_set_token(). Names include the leading
+ * "--"; wn_document_token_id() returns 0 for a NULL/unknown name and the name
+ * and value getters return NULL for id 0 or an id above the count. */
+WN_API uint32_t wn_document_token_id(const wn_document *document,
+                                     const char *name);
+WN_API const char *wn_document_token_name(const wn_document *document,
+                                          uint32_t token_id);
+WN_API const char *wn_document_token_value(const wn_document *document,
+                                           uint32_t token_id);
+WN_API uint32_t wn_document_token_count(const wn_document *document);
+
 /* Blob v8 runtime class cascade (ABI 8, additive).
  *
  * The compiled node style is the base. These calls layer the RULES of the
@@ -420,6 +439,33 @@ WN_API wn_status wn_node_set_class_name(wn_app *app, wn_node_id node,
                                         const char *name, int enabled);
 WN_API wn_status wn_node_clear_classes(wn_app *app, wn_node_id node);
 WN_API uint64_t wn_node_class_mask(wn_app *app, wn_node_id node, int word);
+
+/* Blob v10 runtime custom properties (ABI 8, additive).
+ *
+ * A declaration compiled from `color: var(--ink)` keeps the token id of its
+ * first var() reference and the value resolved at compile time. This call
+ * replaces the value for every declaration that references token_id, for the
+ * nodes whose compiled or runtime class mask carries one of those rules; the
+ * rest of the document is left untouched (no document-wide cascade).
+ *
+ * token_id is 1..wn_document_token_count(); the name is available through
+ * wn_document_token_name(). A NULL value resets the token to the compiled
+ * value (an empty string is an invalid value, not a reset). A non-NULL value
+ * must parse under the contract of every referencing property: colours
+ * (#rgb/#rgba/#rrggbb/#rrggbbaa, rgb()/rgba(), CSS3 names, transparent and
+ * currentColor where allowed), lengths (px/em/rem/vh/vw/%/auto/normal and the
+ * border-width keywords), numbers, font-weight, z-index and font-family.
+ * Anything else returns WN_ERR_INVALID_ARGUMENT and changes nothing. A token
+ * used inside a composite record (grid-template-columns, box-shadow) cannot be
+ * re-resolved because the blob keeps values, not shorthand text; that call
+ * returns WN_ERR_UNSUPPORTED and changes nothing.
+ *
+ * A change that only touches paint values marks the core dirty; one that
+ * changes geometry, spacing or font metrics also requests one layout pass.
+ * Overrides are core state: wn_view_replace_document() (and therefore
+ * wn_app_load_document()) starts from the new document's compiled values. */
+WN_API wn_status wn_app_set_token(wn_app *app, uint32_t token_id,
+                                  const char *value);
 
 /* ------------------------------------------------------- standalone app */
 
