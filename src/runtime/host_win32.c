@@ -43,6 +43,7 @@ typedef struct {
     char *title;
     wn_host_event_fn on_event;
     wn_host_frame_fn on_frame;
+    int (*wants_frame)(void *userdata);
     void *userdata;
 } WnHostWin32;
 
@@ -618,6 +619,7 @@ static int host_create(void **context, const wn_host_config *config,
     host->height = height;
     host->on_event = on_event;
     host->on_frame = on_frame;
+    host->wants_frame = config != NULL ? config->wants_frame : NULL;
     host->userdata = userdata;
     host->title = wn_strdup_(config != NULL && config->title != NULL
                                  ? config->title
@@ -668,6 +670,19 @@ static int host_create(void **context, const wn_host_config *config,
     return 0;
 }
 
+static int64_t host_now_us(void)
+{
+    static LONGLONG frequency;
+    LARGE_INTEGER counter;
+    if (frequency == 0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        frequency = f.QuadPart > 0 ? f.QuadPart : 1;
+    }
+    QueryPerformanceCounter(&counter);
+    return counter.QuadPart * 1000000 / frequency;
+}
+
 static int host_run(void *context)
 {
     WnHostWin32 *host = (WnHostWin32 *)context;
@@ -681,6 +696,7 @@ static int host_run(void *context)
             MSG msg;
             BOOL got = 0;
             int force = 0;
+            int want;
             /* Drain the batch first. Mouse moves can arrive much faster than a
              * WARP frame; process the final pointer state and paint once. */
             while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -701,16 +717,39 @@ static int host_run(void *context)
             if (!host->running) {
                 break;
             }
-            /* Idle UIs render once at startup and after each batch. Tests and
-             * demos that need a fixed number of frames opt into continuous mode
+            /* Idle UIs render once at startup and after each batch. An app with
+             * pending work of its own (a playing video, an animation) must not
+             * depend on the pointer moving: it asks for frames and the loop
+             * waits with a deadline instead of blocking, the way a browser
+             * drives its frame loop. Tests keep opting into continuous mode
              * through wn_app_set_max_frames(). */
-            if (host->continuous || got || first) {
+            want = host->continuous || got || first ||
+                   (host->wants_frame != NULL &&
+                    host->wants_frame(host->userdata));
+            if (want) {
+                int64_t started = host_now_us();
+                int64_t elapsed;
+                int64_t slack;
                 if (host->on_frame != NULL) {
                     host->on_frame(host->userdata, force || first);
                 }
                 first = 0;
-                if (host->continuous && !got) {
-                    Sleep(1);
+                if (!got) {
+                    if (host->continuous) {
+                        Sleep(1);
+                    } else {
+                        /* Pace to the display budget, not to a fixed sleep. If
+                         * the render spent most of the frame it already waited
+                         * for vsync, and any extra sleep would miss the next
+                         * vblank (half the rate); otherwise top the budget up.
+                         * Messages still wake the loop either way. */
+                        elapsed = host_now_us() - started;
+                        slack = elapsed < 8000 ? 16667 - elapsed : 0;
+                        (void)MsgWaitForMultipleObjects(
+                            0, NULL, FALSE,
+                            slack > 0 ? (DWORD)((slack + 999) / 1000) : 0,
+                            QS_ALLINPUT);
+                    }
                 }
             } else if (host->on_frame != NULL) {
                 WaitMessage();

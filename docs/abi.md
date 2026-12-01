@@ -395,7 +395,8 @@ devolviendo `WN_ERR_UNSUPPORTED`. La ABI sigue en v8 y
 
 - `wn_app_set_tick_ms(app, ms)` arranca un timer Win32 que pide frame y marca el
   core sucio; `0` lo para. Convive con el timer interno del caret (ids
-  distintos).
+  distintos). El vídeo y las animaciones ya mantienen el bucle por sí mismos
+  (`wants_frame`), así que el tick es un override del host, no un requisito.
 
 ### Imágenes (v6)
 

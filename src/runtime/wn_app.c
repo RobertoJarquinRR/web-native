@@ -79,6 +79,18 @@ static void app_media_event(void *userdata, const wn_media_event *event)
     }
 }
 
+/* The loop asks whether a frame is wanted before it blocks. Media that is
+ * playing (or any pending paint) keeps the loop alive on its own, so a host
+ * never has to opt into a timer to see a video. */
+static int app_host_wants_frame(void *userdata)
+{
+    wn_app *app = (wn_app *)userdata;
+    if (app == NULL || app->view == NULL || app->closed) {
+        return 0;
+    }
+    return wn_view_needs_render(app->view);
+}
+
 static void app_host_frame(void *userdata, int force)
 {
     wn_app *app = (wn_app *)userdata;
@@ -172,6 +184,7 @@ wn_app *wn_app_create(const wn_config *config)
     host_config.title = app->title;
     host_config.width = app->width;
     host_config.height = app->height;
+    host_config.wants_frame = app_host_wants_frame;
     if (app->host_ops == NULL || app->host_ops->create == NULL ||
         app->host_ops->create(&app->host, &host_config, app_host_event,
                               app_host_frame, app) != 0) {
