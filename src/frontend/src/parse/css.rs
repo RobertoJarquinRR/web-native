@@ -571,6 +571,7 @@ fn inset_value_valid(token: &str) -> bool {
     if text.eq_ignore_ascii_case("auto") || has_var_function(text) {
         return true;
     }
+    if let Some(parsed) = crate::style::calc::parse_calc(text) { return parsed.is_ok(); }
     if let Some(number) = text.strip_suffix('%') {
         return parse_number(number).is_some();
     }
@@ -580,9 +581,7 @@ fn inset_value_valid(token: &str) -> bool {
 /// 1-4 values with CSS semantics (top, right, bottom, left).
 fn expand_four(parts: &[String]) -> Option<[String; 4]> {
     let first = parts.first()?.clone();
-    if parts.len() > 4 {
-        return None;
-    }
+    if parts.len() > 4 { return None; }
     let second = parts.get(1).cloned().unwrap_or_else(|| first.clone());
     let third = parts.get(2).cloned().unwrap_or_else(|| first.clone());
     let fourth = parts.get(3).cloned().unwrap_or_else(|| second.clone());

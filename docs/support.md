@@ -62,8 +62,8 @@ Atributos: `id`, `class`, `style`, `data-hover`, `data-press`,
 | `align-items`                                        | Sí       | Sí      | Sí      | stretch/start/center/end                                   |
 | `flex-wrap`                                          | Sí       | Sí      | Sí      | nowrap/wrap                                                |
 | `gap`, `row-gap`, `column-gap`                       | Sí       | Sí      | Sí      | px                                                         |
-| `width`, `height`                                    | Sí       | Sí      | Sí      | px/%                                                       |
-| `min-width`, `max-width`, `min-height`, `max-height` | Pilot v3 | Parcial | Parcial | el frontend emite; runtime pendiente de validar            |
+| `width`, `height`                                    | Sí       | Sí      | Sí      | px/%; `calc()` suma px + % (blob v10)                      |
+| `min-width`, `max-width`, `min-height`, `max-height` | Pilot v3 | Parcial | Sí      | px/%/rel; `calc()` suma px + % + rel (blob v10)           |
 | `padding`, `margin`                                  | Sí       | Sí      | Sí      | px; `margin: auto` en block/flex                           |
 | `box-sizing`                                         | Sí       | Sí      | Sí      | content-box por defecto (CSS); border-box si se declara |
 | `box-sizing: content-box`                            | Sí       | Sí      | Sí      | default de CSS; el motor suma padding/borde             |
@@ -82,14 +82,15 @@ Atributos: `id`, `class`, `style`, `data-hover`, `data-press`,
 | Propiedad                                 | Frontend | R1      | R2      | Notas                                                                                         |
 | ----------------------------------------- | -------- | ------- | ------- | --------------------------------------------------------------------------------------------- |
 | `font-family`                             | Sí       | Sí      | Sí      | fuentes del sistema                                                                           |
-| `font-size`                               | Sí       | Sí      | Sí      | px                                                                                            |
+| `font-size`                               | Sí       | Sí      | Sí      | px; `calc()` admite px/%/em/rem/vh/vw                                                          |
 | `font-weight`                             | Sí       | Sí      | Sí      | `normal`=400, `bold`=700 y enteros 100–900; DirectWrite mapea a `DWRITE_FONT_WEIGHT` y usa la cara instalada más cercana; un valor intermedio toma el canónico más cercano (`450`→400, `550`→500), no la preferencia 400–500 de CSS Fonts 4; no se fuerza síntesis (DirectWrite puede simular bold si falta el peso). En una regla de estado (v6) el peso se guarda en el `u16 reserved` y afecta avance/métricas/atlas |
 | `line-height`                             | Sí       | No      | Sí      | px o número; afecta altura y baseline (half-leading)                                          |
 | `text-align`                              | Sí       | No      | Sí      | `left`/`center`/`right` por línea; el texto envuelve                                          |
 | `color`, `background`, `background-color` | Sí       | Sí      | Sí      | `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`                                             |
 | `opacity`                                 | Sí       | Parcial | Sí      | todo nodo < 1 es grupo offscreen (también hojas); compone una vez; 0..1 |
 | `--*` + `var()` / `var(--x, fallback)`    | Sí       | No      | n/a     | resueltas en la cascada del frontend (herencia, ciclos inválidos); el blob lleva valores concretos; `var()` en el shorthand `border` se diagnostica |
-| `calc()`, `clamp()`                       | No       | No      | No      | diferido; solo longitudes simples px/%/auto                                                   |
+| `calc()`                                  | Sí (v10) | No      | Sí      | suma lineal de px/% y una unidad relativa; `*` y `/` sólo por un número; sin producto de longitudes |
+| `min()`, `max()`, `clamp()`               | No       | No      | No      | diferido; fase aparte                                                                          |
 | `font-face`, web fonts                    | No       | No      | No      | no-goal                                                                                       |
 | gradientes                                | No       | No      | No      | fuera del subset                                                                              |
 

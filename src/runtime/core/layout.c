@@ -21,6 +21,38 @@ static float box_constraint(const wn_core *c, int node, const UiBoxLength *box,
     if (!box->declared) {
         return -1.0f;
     }
+    /* Blob v10 calc(): value + pct*basis + rel. A percentage with an
+     * indefinite basis makes the whole constraint inert, as for a plain %. */
+    if (box->calc) {
+        float value = box->value;
+        switch (box->rel_unit) {
+        case WN_BLOB_BOX_UNIT_EM:
+            value += box->rel_value * wn_core_node_font_size(c, node);
+            break;
+        case WN_BLOB_BOX_UNIT_REM:
+            value += box->rel_value * wn_core_node_font_size(c, 0);
+            break;
+        case WN_BLOB_BOX_UNIT_VH:
+            if (c->height > 0) {
+                value += box->rel_value * (float)c->height * 0.01f;
+            }
+            break;
+        case WN_BLOB_BOX_UNIT_VW:
+            if (c->width > 0) {
+                value += box->rel_value * (float)c->width * 0.01f;
+            }
+            break;
+        default:
+            break;
+        }
+        if (box->pct != 0.0f) {
+            if (basis < 0.0f) {
+                return -1.0f;
+            }
+            value += basis * box->pct * 0.01f;
+        }
+        return value;
+    }
     if (box->rel_unit != WN_BLOB_BOX_UNIT_NONE) {
         switch (box->rel_unit) {
         case WN_BLOB_BOX_UNIT_EM:
@@ -124,11 +156,12 @@ static float definite_height(const UiNode *n, float forced_h,
     if (forced_h >= 0.0f) {
         return forced_h;
     }
-    if (n->height >= 0.0f) {
+    if (n->height >= 0.0f && !WN_HEIGHT_CALC(n)) {
         return n->height + WN_DECL_H(n);
     }
     if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
-        return parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
+        return parent_content_h * n->height_pct * 0.01f +
+               (WN_HEIGHT_CALC(n) ? n->height : 0.0f) + WN_DECL_H(n);
     }
     return -1.0f;
 }
@@ -171,10 +204,11 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         w = height_bbox * ratio;
     } else if (forced_w >= 0.0f) {
         w = forced_w;   /* already a border-box width (grid/flex added padding) */
-    } else if (n->width >= 0.0f) {
+    } else if (n->width >= 0.0f && !WN_WIDTH_CALC(n)) {
         w = n->width + WN_DECL_W(n);
     } else if (n->width_pct > 0.0f) {
-        w = available_w * n->width_pct * 0.01f + WN_DECL_W(n);
+        w = (WN_WIDTH_CALC(n) ? n->width : 0.0f) +
+            available_w * n->width_pct * 0.01f + WN_DECL_W(n);
     } else if (ops->auto_width != NULL) {
         w = ops->auto_width(c, node, available_w, parent_content_h);
     } else {
@@ -206,11 +240,12 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         /* Absolute top+bottom stretch: the forced value is border-box. */
         content_h = fmaxf(forced_h - pad_t - pad_b, 0.0f);
         definite_h = 1;
-    } else if (n->height >= 0.0f) {
+    } else if (n->height >= 0.0f && !WN_HEIGHT_CALC(n)) {
         content_h = fmaxf(n->height - (WN_BOX_SIZING(n) ? pad_t + pad_b : 0.0f), 0.0f);
         definite_h = 1;
     } else if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
-        content_h = fmaxf(parent_content_h * n->height_pct * 0.01f -
+        content_h = fmaxf(parent_content_h * n->height_pct * 0.01f +
+                              (WN_HEIGHT_CALC(n) ? n->height : 0.0f) -
                               (WN_BOX_SIZING(n) ? pad_t + pad_b : 0.0f), 0.0f);
         definite_h = 1;
     } else if (ratio_h >= 0.0f) {
@@ -236,10 +271,11 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
         float h;
         if (forced_h >= 0.0f) {
             h = forced_h;
-        } else if (n->height >= 0.0f) {
+        } else if (n->height >= 0.0f && !WN_HEIGHT_CALC(n)) {
             h = n->height + WN_DECL_H(n);
         } else if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
-            h = parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
+            h = parent_content_h * n->height_pct * 0.01f +
+                (WN_HEIGHT_CALC(n) ? n->height : 0.0f) + WN_DECL_H(n);
         } else if (ratio_h >= 0.0f) {
             h = ratio_h;
         } else {
@@ -316,10 +352,11 @@ float layout_node(wn_core *c, int node, float origin_x, float origin_y,
     float h;
     if (forced_h >= 0.0f) {
         h = forced_h;
-    } else if (n->height >= 0.0f) {
+    } else if (n->height >= 0.0f && !WN_HEIGHT_CALC(n)) {
         h = n->height + WN_DECL_H(n);
     } else if (n->height_pct > 0.0f && parent_content_h >= 0.0f) {
-        h = parent_content_h * n->height_pct * 0.01f + WN_DECL_H(n);
+        h = parent_content_h * n->height_pct * 0.01f +
+            (WN_HEIGHT_CALC(n) ? n->height : 0.0f) + WN_DECL_H(n);
     } else if (ratio_h >= 0.0f) {
         h = ratio_h;
     } else {

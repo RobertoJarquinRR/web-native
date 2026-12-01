@@ -206,9 +206,10 @@ static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *
     int position_by_bottom = 0;
 
     if (!height_auto) {
-        height_bbox = n->height >= 0.0f
+        height_bbox = n->height >= 0.0f && !WN_HEIGHT_CALC(n)
                           ? n->height + WN_DECL_H(n)
-                          : cb_h * n->height_pct * 0.01f + WN_DECL_H(n);
+                          : cb_h * n->height_pct * 0.01f +
+                                (WN_HEIGHT_CALC(n) ? n->height : 0.0f) + WN_DECL_H(n);
     } else if (has_top && has_bottom &&
                !(ratio > 0.0f && width_definite)) {
         /* Top+bottom stretch resolves an auto height, unless a declared ratio
@@ -232,10 +233,11 @@ static void layout_absolute_node(wn_core *c, int node, const WnContainingBlock *
                 w_outer = (min_h + WN_DECL_H(n)) * ratio;
             }
         }
-    } else if (n->width >= 0.0f) {
+    } else if (n->width >= 0.0f && !WN_WIDTH_CALC(n)) {
         w_outer = n->width + WN_DECL_W(n);
     } else {
-        w_outer = cb_w * n->width_pct * 0.01f + WN_DECL_W(n);
+        w_outer = (WN_WIDTH_CALC(n) ? n->width : 0.0f) +
+                  cb_w * n->width_pct * 0.01f + WN_DECL_W(n);
     }
     /* Blob v9: the used border-box width is clamped before a right/bottom
      * anchor derives its x, so max-width/min-width place the box correctly. */

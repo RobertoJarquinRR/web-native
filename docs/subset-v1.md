@@ -179,7 +179,7 @@ rechaza con diagnóstico (modo `--strict-subset`). No es “soportar la web”.
 `position: fixed | sticky` ya está implementado en el runtime actual. Siguen
 fuera de v1 `transform`, `transition`, `animation`,
 `gradient`, `@media`, `@font-face`, pseudo-elementos (`::before/::after`),
-`calc()`/`clamp()`, `float`, `table`, `filter`, `clip-path`, `columns`.
+`min()`/`max()`/`clamp()`, `float`, `table`, `filter`, `clip-path`, `columns`.
 
 > `grid`, `box-shadow`, `em/rem/vh/vw`, per-side borders, per-corner radius y
 > `min/max` ya no están “fuera de v1” sin más: son **pilot v2/v3** y están en la
@@ -214,7 +214,8 @@ El detalle del contrato y de lo que el runtime ya implementa está en
 - El frontend Rust emite `warning`/`error` con archivo, línea y propiedad.
   Valores de `position` desconocidos, unidades no soportadas en insets, formas
   de `:has()` fuera del subconjunto, `var()` mal formada o con un token no
-  definido sin fallback, `calc()`/`clamp()`, valores de `z-index`
+  definido sin fallback, `min()`/`max()`/`clamp()`, un `calc()` con producto
+  de longitudes o que no cabe en las vías de la propiedad, valores de `z-index`
   no enteros/fuera de rango, pseudo-clases no soportadas y combinaciones de
   estado distintas de `:hover:active` se diagnostican.
 - `--strict-subset`: error y exit ≠ 0 ante cualquier feature fuera del subset.

@@ -17,6 +17,9 @@ use crate::style::grid::{
     parse_grid_auto_rows, parse_grid_template_columns, GridAutoRows, GridTemplateColumns,
 };
 use crate::style::state::{StateStyle, StateStyles};
+use crate::style::calc::{
+    CALC_HEIGHT, CALC_MAX_HEIGHT, CALC_MAX_WIDTH, CALC_MIN_HEIGHT, CALC_MIN_WIDTH, CALC_WIDTH,
+};
 use crate::style::style_ext::{
     parse_box_shadows, parse_number, resolve_border_radius, BorderOut, LengthCtx, StyleV3,
 };
@@ -527,7 +530,7 @@ fn resolve(
     let tag = dom.nodes[id].tag.as_str();
     let font_size = raw
         .get("font-size")
-        .and_then(|value| resolve_font_size(value, parent_font_size, root_font_size))
+        .and_then(|value| resolve_font_size(value, parent_font_size, root_font_size, viewport))
         .unwrap_or(parent_font_size);
     // Context for resolving `em`/`rem`/`vh`/`vw` to px at build time.
     let ctx = LengthCtx {
@@ -543,38 +546,63 @@ fn resolve(
     let mut padding_rel = [None; 4];
     let mut margin_auto = [false; 4];
     for (index, side) in SIDES.iter().enumerate() {
-        let (margin_px, _, margin_unit) =
-            resolve_box_length(raw.get(&format!("margin-{side}")), &ctx);
-        let (padding_px, _, padding_unit) =
-            resolve_box_length(raw.get(&format!("padding-{side}")), &ctx);
-        margin[index] = margin_px.unwrap_or(0.0);
-        padding[index] = padding_px.unwrap_or(0.0);
-        margin_rel[index] = margin_unit;
-        padding_rel[index] = padding_unit;
+        let margin_l = resolve_box_length(raw.get(&format!("margin-{side}")));
+        let padding_l = resolve_box_length(raw.get(&format!("padding-{side}")));
+        // calc(): the relative term folds into px (the record has no lane).
+        // A negative calc() result clamps to 0 for padding; a plain negative
+        // declaration keeps its historical bytes.
+        margin[index] = margin_l.flat_px(&ctx).unwrap_or(0.0);
+        let padding_px = padding_l.flat_px(&ctx).unwrap_or(0.0);
+        padding[index] = if padding_l.calc { padding_px.max(0.0) } else { padding_px };
+        margin_rel[index] = margin_l.rel;
+        padding_rel[index] = padding_l.rel;
         margin_auto[index] = raw
             .get(&format!("margin-{side}"))
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("auto"));
     }
 
-    let (width, width_pct, width_rel) = resolve_box_length(raw.get("width"), &ctx);
-    let (height, height_pct, height_rel) = resolve_box_length(raw.get("height"), &ctx);
+    let width_l = resolve_box_length(raw.get("width"));
+    let height_l = resolve_box_length(raw.get("height"));
+    let (width, width_pct, width_calc) = width_l.size_parts(&ctx);
+    let (height, height_pct, height_calc) = height_l.size_parts(&ctx);
+    let (width_rel, height_rel) = (width_l.rel, height_l.rel);
     let box_sizing_border = raw
         .get("box-sizing")
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("border-box"));
     let (flex_grow, flex_shrink, flex_basis) = resolve_flex(&raw);
-    let (min_width, min_width_pct, min_width_rel) = resolve_box_length(raw.get("min-width"), &ctx);
-    let (max_width, max_width_pct, max_width_rel) = resolve_box_length(raw.get("max-width"), &ctx);
-    let (min_height, min_height_pct, min_height_rel) =
-        resolve_box_length(raw.get("min-height"), &ctx);
-    let (max_height, max_height_pct, max_height_rel) =
-        resolve_box_length(raw.get("max-height"), &ctx);
+    let (min_width, min_width_pct, min_width_rel, min_width_calc) =
+        resolve_box_length(raw.get("min-width")).box_parts(&ctx);
+    let (max_width, max_width_pct, max_width_rel, max_width_calc) =
+        resolve_box_length(raw.get("max-width")).box_parts(&ctx);
+    let (min_height, min_height_pct, min_height_rel, min_height_calc) =
+        resolve_box_length(raw.get("min-height")).box_parts(&ctx);
+    let (max_height, max_height_pct, max_height_rel, max_height_calc) =
+        resolve_box_length(raw.get("max-height")).box_parts(&ctx);
+    let mut calc_flags = 0u8;
+    for (flag, set) in [
+        (CALC_WIDTH, width_calc),
+        (CALC_HEIGHT, height_calc),
+        (CALC_MIN_WIDTH, min_width_calc),
+        (CALC_MAX_WIDTH, max_width_calc),
+        (CALC_MIN_HEIGHT, min_height_calc),
+        (CALC_MAX_HEIGHT, max_height_calc),
+    ] {
+        if set {
+            calc_flags |= flag;
+        }
+    }
 
     // `gap` with the same "truthy" short-circuit as Python (0.0 is falsy).
     // `row_gap`/`column_gap` are the effective per-axis values: the longhand
     // wins over the shorthand (CSS), and `gap` is still computed as in v1.
-    let (gap_direct, _, gap_rel) = resolve_box_length(raw.get("gap"), &ctx);
-    let (row_gap_decl, _, row_gap_rel_decl) = resolve_box_length(raw.get("row-gap"), &ctx);
-    let (column_gap_decl, _, column_gap_rel_decl) = resolve_box_length(raw.get("column-gap"), &ctx);
+    let gap_l = resolve_box_length(raw.get("gap"));
+    let row_gap_l = resolve_box_length(raw.get("row-gap"));
+    let column_gap_l = resolve_box_length(raw.get("column-gap"));
+    let gap_direct = gap_l.flat_px(&ctx);
+    let row_gap_decl = row_gap_l.flat_px(&ctx);
+    let column_gap_decl = column_gap_l.flat_px(&ctx);
+    let (gap_rel, row_gap_rel_decl, column_gap_rel_decl) =
+        (gap_l.rel, row_gap_l.rel, column_gap_l.rel);
     let gap = match gap_direct {
         Some(value) => value,
         None => {
@@ -727,6 +755,7 @@ fn resolve(
         data_selected: dom.attr(id, "data-selected").map(str::to_string),
         data_action: dom.attr(id, "data-action").map(str::to_string),
         css3: StyleV3 {
+            calc_flags,
             width_rel,
             height_rel,
             min_width,

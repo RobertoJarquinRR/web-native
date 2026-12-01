@@ -15,7 +15,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::emit::class_table::{ClassTable, CLASS_MASK_WORDS, MAX_CLASSES};
-use crate::emit::blob_box::push_box_length;
+use crate::emit::blob_box::push_box_lengths;
 use crate::emit::blob_fill::{collect_stops, push_aspect, push_fill};
 use crate::emit::ui_tree::{NodeOut, KIND_TEXT, KIND_VIDEO};
 use crate::style::color::argb;
@@ -481,14 +481,11 @@ fn push_node_record(
     // min-height, max-height. Relative units keep their declared value/kind;
     // the px lane is the compile-time resolution used as a fallback.
     let css3 = &style.css3;
-    push_box_length(out, css3.min_width, css3.min_width_pct, css3.min_width_rel);
-    push_box_length(out, css3.max_width, css3.max_width_pct, css3.max_width_rel);
-    push_box_length(out, css3.min_height, css3.min_height_pct, css3.min_height_rel);
-    push_box_length(out, css3.max_height, css3.max_height_pct, css3.max_height_rel);
+    push_box_lengths(out, css3);
     // Blob v10: background fill descriptor (solid or a gradient range in
     // STOPS) and `aspect-ratio`.
     push_fill(out, style.gradient.as_ref(), stop_range);
-    push_aspect(out, style.aspect_ratio);
+    push_aspect(out, style.aspect_ratio, style.css3.calc_flags);
 }
 
 /// Writes the v5 `.wnui` document. `asset_dir` is the directory the document's

@@ -153,6 +153,14 @@ typedef struct {
 #define WN_DECL_W(n) ((WN_BOX_SIZING(n)) ? 0.0f : ((n)->padding[1] + (n)->padding[3]))
 #define WN_DECL_H(n) ((WN_BOX_SIZING(n)) ? 0.0f : ((n)->padding[0] + (n)->padding[2]))
 
+/* Blob v10 calc(): the px lane is an offset added to the percentage lane.
+ * Without a positive percentage the flag is inert, so a runtime size override
+ * that clears width_pct keeps the historical px rule. */
+#define WN_WIDTH_CALC(n) \
+    (((n)->calc_flags & WN_BLOB_CALC_WIDTH) != 0u && (n)->width_pct > 0.0f)
+#define WN_HEIGHT_CALC(n) \
+    (((n)->calc_flags & WN_BLOB_CALC_HEIGHT) != 0u && (n)->height_pct > 0.0f)
+
 /* Blob v4 positioning. `inset` order is top,right,bottom,left. */
 #define WN_POSITION(n) ((n)->position)
 #define WN_IS_ABSOLUTE(n) ((n)->position == R2_POSITION_ABSOLUTE)
@@ -177,6 +185,7 @@ typedef struct {
     float width_pct, height_pct;
     float inset[4];
     unsigned int inset_mask;
+    unsigned char calc_flags; /* blob v10: WN_BLOB_CALC_WIDTH/_HEIGHT */
 } WnNodeBase;
 
 /* ABI v7 style lane: per-slot presence bits plus the override values. The

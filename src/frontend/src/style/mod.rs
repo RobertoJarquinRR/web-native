@@ -1,6 +1,7 @@
 //! Style: CSS values, v3 extensions and per-node cascade.
 
 pub(crate) mod background;
+pub(crate) mod calc;
 pub(crate) mod cascade;
 pub(crate) mod cascade_values;
 pub(crate) mod color;

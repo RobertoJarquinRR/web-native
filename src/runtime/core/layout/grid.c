@@ -88,10 +88,11 @@ static float layout_grid_children(wn_core *c, int parent, float content_x,
     for (k = 0; k < count; ++k) {
         const UiNode *n = &c->nodes[items[k]];
         float forced = track;
-        if (n->width >= 0.0f) {
+        if (n->width >= 0.0f && !WN_WIDTH_CALC(n)) {
             forced = n->width + WN_DECL_W(n);
         } else if (n->width_pct > 0.0f) {
-            forced = content_w * n->width_pct * 0.01f + WN_DECL_W(n);
+            forced = (WN_WIDTH_CALC(n) ? n->width : 0.0f) +
+                     content_w * n->width_pct * 0.01f + WN_DECL_W(n);
         }
         forced = fmaxf(forced - n->margin[1] - n->margin[3], 0.0f);
         layout_node(c, items[k], 0.0f, 0.0f, content_w, content_h, 0, forced, -1.0f);

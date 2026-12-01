@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use crate::style::calc::is_calc;
 use crate::style::cascade::parse_font_weight;
 use crate::style::color::{is_declared_color, parse_color};
 use crate::style::grid::{parse_grid_auto_rows, parse_grid_template_columns};
@@ -16,8 +17,8 @@ use crate::style::vars::{collect_var_issues, has_var_function, is_custom_propert
 use super::Diagnostic;
 
 use super::values::{
-    aspect_ratio_value_is_valid, border_component_is_valid, check_keyword, check_lengths,
-    is_supported_color, parse_css_number, split_components, z_index_value_is_valid,
+    aspect_ratio_value_is_valid, border_component_is_valid, calc_property, check_keyword,
+    check_lengths, is_supported_color, parse_css_number, split_components, z_index_value_is_valid,
 };
 
 // --------------------------------------------------------------- properties
@@ -152,6 +153,9 @@ pub(super) fn check_property(
         return;
     }
     let lowered = trimmed.to_ascii_lowercase();
+    // Blob v10: calc() is part of the length grammar. Properties whose value
+    // lane cannot carry a sum still report it below with the generic message.
+    let calc_supported = calc_property(name);
     for (needle, message) in [
         (
             "calc(",
@@ -168,6 +172,9 @@ pub(super) fn check_property(
             "url()/recursos externos no soportados (fuera de v1)",
         ),
     ] {
+        if needle == "calc(" && calc_supported {
+            continue;
+        }
         if lowered.contains(needle) {
             report(format!("{message} en '{name}'"));
             return;
@@ -391,16 +398,24 @@ pub(super) fn check_property(
             );
         }
         "font-size" => {
+            // calc() may combine px, % and the relative units the cascade
+            // resolves against the parent/root font-size (resolve_font_size);
+            // a plain font-size stays on its historical px-only grammar.
+            let calc = is_calc(trimmed);
             check_lengths(
                 name,
                 trimmed,
                 1,
+                calc,
                 false,
                 false,
-                false,
-                false,
+                calc,
                 pilot,
-                "px",
+                if calc {
+                    "px | % | em | rem | vh | vw"
+                } else {
+                    "px"
+                },
                 &mut report,
             );
         }

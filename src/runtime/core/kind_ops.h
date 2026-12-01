@@ -61,11 +61,12 @@ static inline float wn_intrinsic_width(wn_core *c, int node, float available)
 {
     const UiNode *n = &c->nodes[node];
     const WnKindOps *ops;
-    if (n->width >= 0.0f) {
+    if (n->width >= 0.0f && !WN_WIDTH_CALC(n)) {
         return n->width + WN_DECL_W(n);
     }
     if (n->width_pct > 0.0f) {
-        return available * n->width_pct * 0.01f + WN_DECL_W(n);
+        return (WN_WIDTH_CALC(n) ? n->width : 0.0f) +
+               available * n->width_pct * 0.01f + WN_DECL_W(n);
     }
     ops = wn_kind_ops(n->kind);
     /* A corrupt kind keeps the historical block behaviour. */

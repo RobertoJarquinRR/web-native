@@ -36,15 +36,18 @@ _Static_assert(WN_MAX_DOC_CLASS_WORDS == WN_BLOB_CLASS_MASK_WORDS,
  * this is far above any real stylesheet and keeps the section bounded. */
 #define WN_BLOB_MAX_TOKENS 1024u
 
-/* Blob v9: one min/max box. Exactly one value lane (relative, percentage or
- * px) may be set, every number must be finite and non-negative, and an
- * undeclared box must be all zero. A corrupt box rejects the document before
- * layout can divide by a NaN or clamp to a negative size. */
+/* Blob v9/v10: one min/max box. A plain box uses exactly one value lane
+ * (relative, percentage or px) and every number must be finite and
+ * non-negative. The blob v10 calc() flag turns the three lanes into one sum:
+ * pct and rel may coexist and the px term may be negative (used-value clamp).
+ * A corrupt box rejects the document before layout can divide by a NaN or
+ * clamp to a negative size. */
 int wn_blob_box_valid(const WnBlobBoxLength *box, const char *what,
                           uint32_t node, const char *origin)
 {
     int declared = (box->flags & WN_BLOB_BOX_DECLARED) != 0u;
-    if ((box->flags & (uint8_t)(0xFFu ^ WN_BLOB_BOX_DECLARED)) != 0u ||
+    int calc = (box->flags & WN_BLOB_BOX_CALC) != 0u;
+    if ((box->flags & (uint8_t)(0xFFu ^ WN_BLOB_BOX_FLAG_ALL)) != 0u ||
         box->reserved != 0u) {
         wn_set_error("wn_document_load_blob: %s: node %u %s has invalid flags "
                      "0x%x/reserved %u", origin, node, what,
@@ -52,8 +55,8 @@ int wn_blob_box_valid(const WnBlobBoxLength *box, const char *what,
         return 0;
     }
     if (!declared) {
-        if (box->value != 0.0f || box->pct != 0.0f || box->rel_value != 0.0f ||
-            box->rel_unit != WN_BLOB_BOX_UNIT_NONE) {
+        if (calc || box->value != 0.0f || box->pct != 0.0f ||
+            box->rel_value != 0.0f || box->rel_unit != WN_BLOB_BOX_UNIT_NONE) {
             wn_set_error("wn_document_load_blob: %s: node %u %s is not "
                          "declared but carries a value", origin, node, what);
             return 0;
@@ -65,12 +68,12 @@ int wn_blob_box_valid(const WnBlobBoxLength *box, const char *what,
                      origin, node, what, (unsigned)box->rel_unit);
         return 0;
     }
-    if (box->rel_unit != WN_BLOB_BOX_UNIT_NONE && box->pct != 0.0f) {
+    if (!calc && box->rel_unit != WN_BLOB_BOX_UNIT_NONE && box->pct != 0.0f) {
         wn_set_error("wn_document_load_blob: %s: node %u %s mixes percentage "
                      "and relative lanes", origin, node, what);
         return 0;
     }
-    if (!isfinite(box->value) || box->value < 0.0f) {
+    if (!isfinite(box->value) || (!calc && box->value < 0.0f)) {
         wn_set_error("wn_document_load_blob: %s: node %u %s has invalid px %.4f",
                      origin, node, what, (double)box->value);
         return 0;
@@ -99,6 +102,7 @@ static void copy_box(UiBoxLength *dst, const WnBlobBoxLength *src)
     dst->rel_value = src->rel_value;
     dst->rel_unit = src->rel_unit;
     dst->declared = src->flags & WN_BLOB_BOX_DECLARED;
+    dst->calc = src->flags & WN_BLOB_BOX_CALC;
     dst->reserved = 0u;
 }
 

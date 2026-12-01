@@ -246,10 +246,10 @@ wn_core *wn_core_create(const wn_document *document)
 
     memcpy(c->nodes, document->nodes, (size_t)count * sizeof(UiNode));
     for (i = 0; i < count; ++i) {
-        c->base[i].width = c->nodes[i].width;
-        c->base[i].height = c->nodes[i].height;
+        c->base[i].width = c->nodes[i].width; c->base[i].height = c->nodes[i].height;
         c->base[i].width_pct = c->nodes[i].width_pct;
         c->base[i].height_pct = c->nodes[i].height_pct;
+        c->base[i].calc_flags = c->nodes[i].calc_flags;
         memcpy(c->base[i].inset, c->nodes[i].inset,
                sizeof(c->base[i].inset));
         c->base[i].inset_mask = c->nodes[i].inset_mask;

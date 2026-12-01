@@ -7,9 +7,10 @@
 
 use std::collections::HashMap;
 
+use crate::style::calc::parse_calc;
 use crate::style::color::{length, percentage};
 use crate::style::style_ext::{
-    parse_number, parse_rel_length, resolve_border_side, LengthCtx, RelLength,
+    parse_number, parse_rel_length, resolve_border_side, LengthCtx, RelLength, Unit,
 };
 
 /// Side order shared with the cascade (top, right, bottom, left).
@@ -30,33 +31,137 @@ pub(crate) fn resolve_side(
     )
 }
 
-/// Resolves a box property to `(px, pct, declared unit)`.
+/// One box-property declaration split into the blob's three length lanes.
 ///
-/// - `30%` -> `(None, 30.0, None)` (the v1 contract keeps the percentage).
-/// - `2em` -> `(resolved px, 0.0, Some(2em))`.
-/// - `12px`/`12` -> `(Some(12.0), 0.0, None)`.
-/// - `auto`/`none`/unknown -> `(None, 0.0, None)`.
-pub(crate) fn resolve_box_length(
-    value: Option<&String>,
-    ctx: &LengthCtx,
-) -> (Option<f64>, f64, Option<RelLength>) {
+/// A plain value fills a single lane; `calc()` (blob v10) can fill several
+/// and sets `calc`, which the emitters use to write the sum flag.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BoxLength {
+    /// Px coefficient. Negative only for a calc() sum (used-value clamps).
+    pub(crate) px: Option<f64>,
+    /// Percentage coefficient (`30%` -> 30.0; 0 = no percentage).
+    pub(crate) pct: f64,
+    /// Single relative-unit term (em/rem/vh/vw), kept declared.
+    pub(crate) rel: Option<RelLength>,
+    /// The lanes are a calc() sum and must be read as one.
+    pub(crate) calc: bool,
+}
+
+impl BoxLength {
+    fn none() -> Self {
+        BoxLength {
+            px: None,
+            pct: 0.0,
+            rel: None,
+            calc: false,
+        }
+    }
+
+    pub(crate) fn is_declared(&self) -> bool {
+        self.px.is_some() || self.pct != 0.0 || self.rel.is_some()
+    }
+
+    /// Px lane with the relative term folded at build time. Properties whose
+    /// blob lane is px-only (margin, padding, gap, ...) use this; a pure
+    /// percentage has no px lane and returns `None`, like before calc().
+    pub(crate) fn flat_px(&self, ctx: &LengthCtx) -> Option<f64> {
+        let rel = self.rel.map(|rel| ctx.resolve(rel));
+        if self.px.is_none() && rel.is_none() {
+            return None;
+        }
+        Some(self.px.unwrap_or(0.0) + rel.unwrap_or(0.0))
+    }
+
+    /// `(px, pct, rel, sum)` as one `WnBlobBoxLength` stores it. A plain
+    /// relative declaration keeps its compile-time px fallback; a sum keeps
+    /// the raw px term (the runtime adds every lane).
+    pub(crate) fn box_parts(&self, ctx: &LengthCtx) -> (Option<f64>, f64, Option<RelLength>, bool) {
+        if !self.is_declared() {
+            return (None, 0.0, None, false);
+        }
+        if self.calc {
+            return (Some(self.px.unwrap_or(0.0)), self.pct, self.rel, true);
+        }
+        if self.pct != 0.0 {
+            return (None, self.pct, None, false);
+        }
+        if let Some(rel) = self.rel {
+            return (Some(ctx.resolve(rel)), 0.0, Some(rel), false);
+        }
+        // A plain negative declaration keeps its historical bytes (the loader
+        // rejects it); a calc() negative result carries the sum flag instead.
+        (self.px, 0.0, None, false)
+    }
+
+    /// `(px, pct, sum)` for the two-lane width/height fields. The relative
+    /// term is folded into px: the node record has no relative lane.
+    pub(crate) fn size_parts(&self, ctx: &LengthCtx) -> (Option<f64>, f64, bool) {
+        let px = self.flat_px(ctx);
+        if self.pct != 0.0 {
+            let offset = px.filter(|value| *value != 0.0);
+            return (offset, self.pct, self.calc && offset.is_some());
+        }
+        // Only a calc() result clamps at 0 here; a plain negative declaration
+        // keeps its bytes and the layout's historical auto behaviour.
+        let px = px.map(|value| if self.calc { value.max(0.0) } else { value });
+        (px, 0.0, false)
+    }
+}
+
+/// Resolves a box property into the blob's lanes.
+///
+/// - `30%` -> px None, pct 30 (the v1 contract keeps the percentage).
+/// - `2em` -> rel 2em (px is folded by the caller's `flat_px`).
+/// - `12px`/`12` -> px 12.
+/// - `calc(100% - 32px)` -> px -32, pct 100, `calc`.
+/// - `auto`/`none`/unknown/invalid calc -> undeclared.
+pub(crate) fn resolve_box_length(value: Option<&String>) -> BoxLength {
     let Some(raw) = value else {
-        return (None, 0.0, None);
+        return BoxLength::none();
     };
     let text = raw.trim();
     if text.is_empty() || text.eq_ignore_ascii_case("auto") || text.eq_ignore_ascii_case("none") {
-        return (None, 0.0, None);
+        return BoxLength::none();
+    }
+    if let Some(parsed) = parse_calc(text) {
+        return match parsed {
+            Ok(calc) => BoxLength {
+                px: Some(calc.px),
+                pct: calc.pct,
+                rel: calc.rel,
+                // A negative px-only result also needs the flag: the record
+                // rejects a negative value otherwise (the used value clamps
+                // to 0, as CSS).
+                calc: calc.lanes() >= 2 || calc.px < 0.0,
+            },
+            Err(_) => BoxLength::none(),
+        };
     }
     if text.ends_with('%') {
-        return (None, percentage(Some(text)), None);
+        return BoxLength {
+            px: None,
+            pct: percentage(Some(text)),
+            rel: None,
+            calc: false,
+        };
     }
     if let Some(px) = length(Some(text)) {
-        return (Some(px), 0.0, None);
+        return BoxLength {
+            px: Some(px),
+            pct: 0.0,
+            rel: None,
+            calc: false,
+        };
     }
     if let Some(rel) = parse_rel_length(text) {
-        return (Some(ctx.resolve(rel)), 0.0, Some(rel));
+        return BoxLength {
+            px: None,
+            pct: 0.0,
+            rel: Some(rel),
+            calc: false,
+        };
     }
-    (None, 0.0, None)
+    BoxLength::none()
 }
 
 /// CSS `font-weight`: `normal | bold | <integer 100..=900>`.
@@ -132,6 +237,26 @@ pub(crate) fn resolve_insets(raw: &HashMap<String, String>) -> ([f64; 4], u32) {
         if text.is_empty() || text.eq_ignore_ascii_case("auto") {
             continue;
         }
+        if let Some(parsed) = parse_calc(text) {
+            // Blob v10: the inset lane stores px or a percentage, never both
+            // and never a relative unit; a mixed or relative calc has no lane
+            // and leaves the side at auto (the subset diagnoses it).
+            if let Ok(calc) = parsed {
+                let px = calc.px;
+                if calc.rel.is_some() || (calc.pct != 0.0 && px != 0.0) {
+                    continue;
+                }
+                if calc.pct != 0.0 {
+                    inset[index] = calc.pct;
+                    mask |= 1 << index;
+                    mask |= 1 << (4 + index);
+                } else {
+                    inset[index] = px;
+                    mask |= 1 << index;
+                }
+            }
+            continue;
+        }
         if let Some(number) = text.strip_suffix('%') {
             if let Some(percent) = parse_number(number) {
                 inset[index] = percent;
@@ -151,10 +276,30 @@ pub(crate) fn resolve_insets(raw: &HashMap<String, String>) -> ([f64; 4], u32) {
 }
 
 /// Computed `font-size`: px/number, `em` (parent), `rem` (root) or `%` (parent).
-pub(crate) fn resolve_font_size(value: &str, parent: f64, root: f64) -> Option<f64> {
+pub(crate) fn resolve_font_size(
+    value: &str,
+    parent: f64,
+    root: f64,
+    viewport: (f64, f64),
+) -> Option<f64> {
     let text = value.trim().to_ascii_lowercase();
     if text.is_empty() {
         return None;
+    }
+    if let Some(parsed) = parse_calc(&text) {
+        // CSS font-size: em/% use the parent, rem the root, vh/vw the viewport.
+        let calc = parsed.ok()?;
+        let mut px = calc.px + calc.pct * parent / 100.0;
+        if let Some(rel) = calc.rel {
+            px += match rel.unit {
+                Unit::Em => rel.value * parent,
+                Unit::Rem => rel.value * root,
+                Unit::Vh => rel.value * viewport.1 / 100.0,
+                Unit::Vw => rel.value * viewport.0 / 100.0,
+                Unit::Px => rel.value,
+            };
+        }
+        return Some(px.max(0.0));
     }
     if let Some(px) = length(Some(&text)) {
         return Some(px);

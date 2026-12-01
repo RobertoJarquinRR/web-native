@@ -174,6 +174,7 @@ static void reset_from_base(UiNode *n, const UiNode *base)
     n->z_index = base->z_index;
     memcpy(n->inset, base->inset, sizeof(n->inset));
     n->inset_mask = base->inset_mask;
+    n->calc_flags = base->calc_flags;
     n->text_flags = base->text_flags;
     /* Blob v10: a class toggle resets to the compiled base and must keep the
      * gradient/aspect-ratio payload (no class rule changes them yet). */

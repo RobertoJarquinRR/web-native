@@ -1,15 +1,15 @@
-# Blob v10: rellenos con gradiente, tokens, aspect-ratio y gaps
+# Blob v10: rellenos con gradiente, tokens, aspect-ratio, gaps y calc()
 
 > **Estado: formato y comportamiento cerrados.** El blob v10 transporta y valida
-> cuatro features y las cuatro se aplican: gradientes (shader, PSO y muestreo de
-> stops), tokens en runtime (`wn_app_set_token` más la API de lectura),
-> `aspect-ratio` en layout (block, flex y posicionamiento absoluto) y gaps por
-> eje. Quedan fuera del motor la migración de los scrims en la app, la
-> comparación de gradientes contra Chromium y los tokens dentro de registros
-> compuestos. El resto del formato es v9 sin cambios: las secciones `CLASSES`,
-> `RULES` y `TOKENS`, la máscara de clases, las cajas `min/max` y la semántica
-> de cascada descritas en [`blob-v8.md`](blob-v8.md) y
-> [`blob-v9.md`](blob-v9.md) siguen vigentes.
+> cinco features: gradientes (shader, PSO y muestreo de stops), tokens en
+> runtime (`wn_app_set_token` más la API de lectura), `aspect-ratio` en layout
+> (block, flex y posicionamiento absoluto), gaps por eje y `calc()` como suma de
+> las vías de longitud (sección 5). Quedan fuera del motor la migración de los
+> scrims en la app, la comparación de gradientes contra Chromium y los tokens
+> dentro de registros compuestos. El resto del formato es v9 sin cambios: las
+> secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases, las cajas
+> `min/max` y la semántica de cascada descritas en
+> [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 > `min/max` y la semántica de cascada descritas en
 > [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 
@@ -173,6 +173,99 @@ que la página compacta deja de perder el longhand; es el caso
 `gap_row_gap_align_items_end` del corpus de conformidad, que pasa de
 174/180 a 175/180 con este cambio de emisión (no se toca `core/layout`).
 
+## 5. `calc()`: las tres vías como una suma
+
+El blob v9 ya guarda cada caja `min/max` como tres vías (px, porcentaje y
+unidad relativa). v10 las interpreta como **una suma** cuando el flag lo dice;
+no hay bytes nuevos.
+
+### Gramática
+
+`calc(<suma>)` se compila en el frontend como una forma lineal:
+
+| Término | Vía | Notas |
+|---|---|---|
+| `12px` | `value` (px) | puede ser negativo (es el término de resta) |
+| `50%` | `pct` | `0..100`, nunca negativo |
+| `2em`, `1rem`, `10vh`, `10vw` | `rel_value` + `rel_unit` | una sola unidad relativa por expresión |
+
+Acepta `+ - * /` y paréntesis, con signos unarios. La multiplicación y la
+división sólo admiten **un número sin unidad** como factor/divisor
+(`calc(2 * 8px)`, `calc(100% / 3)`). Se rechazan:
+
+- el producto o cociente de dos longitudes (`calc(10px * 10px)`);
+- dos unidades relativas distintas (`calc(1em + 1rem)`): el registro tiene una
+  sola vía relativa;
+- porcentajes o unidades relativas negativos (el valor usado de las propiedades
+  que los admiten se recorta a 0, así que el registro los mantiene no
+  negativos);
+- `var()`, salvo que la sustitución de custom properties deje una expresión
+  concreta válida (la cascada sustituye antes de parsear);
+- `min()`, `max()` y `clamp()` (fase aparte).
+
+### Codificación
+
+`WnBlobBoxLength.flags` gana el bit 1:
+
+```c
+#define WN_BLOB_BOX_DECLARED 0x01u
+#define WN_BLOB_BOX_CALC     0x02u  /* v10: value + pct + rel son una suma */
+#define WN_BLOB_BOX_FLAG_ALL 0x03u
+```
+
+- Sin el bit, se mantienen las reglas v9: una sola vía activa, `value >= 0`,
+  `pct` y `rel_unit` incompatibles. Un blob sin `calc()` es byte a byte el
+  mismo que antes.
+- Con el bit, `pct` y `rel_unit` pueden coexistir y `value` puede ser
+  negativo (sólo `value`; `pct`/`rel_value` siguen siendo finitos y no
+  negativos). El lector acepta la caja sólo con el bit declarado, y la rechaza
+  si lleva `CALC` sin `DECLARED`.
+- Una expresión que colapsa a una sola vía positiva no lleva el bit:
+  `calc(2 * 8px)` es el mismo registro que `16px`; `calc(100% / 3)` es
+  `33.333%`; y `min-width: calc(2 * 1em)` es `2em` (con su px de reserva
+  horneado). Un px solo negativo (`calc(10px - 20px)`) sí lleva el bit: el
+  lector v9 rechazaría el valor negativo y el layout lo recorta a 0.
+
+Para `width`/`height` el registro de nodo sólo tiene dos vías (px y
+porcentaje), así que v10 usa el byte que era `aspect_reserved[0]` (offset
+401) como `calc_flags`:
+
+```c
+#define WN_BLOB_CALC_WIDTH  0x01u
+#define WN_BLOB_CALC_HEIGHT 0x02u
+#define WN_BLOB_CALC_FLAG_ALL 0x03u
+```
+
+`width` guarda el término px (negativo incluido) y `width_pct` el porcentaje;
+el bit dice al layout que los sume. Bits 2..7 y `aspect_reserved[1..2]` siguen
+siendo cero (el lector los rechaza). El término relativo no tiene vía en
+`width`/`height`: se hornea a px en compilación, igual que un `2em` suelto.
+
+### Resolución en layout
+
+- Cajas `min/max`: `value + pct * basis + rel * unidad`. El porcentaje se
+  resuelve contra el content box del bloque contenedor; `em` contra el
+  font-size del nodo, `rem` contra el de la raíz y `vh`/`vw` contra el
+  viewport. Un porcentaje con base indefinida hace inerte toda la restricción,
+  como en v9.
+- `width`/`height`: `px + pct * basis` la primera vez que se usa el tamaño;
+  el resultado se recorta igual que antes (`min/max` y suelo 0). El flag es
+  inerte si `width_pct` es 0, de modo que una anulación de tamaño del host
+  (que limpia el porcentaje) recupera la regla px histórica.
+- El resto de propiedades con `calc()` (`margin`, `padding`, `gap`,
+  `border-width`, `font-size`, `top/right/bottom/left`) no tiene vía de
+  porcentaje o relativa en el registro. El frontend pliega el término relativo
+  a px en compilación (como ya hacía con `2em`; `em` usa el font-size del nodo
+  y `rem` el de la raíz) y diagnostica el porcentaje. `inset` sólo acepta el
+  subconjunto que cabe en `inset_mask`: px o % en una misma expresión, sin
+  unidad relativa ni mezcla de las dos vías.
+
+Fuera de esta ola: los productos de dos longitudes, `min()/max()/clamp()`,
+`calc()` dentro de `border-radius`/`box-shadow`, y la suma px+% de
+`width`/`height` dentro de un contenedor flex (la resolución de ítems flex
+vive en `core/layout/flex.c`, reservado para su propia ola; allí sólo viaja la
+vía del porcentaje).
+
 ## Registro de nodo
 
 `WnBlobNode` crece **372 -> 404 bytes**. Los 32 bytes nuevos van al final,
@@ -184,7 +277,8 @@ después de las cajas `min/max`, de modo que todos los offsets v9 (incluido
 | `fill` (`WnBlobFill`) | 24 | 372 |
 | `aspect_ratio` | 4 | 396 |
 | `aspect_flags` | 1 | 400 |
-| `aspect_reserved[3]` | 3 | 401 |
+| `calc_flags` (v10 `calc()`) | 1 | 401 |
+| `aspect_reserved[2]` | 2 | 402 |
 
 ## Validación del loader
 
@@ -203,6 +297,10 @@ Antes de construir el documento, el lector v10 rechaza el blob si:
 - `aspect_flags` tiene bits fuera de `0x01`, los reservados no son cero, el
   ratio declarado no es finito o no es `> 0`, o hay un ratio sin el bit
   declarado;
+- `calc_flags` tiene bits fuera de `0x03` o un byte reservado no es cero;
+- una caja `min/max` lleva `WN_BLOB_BOX_CALC` sin `WN_BLOB_BOX_DECLARED`, o
+  `WN_BLOB_BOX_CALC` con un `pct`/`rel_value` negativo, o sin el bit con
+  `value < 0`, `pct` y `rel_unit` activos a la vez, o `rel_unit > 4`;
 - un `token_id` no está en `TOKENS` o no coincide con
   `WN_BLOB_DECL_TOKEN`.
 
@@ -213,7 +311,8 @@ Todos los errores son tipados (`WN_BLOB_ERROR_STOPS`,
 ## Coste
 
 - Nodo: +32 bytes fijos (24 de relleno + 8 de aspect-ratio). En el documento
-  canónico de 1.693 nodos son 54.176 B más de `NODES`.
+  canónico de 1.693 nodos son 54.176 B más de `NODES`. `calc()` no añade
+  bytes: reinterpreta el byte 401 y el bit 1 de las cajas `min/max`.
 - Declaración de clase: +4 bytes por declaración en `RULES`.
 - Stops: sólo cuando hay gradientes, 8 B por stop (máximo 8 por gradiente).
 
@@ -233,3 +332,8 @@ Todos los errores son tipados (`WN_BLOB_ERROR_STOPS`,
 4. **gaps**: no queda trabajo de formato; el longhand ya llega y
    `gap_row_gap_align_items_end` pasa. Falta auditar los gaps de grid y las
    páginas no compactas en la ola de layout.
+5. **calc()**: hecho para `min/max` (tres vías) y `width/height` (px+%), y para
+   el resto de longitudes plegando la unidad relativa en compilación. Quedan
+   los productos de longitudes, `min()/max()/clamp()`, `calc()` en
+   `border-radius`/`box-shadow` y la suma px+% de `width/height` en ítems
+   flex (`core/layout/flex.c`, ola propia).
