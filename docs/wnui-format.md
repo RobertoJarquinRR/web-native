@@ -7,7 +7,7 @@
 > píxel a píxel (`blob` vs builtin), no la salida del dump.
 >
 > **Pre-alfa:** el formato puede romperse y subir de versión sin compatibilidad
-> hacia atrás. Todos los consumidores (DLL, galería, fixtures) se reconstruyen
+> hacia atrás. Todos los consumidores (DLL, host, fixtures) se reconstruyen
 > del mismo repo. La política de compatibilidad (C6) se decide al congelar 1.0.
 
 ## Secciones del blob
@@ -93,16 +93,17 @@ WnBlobMediaRecord (16 bytes)
 está ausente si el documento no tiene vídeos; un vídeo sin registro, un registro
 sobre otro `kind`, un `src` vacío/**no-cero** o con esquema, `preload > 2`, bits
 reservados o `reserved != 0` son un blob corrupto. El loader no tiene lector
-dual v6/v7: la cabecera debe ser exactamente 7.
+dual: la cabecera debe ser exactamente `version == 10` (v9, v8 y v7 se
+rechazan con su error tipado).
 
 `src = 0` es la excepción de **nodo reproductor del host**: el documento reserva
 la caja, el póster y el layout, y el host llama `wn_node_media_set_source` antes
 de `open`/`play`. El registro `media` sigue siendo obligatorio (no se puede
 omitir por no tener fuente) y el nodo sigue siendo `kind = 6`, nunca un `img`
-con una ruta de vídeo. Es lo que permite a la galería descongelar su documento
+con una ruta de vídeo. Es lo que permite al host descongelar su documento
 con un reproductor sin hornear la ruta del archivo. Sin fuente, `open` devuelve
 `WN_ERR_STATE` y emite `WN_MEDIA_EVENT_ERROR`; póster/placeholder se pintan con
-normalidad. No hay bump de versión: el blob sigue siendo v7.
+normalidad. La sección `media` no cambió desde v7; el documento va por v10.
 
 ### Sección `states` (v6)
 
@@ -213,7 +214,7 @@ WnBlobTextExtras (8 bytes) int32 node; uint8 flags; uint8 reserved[3]
   una línea larga no envuelva, el fixture usa una caja flex column con un token
   sin espacios (o un ancho de texto declarado): `white-space: nowrap` no forma
   parte del subset y no se usa.
-- No cambia el registro de nodo (252 bytes), ni la versión del blob.
+- No cambia el registro de nodo (252 bytes en v6), ni la versión del blob.
 
 ### Semántica de `position` e insets (v4)
 

@@ -1,11 +1,17 @@
 # Roadmap
 
+> **Histórico (2026-11-30).** Este documento se escribió antes de blob v10 y de
+> la ABI 8; sus cifras de blob, ABI y suites son del momento en que se redactó.
+> No se mantiene. El estado vigente está en [`../README.md`](../README.md), el
+> mapa del código en [`modules.md`](modules.md) y los límites en
+> [`limitations.md`](limitations.md).
+
 ## Fase 0 — Fundación (hecha)
 
 - Frontend Rust canónico (HTML/CSS + texto) con paridad byte-idéntica.
 - Benchmark Rust + referencias congeladas C++/C#/Python (hoy en
   `archive/frontends-legacy/`).
-- R1 estático (ventana/PNG, rects + texto) — **[archivado](archive/r1-static/README.md)**
+- R1 estático (ventana/PNG, rects + texto) — **[archivado](../archive/r1-static/README.md)**
   tras la consolidación: duplicaba layout y renderer.
 - Motor dinámico (layout runtime, eventos, resize, estados) en `src/runtime`.
 - Rust `--emit-blob` → `.wnui` (documento único); builtin embebido en la DLL.
@@ -71,9 +77,8 @@ Un stream no toca los archivos de otro; se integra por contrato.
   `data-*` como fallback. Bits `WN_STATE_FOCUSED`/`WN_STATE_DISABLED`; los nodos
   deshabilitados son inertes al puntero. Fixture de píxeles 400x450 en D3D11 +
   wgpu y páginas canónica/dynamic/pilot migradas a reglas CSS.
-- ✅ **SDK genérica**: `webnative.dll` (181 KiB con wgpu, 160 KiB sin él) +
-  `app.wnui`; la galería (`C:\Proyects\gallery`) consume solo `sdk/` y su
-  documento.
+- ✅ **SDK genérica**: `webnative.dll` + `app.wnui`; el host consume solo
+  `sdk/` y su documento.
 - ✅ ABI v4: dinámica, input de una línea, stats públicas; v5: identidad de
   nodos y navegación; v6: estado por nodo, getters/scroll/foco, botón y doble
   clic, tick, refcount del documento y tamaño de imagen; **v7**: bits de foco y

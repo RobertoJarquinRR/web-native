@@ -2,7 +2,7 @@
 
 > **Documento histórico.** Este IR JSON (`display_list.json`) pertenece al R1
 > archivado (`archive/r1-static/`). El runtime actual no lo emite ni lo consume:
-> el contrato vivo es el blob `.wnui` v3 (`docs/wnui-format.md`). Se conserva
+> el contrato vivo es el blob `.wnui` v10 (`docs/wnui-format.md`). Se conserva
 > como referencia del pipeline retirado.
 
 El contrato entre el frontend y todo lo demás es un JSON con dos claves:
@@ -23,7 +23,7 @@ El contrato entre el frontend y todo lo demás es un JSON con dos claves:
 - `ops` en **orden painter's**: se dibujan en el orden del array.
 - `rect`: geometría en px flotantes y `fill` `#rgb`, `#rrggbb` o `#rrggbbaa`.
 - `text_run` (opcional): glifos pre-shapeados con UVs de atlas. Ver
-  `src/ir/schema.json` y `benchmarks/frontend-parity/SPEC.md`.
+  `src/ir/schema.json` y `archive/benchmarks-r1/SPEC.md`.
 - Los fondos se emiten en **pre-orden** (padre antes que hijos).
 - `body` con `margin: 0` deja el root en (0,0).
 - Box model: **border-box** (width/height incluyen padding).

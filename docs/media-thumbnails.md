@@ -2,8 +2,9 @@
 
 > **Status: E5a.2 engine snapshot DONE.** `wn_media_snapshot_file()` extracts one
 > BGRA8 frame from a local file without a media node, a playback session, a
-> worker or a clock. The gallery side (`ThumbnailService`, PNG/WIC cache and
-> background queue) is still pending; the app contract below is unchanged.
+> worker or a clock. The host side (service, PNG/WIC cache and background
+> queue) is still pending; the contract below is unchanged and lives in the
+> host.
 
 ## Why there were no thumbnails before E5a.2
 
@@ -35,7 +36,7 @@ WN_API wn_status wn_media_snapshot_file(
 Implementation: `src/runtime/media/media_core.c` (public wrapper, argument
 rules and `wn_status` mapping) on top of `wn_media_mf_snapshot_file()` in
 `src/runtime/media/mf/snapshot.c`. The provider vtable, `wn_media_provider_ops`,
-`WN_MEDIA_ABI_VERSION` and blob v7 are untouched.
+`WN_MEDIA_ABI_VERSION` and the blob format are untouched.
 
 ### Semantics
 
@@ -146,7 +147,7 @@ frame repeated.
    `wn_media_snapshot_file`.
 2. Cache key: normalized path + file size + last-write time + rounded position
    + box. Store under
-   `%LOCALAPPDATA%\WebNativeGallery\cache\thumbs\<hash>.png`.
+   a cache directory owned by the host (path and policy are host decisions).
 3. Generate lazily on a bounded background queue (one or two workers), never on
    the UI thread; show the placeholder until the PNG exists.
 4. Position: 10% of duration, clamped to 30–120 s; for episodes, the same rule

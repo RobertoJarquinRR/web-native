@@ -1,6 +1,6 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5b (audio WASAPI, resampler, reloj maestro), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT), E7b (pistas añadidas por el host y overlay de texto) y E8a (controles nativos de video) implementadas. El elemento video, el blob v7, la seccion media, el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) y el sink de audio WASAPI con resampler y reloj de audio (E5b) estan en el arbol. ASS/PGS, HDR y el resto de la fase E8b siguen fuera. Cualquier implementacion que contradiga este documento es un bug, no una variante.
+> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5b (audio WASAPI, resampler, reloj maestro), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT), E7b (pistas añadidas por el host y overlay de texto) y E8a (controles nativos de video) implementadas. El elemento video, la seccion media (que nacio en blob v7), el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) y el sink de audio WASAPI con resampler y reloj de audio (E5b) estan en el arbol. ASS/PGS, HDR y el resto de la fase E8b siguen fuera. Cualquier implementacion que contradiga este documento es un bug, no una variante.
 >
 > **Plan de ejecución:** `docs/media-roadmap.md` secuencia las olas E5–E8,
 > sus gates y las estimaciones con agentes. Este documento sigue siendo el
@@ -19,7 +19,7 @@
 > proveedor opcional futuro (E6), nunca una dependencia del core.
 >
 > **Controles nativos (E8):** un `<video controls>` ya no depende de un overlay
-> del host. `src/runtime/media/media_controls.c` dibuja y enruta la barra
+> del host. `src/runtime/media/controls/` dibuja y enruta la barra
 > (play/pause, tiempo/duración, seek, mute y volumen) desde el estado real de la
 > sesión, sin ABI ni blob nuevos. Siempre visible, sin auto-hide; fullscreen,
 > PiP, velocidad y menús de pista quedan fuera de esta ola (§4.7).
@@ -28,6 +28,13 @@
 > pintado, eventos, estado). El **códec, el demuxer y el sink de audio son
 > capacidades opcionales**. El motor nunca depende de FFmpeg para arrancar y
 > nunca empaqueta un decodificador en el core.
+>
+> **Nota de estado (2026-11-30):** este documento nació con el bump a blob v7.
+> El formato vigente es **blob v10**; la sección `media` (id 7) no cambió y
+> `WN_MEDIA_ABI_VERSION` sigue en 1 con ABI C 8. Las referencias a "blob v7"
+> describen el origen del contrato, no la versión actual. El mapa completo de
+> archivos está en [`modules.md`](modules.md) y los límites cerrados en
+> [`limitations.md`](limitations.md).
 
 ## 0. Resumen de la decisión
 
@@ -132,7 +139,7 @@ agenda contra ella (§3.7, §5.2).
 
 ---
 
-## 2. Blob v7
+## 2. Sección media (nació en blob v7; sin cambios hasta v10)
 
 ### 2.1 Kind y registro de nodo
 
@@ -168,7 +175,7 @@ Secuencia de registros de 16 bytes en orden estricto de índice de nodo
 (creciente, sin duplicados), uno por cada nodo `video`:
 
 ```c
-/* src/runtime/document/wn_blob.h — blob v7 */
+/* src/runtime/document/wn_blob.h - sección media (formato v10) */
 #define WN_BLOB_SECTION_MEDIA 7u
 
 typedef struct {
@@ -206,7 +213,7 @@ póster y el layout, y el host llama `wn_node_media_set_source` antes de
 `poster` es opcional. Sin fuente, el nodo pinta póster o placeholder y
 `wn_node_media_open` devuelve `WN_ERR_STATE` (y emite `WN_MEDIA_EVENT_ERROR`
 con `detail`), sin crash. `preload`/`autoplay` no abren un nodo sin fuente.
-Esto es lo que la galería necesita para congelar/descongelar su documento sin
+Esto es lo que el host necesita para congelar/descongelar su documento sin
 hornear una ruta de reproducción (ver §11). El frontend emite `kind = 6` y un
 registro `media` con `src = 0` cuando el `<video>` no declara `src`.
 
@@ -1299,7 +1306,7 @@ sink import_native -- VideoProcessorBlt --> BGRA ring texture
 ### 4.7 Controles nativos (E8)
 
 Un nodo `video` con `WN_MEDIA_FLAG_CONTROLS` pinta y enruta su propia barra.
-El módulo es **interno** (`src/runtime/media/media_controls.c/.h`): no añade
+El módulo es **interno** (`src/runtime/media/controls/` y `media_controls.h`): no añade
 funciones públicas, no toca el blob y no guarda estado en el documento. La barra
 lee posición, duración, volumen, mute y estado de la **sesión viva**; no tiene
 reloj, progreso ni animación propios.
@@ -1874,36 +1881,31 @@ referencia; paridad D3D11/wgpu en el fixture de color.
 
 ```
 include/
-  webnative.h                  ABI v8 (funciones de media, aditivas)
+  webnative.h                  ABI C 8 (funciones de media, aditivas)
   webnative_media.h            ABI pública de proveedor (WN_MEDIA_ABI_VERSION 1)
 src/runtime/
-  wn_media.h                   interno: registry, session driver, sinks
+  wn_media.h                   interno: registry, prioridades y media_null
+  wn_media_session.h           registros de sesión compartidos con el core
   media/
-    media_registry.c           cadena, prioridades, allowlist, carga de plugin
-    media_core.c               control público + driver de sesión (inline/worker)
-    media_controls.c           barra nativa <video controls> (layout/hit/paint)
-    media_controls.h           contrato interno de la barra (sin ABI pública)
+    media_registry.c           cadena de proveedores y prioridades
     media_null.c               proveedor nulo (siempre)
-    media_test.c               proveedor sintético (solo tests, nunca en CMake)
-    media_mf.c                 proveedor Media Foundation (E5a, Windows)
-    media_mf.h                 vtable interna del proveedor MF
-    video_sink.c               (E5) despacho al sink, ids de textura, ring
-    audio/audio_convert.c      (E5b) resampler lineal + remezcla de canales
-    audio/audio_session.c      (E5b) estado por sesión, reloj, LOST/RESTORED
-    audio/audio_wasapi.c       (E5b) WASAPI shared, ring, IMMNotificationClient
-    audio_miniaudio.c          opcional
-    subtitles/                 cues, SRT/VTT, seek/sync
-    media_subass.c             libass (opcional)
-    demux_mkv.c                EBML Matroska/WebM (baseline)
-    dec_vpx.c, dec_dav1d.c     baseline libre (opcional)
-  renderer/d3d11/video.c       sink RGBA + upload
-  renderer/d3d11/video_import.c  (E5c) NV12/P010, shaders YUV, import D3D11VA
-  renderer_wgpu_video.c        fase D
-  plugin/
-    ffmpeg/wn_media_ffmpeg.c   objetivo DLL separado (LGPL)
-    mf/wn_media_mf.c           objetivo DLL/estático separado (Windows)
+    media_test.c               proveedor sintético (solo tests)
+    media_core.c               API media del core y transporte
+    media_controls.h           contrato interno de la barra
+    controls/                  layout, paint, state, input de la barra
+    session/                   session, worker, clock, node_media
+    mf/                        provider, decoder, formats, snapshot, audio
+    audio/                     session, convert, wasapi, ring, notify
+    subtitles/                 parse, index, io, pool, api, tracks
+  view/media.c                 glue de proveedores y eventos de la vista
+  view/subtitles.c             sidecars y overlay de la vista
+  renderer/d3d11/video.c       sink RGBA/NV12/P010 + upload
+  renderer/d3d11/video_import.c  D3D11VA y color space
 src/runtime/tests/media/       §8.1
 ```
+
+El mapa archivo por archivo y los grupos del manifiesto están en
+[`modules.md`](modules.md).
 
 CMake:
 
@@ -2057,18 +2059,19 @@ resuelve regenerando, nunca a mano.
   ≈4.1 ms. MKV: MF lo abre en este Windows y entrega el primer frame; si no,
   produce error tipado. El PNG de `media_test` sigue siendo el golden
   determinista.
-- **ABI/blob:** sin cambios. `WN_ABI_VERSION 8`, `WN_MEDIA_ABI_VERSION 1` y
-  `WN_BLOB_VERSION 7` intactos; `media_mf` es un built-in opcional, no una DLL
+- **ABI/blob:** sin cambios. `WN_ABI_VERSION 8` y `WN_MEDIA_ABI_VERSION 1`
+  intactos; el blob no cambió con E5a (entonces v7, hoy v10); `media_mf` es un
+  built-in opcional, no una DLL
   ni un símbolo público nuevo.
 
-**Pendiente para E5b/E5c**
+**Pendiente (2026-11-30)**
 
-- E5b (audio): **implementado** — sink WASAPI, resampler, reloj maestro,
-  underrun, LOST/RESTORED y fallback silencioso; queda audio-only (§5.6).
-- NV12/P010, shaders YUV, rotación de contenido, D3D11VA e import nativo (E5c).
-- Matriz MKV/HEVC/AV1 y decodificadores no soportados por MF (E6).
-- Subtítulos y UI de reproducción del host (A11/E7).
-- HDR/tonemap (E8, opcional en D3D11).
+- E5b (audio) y E5c (NV12/P010, shaders YUV, D3D11VA) están **implementados**;
+  el estado real está en §4.3, §5 y §6.
+- E7b (pistas del host y overlay de texto) está **implementado**.
+- Fuera del motor: fullscreen, PiP, velocidad, menús de pista, audio-only,
+  HDR/tonemap, ASS/PGS y el sink de vídeo de wgpu. La lista cerrada está en
+  [`limitations.md`](limitations.md).
 
 ## 10. Preguntas abiertas (decisión del owner)
 
@@ -2095,13 +2098,13 @@ resuelve regenerando, nunca a mano.
 4. **¿Controles dentro del motor o overlay del host? — RESUELTO (E8): motor.**
    La opción (a) (overlay del host) era la recomendación de la fase A/B, pero
    duplicaba estado, permitía controles falsos y no tenía hit regions ni foco
-   comunes. E8 implementa (b): `media_controls.c` dibuja y enruta la barra
+   comunes. E8 implementa (b): `media/controls/` dibuja y enruta la barra
    nativa desde la sesión, sin overlay, sin ABI pública nueva y sin copy/i18n en
    el core. El coste es el documentado en §4.7; el host puede seguir sin usar el
    flag `controls` y superponer su propia UI.
 
-5. **¿La galería añade `<video>` y cuándo se descongela el documento?**
-   Ver §11. Es un bloqueante de integración, no una razón para simularlo.
+5. **¿Cuándo recompila el host su documento para añadir `<video>`?**
+   Ver §11. Es una decisión de producto del host, no una razón para simularlo.
 
 6. **¿`autoplay` sin `muted`?**
    En escritorio no hay política de gesto; se propone honrarlo. Si el owner
@@ -2119,29 +2122,28 @@ resuelve regenerando, nunca a mano.
 
 ---
 
-## 11. Integración con la galería (bloqueante, no hack)
+## 11. Integración con el documento del host
 
-La app de la galería (`benchmarks/pilot-media-library/`) es hoy una
-**biblioteca/catálogo sin reproducción**: no tiene `<video>`, ni reproductor,
-ni controles. Su documento está **congelado**.
+`<video>` es un nodo del documento. Un host que ya tenga un `.wnui` sin nodos
+`video` no cambia de comportamiento: el loader lo abre igual y el motor no
+reserva sesiones.
 
-Consecuencias:
+Para **usar** `<video>` el host necesita, en este orden:
 
-1. El runtime puede ganar `<video>` sin tocar la galería: el `.wnui` de la
-   galería se regenera a v7 y sigue pintando igual (no tiene nodos `video`).
-2. **Usar** `<video>` en la galería requiere, en este orden:
-   - soporte de `<video>` en el frontend (subset, diagnósticos),
-   - **descongelar y recompilar el documento** de la galería con el nodo nuevo,
-   - un proveedor instalado (baseline o FFmpeg),
-   - una UI de reproducción (overlay del host, §10.4).
-3. Hasta que eso ocurra, la galería **no** puede reproducir vídeo. Y no se
-   simula:
-   - no se pone un `img` con la ruta del `.mp4`;
-   - no se llama `wn_node_set_image` sobre un nodo `video`;
-   - no se abre un reproductor externo desde el motor (eso es del host, y ya
-     existe como "Abrir con el SO");
-   - no se mete estado de reproducción en el documento.
+1. compilar su HTML/CSS con el frontend actual (nodo `kind == 6`, sección
+   `media`) y regenerar el documento;
+2. un proveedor instalado (Media Foundation en Windows, o `media_null` si no
+   hay ninguno);
+3. decidir si usa la barra nativa (`controls`) o superpone la suya por ABI.
+
+El estado de reproducción nunca se escribe en el documento: vive en el core y
+desaparece al reemplazar el documento o eliminar el nodo. El motor no simula
+reproducción:
+
+- no se pone un `img` con la ruta del `.mp4`;
+- no se llama `wn_node_set_image` sobre un nodo `video`;
+- no se abre un reproductor externo desde el motor (eso es del host);
+- no se mete estado de reproducción en el documento.
 
 El bloqueante es de **producto y de contrato de documento**, no técnico: el
-runtime estará listo en la fase A; la galería no puede consumirlo hasta que su
-documento se descongele.
+runtime ya reproduce; el host decide cuándo recompila su documento.

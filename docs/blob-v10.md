@@ -5,11 +5,9 @@
 > runtime (`wn_app_set_token` más la API de lectura), `aspect-ratio` en layout
 > (block, flex y posicionamiento absoluto), gaps por eje y `calc()` como suma de
 > las vías de longitud (sección 5). Quedan fuera del motor la migración de los
-> scrims en la app, la comparación de gradientes contra Chromium y los tokens
+> scrims en el host, la comparación de gradientes contra Chromium y los tokens
 > dentro de registros compuestos. El resto del formato es v9 sin cambios: las
 > secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases, las cajas
-> `min/max` y la semántica de cascada descritas en
-> [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 > `min/max` y la semántica de cascada descritas en
 > [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 

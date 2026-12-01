@@ -1,19 +1,21 @@
 # AGENTS.md
 
 WebNative engine repository: a C17 runtime plus the Rust frontend that compiles
-HTML/CSS into the `.wnui` blob (v7) and renders it through the D3D11/wgpu
+HTML/CSS into the `.wnui` blob (v10) and renders it through the D3D11/wgpu
 vtable. Hosts consume `include/webnative.h`; this repository does not build,
 link or name a host application.
 
 ## Layout
 
-- `src/runtime/` - engine: `core/`, `document/`, `media/`, `text/`,
-  `renderer/d3d11/`, `renderer_wgpu.c`, `wn_view.c`, `wn_app.c`,
-  `host_win32.c`.
+- `src/runtime/` - engine: `core/` (`model`, `layout`, `paint`,
+  `hit`, `input`), `document/`, `media/` (`session`, `mf`, `controls`,
+  `audio`, `subtitles`), `view/`, `text/`, `renderer/d3d11/`,
+  `renderer_wgpu.c`, `wn_app.c`, `host_win32.c`. The file-by-file map is
+  `docs/modules.md`.
 - `src/runtime/tools/runtime/` - internal reference driver modules;
   `src/runtime/runtime_r2.c` is only the CLI and mode dispatch.
 - `src/runtime/media/subtitles/` - SRT/WebVTT parser, cue index, file I/O,
-  pool and accessors.
+  pool, track set and accessors.
 - `src/frontend/` - Rust frontend (`--emit-blob`).
 - `include/` - public ABI (frozen); `tools/` - wn-cli and quality gates;
   `docs/`, `spec/`, `benchmarks/`, `archive/` (frozen history).
@@ -53,7 +55,7 @@ it and fail on an unknown or missing entry.
 
 ## Evidence gates
 
-- `include/`, ABI v8 and blob v7 are frozen for behavior-preserving refactors.
+- `include/`, ABI v8 and blob v10 are frozen for behavior-preserving refactors.
 - Media: all suites, `subtitles_test` 160 checks, pinned blob hashes and the
   dump golden.
 - PNG goldens and visual parity must not drift.

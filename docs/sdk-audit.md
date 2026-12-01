@@ -5,6 +5,11 @@
 > fixtures —incluidos los CSS— producen `.wnui` directamente y `wnui-dump`
 > cubre la vista de debug del blob. El contrato vivo está en
 > `docs/wnui-format.md`.
+>
+> **Actualización 2026-11-30:** las rutas de archivo de las filas
+> (`wn_view.c`, `renderer_d3d11.c`, `media_controls.c`, `core/input.c`,
+> `paint.c`) y los recuentos de suites son del momento del audit. El árbol
+> vigente está en [`modules.md`](modules.md).
 
 Inventario de deudas heredadas y límites que hoy bloquean madurar el motor.
 No es una spec: es la lista de trabajo, ordenada por riesgo. Cada fila dice el
@@ -43,11 +48,11 @@ pre-alfa el formato rompe libremente; C6 se decide al congelar 1.0.
 | A3 | Imágenes | La caché de texturas crece sin límite (cada foto 4K son ~33 MB RGBA) | `image_count` sin desalojo (`renderer_d3d11.c`, `renderer_wgpu.c`); cada decode admite hasta 16384×16384 (~1 GB RGBA) antes de entrar en la caché (`decode_image_rgba`) | LRU con presupuesto (p. ej. 256 MB) y `wn_renderer_stats.images_bytes`. Aditivo |
 | A4 | Nodos | Las listas se cortan en 4096 nodos vivos; `wn_node_clone` devuelve `-2` | arena de capacidad fija (`WN_MAX_NODES`) | arena creciente o capacidad declarada en el documento. Aditivo |
 | A5 | Blob | Un `.wnui` corrupto puede hacer que `strcmp` lea fuera de la sección de strings | `blob_string` valida el offset, no el NUL dentro de la sección | validar NUL antes del final de la sección; checksum opcional. Aditivo |
-| A6 | Texto | Re-shaping cada frame cuando hay más strings que caché (la galería ya tiene ~90) | caché de runs 64 lineal, medición 128 lineal; además `wn_text_atlas_glyph` se consulta por glifo cada frame (sondeo lineal sobre 8192 slots en `text_atlas.c:76-91`) | hash + LRU dimensionada por nodos. Aditivo |
+| A6 | Texto | Re-shaping cada frame cuando hay más strings que caché (el host ya tiene ~90) | caché de runs 64 lineal, medición 128 lineal; además `wn_text_atlas_glyph` se consulta por glifo cada frame (sondeo lineal sobre 8192 slots en `text_atlas.c:76-91`) | hash + LRU dimensionada por nodos. Aditivo |
 | A7 | Texto | Layout mide texto envuelto (2 líneas) y el pintado dibuja una sola línea | `measure` acepta `max_width`, `shape` no | line breaking en layout+paint (E4). Aditivo |
 | A8 | Fuentes | Familia desconocida cae a un ancho heurístico `0.6 * size * len` sin avisar | `measure_text_node` si el backend falla | fallback real + diagnóstico `wn_text_last_error`. Aditivo |
 | A9 | Imágenes | `set_image` conserva el tamaño intrínseco compilado | `wn_core_set_image` solo cambia el path | **resuelto (v6)**: `wn_node_set_image_size` re-layout y `object-fit`; rechaza tamaños no finitos |
-| A10 | Texto | ~~`set_text` cambia lo que se pinta pero no lo que se mide~~ | `measure_text_node` usaba `n->text`, no el override | **resuelto (ola 1)**: `set_text` marca layout y el bloque de línea mide el override; la galería dejó los anchos fijos |
+| A10 | Texto | ~~`set_text` cambia lo que se pinta pero no lo que se mide~~ | `measure_text_node` usaba `n->text`, no el override | **resuelto (ola 1)**: `set_text` marca layout y el bloque de línea mide el override; el host dejó los anchos fijos |
 | D1 | Texto | Un `font-size` grande en un `.wnui` desborda el `scratch` de 64 KB del atlas: `width*height` se multiplica en `int` y el chequeo de capacidad pasa con el producto desbordado | `text_directwrite.cpp:471` compara `capacity < width * height` (int) y `:476` pasa ese producto a `CreateAlphaTexture`; el buffer es `text_atlas.c:214` (`WN_ATLAS_MAX_BITMAP`) y `font_size` entra sin validar desde el blob (`wn_blob.c:244`) | calcular en `int64_t`, tope de em-size (~512 px) y rechazar `font_size` fuera de rango al cargar. Aditivo |
 
 ## P1 — semántica y API
@@ -107,18 +112,18 @@ pre-alfa el formato rompe libremente; C6 se decide al congelar 1.0.
 ## Lo que ya está maduro
 
 - Texto: medición, shaping y raster en runtime; atlas dinámico; sin glifos en el documento.
-- Documento: blob v7 versionado, loader con mmap y por memoria, builtin embebido, hashes fijados por suite, escritor Rust byte-idéntico al de referencia.
+- Documento: blob v10 versionado, loader con mmap y por memoria, builtin embebido, hashes fijados por suite, escritor Rust byte-idéntico al de referencia.
 - ABI v8: identidad de nodo, estado por nodo (foco/deshabilitado incluidos), getters, eventos con botón, tick y refcount.
-- Suites: 10/10 con comparación de píxeles exacta (blob/offscreen), dump y piloto 48/48.
+- Suites: 12/12 con comparación de píxeles exacta (blob/offscreen), dump y conformidad de layout.
 
-## Validado por la app
+## Validado por el host
 
-La galería (`C:\Proyects\gallery`, `docs/sdk-gaps.md`) usa el SDK para una
-biblioteca real: importar carpetas, persistir, clonar tarjetas, filtros, detalle
-y navegación. De allí salieron A10 (bug real de medición), A9, B3 (sin foco,
-getters ni scroll-to), B4 (sin botón/doble clic), B5 (sin timer), B6 (input
-ASCII) y B2 (clases/estado solo en nodos compilados). Los gaps de producto que
-no son del motor (diálogo de carpeta, persistencia) están marcados P3 allí.
+Un host real usa el SDK para una biblioteca: importar carpetas, persistir,
+clonar tarjetas, filtros, detalle y navegación. De ahí salieron A10 (bug real
+de medición), A9, B3 (sin foco, getters ni scroll-to), B4 (sin botón/doble
+clic), B5 (sin timer), B6 (input ASCII) y B2 (clases/estado solo en nodos
+compilados). Los gaps de producto que no son del motor (diálogo de carpeta,
+persistencia) son del host.
 
 ## Orden recomendado
 

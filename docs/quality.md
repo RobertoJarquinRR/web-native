@@ -4,6 +4,11 @@ Este documento describe los gates baratos que protegen el refactor modular.
 Los cuatro scripts viven en `tools/quality/`, solo usan la biblioteca estándar de
 Python y no hacen red, ni escriben código, ni modifican sus propios baselines.
 
+Estado a 2026-11-30: **10** excepciones de tamaño (una por encima del cap
+duro, `renderer_wgpu.c`), **12** aristas de frontera conocidas y **115**
+archivos en **14** grupos y **6** sets. El mapa del código está en
+[`modules.md`](modules.md).
+
 Se ejecutan antes de cada commit y en el job `quality` de
 `.github/workflows/engine.yml`:
 

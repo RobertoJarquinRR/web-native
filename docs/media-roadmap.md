@@ -1,7 +1,8 @@
 # Media roadmap after E4
 
 > **Status:** E3a (video element, blob v7, media ABI), E4 (inline session, media_test, RGBA sink), E5a (worker + Media Foundation H.264), E5a1 (texture ring, BGRA, pooled decode, metrics), E5a.2 (one-shot snapshot), E5b (WASAPI shared audio, resampler, audio master clock, device change), E5c (NV12/P010 planes, YUV shaders, D3D11VA import, rotation), E7a (SRT/WebVTT parser, cue index and lookup) and E8a (native video controls) are implemented. This document is the execution plan for the remaining media work.
-> `docs/media-v1.md` remains the contract; this file only sequences it.
+> `docs/media-v1.md` remains the contract; this file only sequences it. The
+> current file tree is in [`modules.md`](modules.md).
 >
 > **Rule:** a wave is done only with build, tests, real evidence (frame PNG or
 > app screenshot), and review. "Compiles" is not done. No fake playback.
@@ -11,7 +12,7 @@
 | Area | State |
 |---|---|
 | `<video>` element | kind 6, optional media section, source-less host-bound nodes |
-| Blob | v7, single reader, no v6 compatibility |
+| Blob | v10, single reader (v9/v8/v7 rejected); the `media` section is unchanged |
 | ABI | 8; provider ABI 1; no public change in E4/E5a |
 | Session | one worker thread per session (production), inline mode for tests; 6-frame ring with a 64 MB cap and seek/decode/upload metrics |
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
@@ -52,7 +53,7 @@ they are not promises.
 | **E5a** | Worker thread, queues, Media Foundation video provider, RGB32 frames | E4 | 1.5–3 d | **DONE** — H.264 MP4 plays, seeks and loops in the offscreen harness; MKV is best-effort |
 | **E5a1** | Texture ring, BGRA path, pooled decode, 6-frame queue, seek/queue/decode metrics, real 1080p/720p bench | E5a | 0.5–1 d | **DONE** — 1080p goes from 20.8 to ~28 fps and 720p reaches 30 fps; upload/UI/seek numbers published, remaining limits in §3.1 |
 | **E5a.2** | One-shot `wn_media_snapshot_file` (BGRA8, lease, box scale) + real-file pixel/latency suite | E5a1 | 1–2 d | **DONE** — 320×180 thumbnails at 2 s/5 s, typed failures, no leaks, measured latency in `docs/media-thumbnails.md`; app cache still pending |
-| **A11** | `<video>` in the gallery document, controls, coordinator binding, states | E4; can run with E5a | 1–2 d | App shows a real player; without a provider it reports unavailable |
+| **A11** | `<video>` in the host document, controls, coordinator binding, states | E4; can run with E5a | 1-2 d | Host shows a real player; without a provider it reports unavailable |
 | **E5b** | WASAPI shared audio, resampler, audio master clock, device change | E5a | 1.5–3 d | **DONE** — real 60 s playback drifts 3.6 ms (max per-frame offset 16.3 ms), 0 underruns/resyncs; 51 deterministic + 11 device + 7 A/V checks |
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | **DONE** — 1080p 29.9 fps, GPU import ~0.4 ms, software NV12 upload ~1.4 ms typical, color bars BT.601/709/2020 and rotation verified |
 | **E6** | Optional FFmpeg LGPL provider, allowlist load, packaging | E5a/E5c | 3–6 d | MKV/HEVC/AV1 fixture matrix passes with the plugin, and the app still starts without it |
@@ -84,8 +85,9 @@ Implemented in this wave:
 - `media_mf` Windows provider: SourceReader on `FIRST_VIDEO_STREAM`, RGB32
   (ARGB32 fallback), `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`, DXVA disabled
   for E5a, BGRA→RGBA with signed stride and padding crop. Probe/open/streams/
-  duration/intrinsic size/read/decode/receive/seek/flush/EOF/close. Audio
-  deselected.
+  duration/intrinsic size/read/decode/receive/seek/flush/EOF/close. E5a
+  dejaba el audio deseleccionado; E5b/E5c añaden el audio y NV12/P010 con
+  D3D11VA (el estado vigente está en `media-v1.md`).
 - Built-in registration after `media_null` (`WN_MEDIA_MF=1`, default ON on
   Windows). No FFmpeg, no public ABI/blob change.
 
@@ -117,7 +119,7 @@ Implemented in this wave:
 
 - E5b: **DONE** — WASAPI shared, resampler, audio master clock, device change; see §5.
 - E5c: **DONE** — NV12/P010, YUV shaders, rotation, D3D11VA import; see §3.2.
-- A11: real player UI in the gallery app (separate repository).
+- A11: real player UI in the host (separate repository).
 
 ## 3.1 E5a1 — measured playback performance
 
@@ -463,7 +465,7 @@ selection, timing and overlay stay the only implementation.
 `WN_MEDIA_FLAG_CONTROLS` now means the engine paints and routes the bar. There is
 no host overlay, no fake progress and no public ABI/blob change.
 
-Implemented in `src/runtime/media/media_controls.c/.h`:
+Implemented in `src/runtime/media/controls/` (with `media_controls.h`):
 
 - Layout from the node content box: bar height `clamp(16% of box height, 20, 40)`,
   hidden below 72×18. Regions: play/pause, time, flexible seek, volume and mute;
@@ -536,7 +538,7 @@ Open decisions for the owner:
 
 ## 11. Definition of done for the media milestone
 
-- A local H.264 MP4/MKV plays in the gallery with audio, seek, pause, volume and
+- A local H.264 MP4/MKV plays in the host with audio, seek, pause, volume and
   a clear error state.
 - Without a provider, the app remains honest: poster, unavailable message and
   external open.

@@ -14,7 +14,7 @@ rechaza con diagnóstico (modo `--strict-subset`). No es “soportar la web”.
 ### Etiquetas
 
 `html`, `head`, `body`, `div`, `span`, `p`, `h1`–`h6`, `button`, `img`,
-`video` (blob v7, elemento reemplazado), `ul`, `ol`, `li`, `link` (stylesheet),
+`video` (blob v10, elemento reemplazado), `ul`, `ol`, `li`, `link` (stylesheet),
 `style` (inline CSS).
 
 ### Atributos
@@ -56,7 +56,7 @@ rechaza con diagnóstico (modo `--strict-subset`). No es “soportar la web”.
 
 ### Layout
 
-- `display: block | flex` (`grid` en fase posterior).
+- `display: block | flex` (y `grid` v2 con `repeat(auto-fill, px)` como extensión pilot).
 - `flex-direction: row | column`.
 - `gap`, `row-gap`, `column-gap` (px).
 - `justify-content: flex-start | center | flex-end | space-between`.
@@ -82,12 +82,11 @@ rechaza con diagnóstico (modo `--strict-subset`). No es “soportar la web”.
   (`relative`/`absolute`/`fixed`/`sticky`) y a ítems flex/grid `static`; `auto`
   no crea contexto y en cualquier otro `static` se ignora, como en CSS.
 
-> **Modelo de caja:** el motor calcula siempre *border-box*: `width`/`height`
-> incluyen padding y borde. CSS usa *content-box* por defecto, así que una
-> página que no declare `box-sizing: border-box` se verá distinta a un
-> navegador. Decláralo en la hoja (`* { box-sizing: border-box }`). Con esa
-> declaración la paridad medida es exacta (ver
-> `benchmarks/visual-parity/BASELINE.md`). `content-box` está fuera del subset.
+> **Modelo de caja:** `content-box` es el valor por defecto (como en CSS);
+> `box-sizing: border-box` se acepta y hace que `width`/`height` incluyan
+> padding y borde. El layout aplica el modelo por nodo. La paridad visual
+> documentada se midió con la hoja base en `border-box` (ver
+> `benchmarks/visual-parity/BASELINE.md`); su runner está archivado.
 
 ### Tipografía y color
 
@@ -183,8 +182,9 @@ fuera de v1 `transform`, `transition`, `animation`,
 
 > `grid`, `box-shadow`, `em/rem/vh/vw`, per-side borders, per-corner radius y
 > `min/max` ya no están “fuera de v1” sin más: son **pilot v2/v3** y están en la
-> sección de extensiones. Este listado es solo lo que sigue fuera del contrato
-> actual.
+> sección de extensiones. Los **gradientes** se compilan y pintan (blob v10)
+> pero el checker del subset todavía los diagnostica como fuera de v1. Este
+> listado es solo lo que sigue fuera del contrato actual.
 
 ## Extensiones pilot (no v1)
 
