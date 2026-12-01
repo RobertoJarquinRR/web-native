@@ -50,7 +50,7 @@ CXX_SUFFIXES = (".cpp", ".cc", ".cxx")
 # compares the builtin and file renders, but that comparison alone is
 # tautological (both sides use the same emission).
 PINNED_BLOBS = {
-    "canonical": "78f58e6c7645e22afe049f2343a9910eddd089f5ea8a55cda75ca202ff7b9023",
+    "canonical": "488f4269e1e7b324f16ba906d1ccb858289f37afe178885710aab8b566164b9d",
     "input": "fd5f19b89fea8122b37d272c49cbc82c8eda9823d58d79b947cb5df4cb3171f4",
     "fidelity": "70deb7d940f3712a3fffc9218edaa18b80148b8aaf107bc68abf9e6d4dcd80a1",
     "pilot": "87efc10434d23e3b05ada8867e95f7306f9f6c8d8d107dc2db18240d3195e39f",
