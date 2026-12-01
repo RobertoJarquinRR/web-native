@@ -324,9 +324,14 @@ int wn_media_audio_write(WnMediaSession *s, const wn_audio_frame *frame)
             return 0;
         }
     }
-    if (s->audio.src_rate != frame->sample_rate ||
+    if (!s->audio.converter_valid ||
+        s->audio.src_rate != frame->sample_rate ||
         s->audio.src_channels != frame->channels ||
         s->audio.src_format != frame->sample_format) {
+        /* flush() invalidates the resampler so a seek never interpolates
+         * across the discontinuity. The format is still known, so rebuild it
+         * from this first post-flush frame instead of dropping the stream;
+         * leaving it invalid silenced every frame after the first seek. */
         s->audio.src_rate = frame->sample_rate;
         s->audio.src_channels = frame->channels;
         s->audio.src_format = frame->sample_format;
@@ -334,9 +339,19 @@ int wn_media_audio_write(WnMediaSession *s, const wn_audio_frame *frame)
                                       frame->channels, frame->sample_format,
                                       s->audio.dev_rate,
                                       s->audio.dev_channels);
+        s->audio.converter_valid = 1;
     }
-    if (!s->audio.converter_valid || frame->frame_count <= 0 ||
-        frame->data == NULL) {
+    if (frame->frame_count <= 0 || frame->data == NULL) {
+        return 0;
+    }
+    /* While a seek settles the provider may still deliver the tail of the old
+     * position: Media Foundation's forward shortcut keeps reading instead of
+     * repositioning. Writing those frames re-anchors the audible clock behind
+     * the target and blocks the decode on the 200 ms ring, so the catch-up
+     * runs at 1x real time (a 30 s jump takes 30 s). The video ring already
+     * drops frames below the target; audio must match. */
+    if (s->seek_pending && s->seek_target_us > 0 &&
+        frame->pts_us < s->seek_target_us) {
         return 0;
     }
     capacity = wn_media_audio_converter_capacity(&s->audio.converter,

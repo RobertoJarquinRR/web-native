@@ -461,6 +461,7 @@ typedef struct {
     int pending_audio;
     uint32_t open_flags;
     int seeks;
+    int keep_reading;   /* emulate MF's forward seek: keep the old position */
 } FakeSession;
 
 static int64_t video_pts(int index)
@@ -611,6 +612,17 @@ static wn_media_status fp_seek(void *context, wn_media_session *session,
     (void)flags;
     if (pts_us < 0) {
         pts_us = 0;
+    }
+    /* Media Foundation does not reposition for a close forward seek: it keeps
+     * reading from where it was and lets the consumer discard. Emulate that so
+     * the engine is tested against the provider it actually runs on. */
+    if (s->keep_reading && s->next_video > 0 &&
+        pts_us >= video_pts(s->next_video) &&
+        pts_us - video_pts(s->next_video) <= 30000000) {
+        s->seeks += 1;
+        s->pending_video = -1;
+        s->pending_audio = -1;
+        return WN_MEDIA_OK;
     }
     s->next_video = (int)(pts_us * VIDEO_FPS / 1000000);
     s->next_audio = (int)(pts_us * AUDIO_FPS / 1000000);
@@ -1007,6 +1019,44 @@ int main(void)
     check("device: audio is master again after recovery",
           wn_core_media_audio_info(core, 1, &audio) == 0 &&
               audio.state == WN_AUDIO_PLAYING && audio.clock_us >= 0);
+
+    /* A seek flushes the resampler and the next buffer must rebuild it. With
+     * the converter left invalid every later frame was dropped: the video
+     * kept playing on the virtual clock with no sound at all. */
+    {
+        int before = g_sink_state.writes;
+        check("seek: accepted during playback",
+              wn_core_media_seek(core, 1, 5000000) == 0);
+        run_ms(core, 300000);
+        check("seek: the sink keeps receiving audio after the flush",
+              g_sink_state.writes > before);
+        check("seek: the audible clock re-anchors at the new position",
+              wn_core_media_audio_info(core, 1, &audio) == 0 &&
+                  audio.opened && audio.state == WN_AUDIO_PLAYING &&
+                  audio.clock_us >= 5000000 && audio.clock_us < 7000000);
+    }
+    /* A close forward seek keeps the provider at the old position. The tail
+     * must be discarded, not written: otherwise the audible clock re-anchors
+     * behind the target and the decode catches up at 1x real time. */
+    {
+        provider = provider_session(core);
+        if (provider != NULL) {
+            provider->keep_reading = 1;
+        }
+        check("seek: forward shortcut accepted",
+              wn_core_media_seek(core, 1, 8000000) == 0);
+        run_ms(core, 500000);
+        check("seek: the shortcut settles at the target",
+              wn_core_media_get_state(core, 1, &state_info) == 0 &&
+                  state_info.state == WN_MEDIA_STATE_PLAYING &&
+                  state_info.position_us >= 8000000);
+        check("seek: audio re-anchors at the target, not the old position",
+              wn_core_media_audio_info(core, 1, &audio) == 0 &&
+                  audio.clock_us >= 8000000);
+        if (provider != NULL) {
+            provider->keep_reading = 0;
+        }
+    }
 
     /* Muted open intent. */
     wn_core_media_set_muted(core, 1, 1);

@@ -1499,7 +1499,11 @@ position_us = anchor_pts_us + (GetPosition() - anchor_pos) * 1e6 / GetFrequency(
   nunca se toca. Sin audio, la ventana histórica de dos frames no cambia, así
   que las suites E4 conservan su contabilidad exacta.
 - `seek`: `flush` del sink (Stop/Reset/Start en el render thread), se vacía el
-  ring y el siguiente frame re-ancla el reloj con su PTS. `pause`: se para el
+  ring y el siguiente frame re-ancla el reloj con su PTS. Mientras el seek no
+  ha asentado se descartan los frames de audio anteriores al destino (el
+  proveedor puede seguir leyendo la posición vieja) y el resampler se
+  reconstruye con el primer frame posterior al flush: el audio no se queda
+  mudo ni vuelve a anclar el reloj en la posición anterior. `pause`: se para el
   dispositivo y el reloj audible se congela; `play` lo reanuda.
 
 ### 5.3 Cambio de dispositivo

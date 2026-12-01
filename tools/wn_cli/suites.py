@@ -2283,7 +2283,7 @@ def run_media() -> int:
     )
     audio_text = _run(audio_exe, [], out)
     _expect(audio_text, ["media_audio_test: PASS"], "media audio test")
-    _expect_checks(audio_text, "media_audio_test", 51)
+    _expect_checks(audio_text, "media_audio_test", 57)
 
     log_step("media: E5b real default device (format, latency, clock)")
     audio_device_exe = out / "media_audio_device_test.exe"
