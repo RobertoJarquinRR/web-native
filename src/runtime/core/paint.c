@@ -84,6 +84,7 @@ void wn_core_build_display_list(wn_core *core)
     }
     core->vertex_count = 0;
     core->solid_batch_count = 0;
+    core->gradient_count = 0;
     core->glyph_vertex_count = 0;
     core->glyph_batch_count = 0;
     core->image_vertex_count = 0;
@@ -108,10 +109,15 @@ void wn_core_build_display_list(wn_core *core)
         }
         color = wn_core_node_background(core, node);
         border_color = wn_core_node_border_color(core, node);
-        if (color != 0) {
+        /* Blob v10: a linear/radial fill is painted over the solid
+         * background-color (CSS background-image over background-color).
+         * Only gradient nodes take this lane, so a solid page keeps the exact
+         * historical sequence of push_box_shape calls. */
+        int gradient = wn_node_has_gradient(core, node);
+        if (color != 0 || gradient) {
             set_solid_clip(core, &item->clip);
             if (n->border_width > 0.0f && ((border_color >> 24) & 0xFFu) != 0u &&
-                ((color >> 24) & 0xFFu) == 0xFFu) {
+                (((color >> 24) & 0xFFu) == 0xFFu || gradient)) {
                 /* Opaque fill: border ring first, then the background inset by
                  * the uniform border width. Children still paint over the
                  * border box (v1 has no layout change). */
@@ -119,13 +125,28 @@ void wn_core_build_display_list(wn_core *core)
                 float inner_w = r->w - bw * 2.0f;
                 float inner_h = r->h - bw * 2.0f;
                 float inner_r = n->border_radius - bw;
+                if (inner_r < 0.0f) {
+                    inner_r = 0.0f;
+                }
                 push_box_shape(core, r->x, r->y, r->w, r->h,
                                n->border_radius, border_color);
-                push_box_shape(core, r->x + bw, r->y + bw, inner_w, inner_h,
-                               inner_r > 0.0f ? inner_r : 0.0f, color);
+                if (color != 0) {
+                    push_box_shape(core, r->x + bw, r->y + bw, inner_w, inner_h,
+                                   inner_r, color);
+                }
+                if (gradient) {
+                    push_gradient_quad(core, node, r->x + bw, r->y + bw,
+                                       inner_w, inner_h, inner_r);
+                }
             } else {
-                push_box_shape(core, r->x, r->y, r->w, r->h,
-                               n->border_radius, color);
+                if (color != 0) {
+                    push_box_shape(core, r->x, r->y, r->w, r->h,
+                                   n->border_radius, color);
+                }
+                if (gradient) {
+                    push_gradient_quad(core, node, r->x, r->y, r->w, r->h,
+                                       n->border_radius);
+                }
             }
         }
         /* A video with no poster and no frame paints a neutral placeholder in
@@ -250,6 +271,8 @@ void wn_core_build_display_list(wn_core *core)
 
     core->list.vertices = core->vertices;
     core->list.vertex_count = core->vertex_count;
+    core->list.gradients = core->gradients;
+    core->list.gradient_count = core->gradient_count;
     core->list.solid_batches = core->solid_batches;
     core->list.solid_batch_count = core->solid_batch_count;
     core->list.glyph_vertices = core->glyph_vertices;

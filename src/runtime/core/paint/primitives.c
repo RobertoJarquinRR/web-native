@@ -144,8 +144,10 @@ static float paint_opacity(const wn_core *c)
     return opacity > 1.0f ? 1.0f : opacity;
 }
 
-/* Solid/glyph alpha multiplier. Identity returns the byte untouched. */
-static uint8_t paint_alpha(wn_core *c, uint8_t a)
+/* Solid/glyph alpha multiplier. Identity returns the byte untouched. Shared
+ * with gradient.c so a gradient quad fades with the item exactly like a solid
+ * quad. */
+uint8_t wn_paint_alpha(wn_core *c, uint8_t a)
 {
     float opacity = paint_opacity(c);
     if (opacity == 1.0f || a == 0u) {
@@ -199,7 +201,7 @@ void push_quad(wn_core *c, float x, float y, float w, float h,
     if (w <= 0.0f || h <= 0.0f) {
         return;
     }
-    a = paint_alpha(c, (uint8_t)((argb >> 24) & 0xFFu));
+    a = wn_paint_alpha(c, (uint8_t)((argb >> 24) & 0xFFu));
     if (a == 0) {
         return;
     }
@@ -299,10 +301,12 @@ static void push_shape_vertex(wn_core *c, float x, float y,
 }
 
 /* One quad covering the outer box; the shader clips the corners. A nonzero
- * `half_width` turns it into a hollow ring: the band |sd| <= half_width around
- * the box inset by half_width, i.e. the same outer/inner pair the tessellated
- * ring used to draw. */
-static void push_shape_quad(wn_core *c, float x, float y, float w, float h,
+ * `half_width` turns a filled box into a hollow ring: the band
+ * |sd| <= half_width around the box inset by half_width, i.e. the same
+ * outer/inner pair the tessellated ring used to draw. Gradient quads reuse
+ * the same SDF edge and put their descriptor index in `half_width`
+ * (gradient.c). */
+void wn_paint_shape_quad(wn_core *c, float x, float y, float w, float h,
                             float radius, float half_width, float mode,
                             float vw, float vh,
                             uint8_t r, uint8_t g, uint8_t b, uint8_t a)
@@ -354,7 +358,7 @@ void push_rounded_quad(wn_core *c, float x, float y, float w, float h,
     if (w <= 0.0f || h <= 0.0f) {
         return;
     }
-    a = paint_alpha(c, (uint8_t)((argb >> 24) & 0xFFu));
+    a = wn_paint_alpha(c, (uint8_t)((argb >> 24) & 0xFFu));
     if (a == 0) {
         return;
     }
@@ -369,8 +373,8 @@ void push_rounded_quad(wn_core *c, float x, float y, float w, float h,
     r = (uint8_t)((argb >> 16) & 0xFFu);
     g = (uint8_t)((argb >> 8) & 0xFFu);
     b = (uint8_t)(argb & 0xFFu);
-    push_shape_quad(c, x, y, w, h, radius, 0.0f, WN_SHAPE_FILL,
-                    vw, vh, r, g, b, a);
+    wn_paint_shape_quad(c, x, y, w, h, radius, 0.0f, WN_SHAPE_FILL,
+                        vw, vh, r, g, b, a);
 }
 
 void push_box_shape(wn_core *c, float x, float y, float w, float h,
@@ -399,7 +403,7 @@ void push_rounded_ring(wn_core *c, float x, float y, float w, float h,
     if (w <= 0.0f || h <= 0.0f || ring <= 0.0f) {
         return;
     }
-    a = paint_alpha(c, (uint8_t)((argb >> 24) & 0xFFu));
+    a = wn_paint_alpha(c, (uint8_t)((argb >> 24) & 0xFFu));
     if (a == 0u) {
         return;
     }
@@ -422,8 +426,8 @@ void push_rounded_ring(wn_core *c, float x, float y, float w, float h,
     r = (uint8_t)((argb >> 16) & 0xFFu);
     g = (uint8_t)((argb >> 8) & 0xFFu);
     b = (uint8_t)(argb & 0xFFu);
-    push_shape_quad(c, x, y, w, h, radius, ring * 0.5f, WN_SHAPE_RING,
-                    (float)c->width, (float)c->height, r, g, b, a);
+    wn_paint_shape_quad(c, x, y, w, h, radius, ring * 0.5f, WN_SHAPE_RING,
+                        (float)c->width, (float)c->height, r, g, b, a);
 }
 
 /* Approximate the first non-inset box-shadow with three translucent layers:
@@ -485,7 +489,7 @@ void push_glyph_quad(wn_core *c, float x, float y, float w, float h,
                             uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
     float x1 = x + w, y1 = y + h;
-    a = paint_alpha(c, a);
+    a = wn_paint_alpha(c, a);
     if (a == 0u) {
         return;
     }

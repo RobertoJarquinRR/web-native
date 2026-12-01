@@ -927,7 +927,7 @@ void wn_core_destroy(wn_core *core)
     wn_free_(core->class_base);
     wn_free_(core->class_order);
     wn_free_(core->vertices);
-    wn_free_(core->solid_batches);
+    wn_free_(core->solid_batches); wn_free_(core->gradients);
     wn_free_(core->glyph_vertices);
     wn_free_(core->glyph_batches);
     wn_free_(core->image_vertices);

@@ -1,10 +1,11 @@
 # Blob v10: rellenos con gradiente, tokens, aspect-ratio y gaps
 
-> **Estado: ola de formato.** El blob v10 transporta y valida cuatro features;
-> **el runtime todavía no las aplica**. En concreto, el renderer no pinta
-> gradientes, `wn_app_set_token` no existe, `aspect-ratio` no participa en
-> layout y los gaps ya se emiten resueltos por eje (el layout ya los leía, pero
-> el modo compacto los colapsaba). El resto del formato es v9 sin cambios: las
+> **Estado: formato emitido; las olas de comportamiento lo consumen.** El blob
+> v10 transporta y valida cuatro features. Los gradientes ya se pintan (véase
+> [`gradients.md`](gradients.md)); `wn_app_set_token` todavía no existe,
+> `aspect-ratio` no participa en layout y los gaps ya se emiten resueltos por
+> eje (el layout ya los leía, pero el modo compacto los colapsaba). El resto
+> del formato es v9 sin cambios: las
 > secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases, las cajas
 > `min/max` y la semántica de cascada descritas en
 > [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
@@ -170,8 +171,9 @@ Todos los errores son tipados (`WN_BLOB_ERROR_STOPS`,
 
 ## Lo que queda para las olas de comportamiento
 
-1. **Gradientes**: shader y PSO nuevos (lineal y radial), muestreo de los
-   stops, migración de los scrims, comparación contra Chromium.
+1. **Gradientes**: hecho en el runtime (shader, PSO y muestreo de stops; ver
+   [`gradients.md`](gradients.md)). Queda la migración de los scrims en la
+   app y la comparación contra Chromium.
 2. **Tokens**: `wn_app_set_token` + API de lectura, mapa token -> declaraciones
    al cargar y re-resolución dirty por propiedad.
 3. **aspect-ratio**: derivar la dimensión `auto` en block/flex/grid y

@@ -437,6 +437,21 @@ def main() -> int:
                    and px(card, 100, 70) == px(control, 100, 70),
                    f"corner card={px(card, 20, 20)} control={px(control, 20, 20)}") and ok
 
+    # Blob v10 gradient evidence: its own page and PNG, same suite process so
+    # the gate fails with the rest of the css suite.
+    gradient_script = HERE / "verify_gradients.py"
+    completed = subprocess.run(
+        [sys.executable, str(gradient_script), "--dir", str(root),
+         "--page", str(Path(args.page).resolve()), "--dump", str(dump)],
+        capture_output=True, text=True,
+    )
+    for line in (completed.stdout + completed.stderr).splitlines():
+        if line.strip():
+            print(line.rstrip())
+    ok = check("gradient", "blob v10 gradient pixel fixture",
+               completed.returncode == 0,
+               "see gradient_verify_report.json") and ok
+
     failed = [item for item in CHECKS if not item["ok"]]
     result = {
         "ok": not failed,

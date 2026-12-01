@@ -26,10 +26,39 @@ extern "C" {
 /* Shape kinds carried in wn_vertex.mode. A square quad stays on the plain
  * solid pipeline; the two SDF kinds are drawn by the rounded-shape pipeline,
  * which evaluates the distance field per pixel instead of tessellating the
- * corners. */
+ * corners. The two gradient kinds share the same vertex and SDF edge, and are
+ * drawn by the gradient pixel shader (a per-quad constant buffer carries the
+ * stops); the free `half_width` slot then holds the gradient table index. */
 #define WN_SHAPE_QUAD 0.0f
 #define WN_SHAPE_FILL 1.0f
 #define WN_SHAPE_RING 2.0f
+#define WN_SHAPE_GRADIENT_LINEAR 3.0f
+#define WN_SHAPE_GRADIENT_RADIAL 4.0f
+
+/* Blob v10 caps one gradient at eight stops. The display list keeps a flat
+ * table of GPU-ready gradient descriptors (one per gradient quad); the render
+ * backends upload each one when they draw its six vertices. */
+#define WN_GRADIENT_MAX_STOPS 8
+#define WN_GRADIENT_LINEAR 1
+#define WN_GRADIENT_RADIAL 2
+
+/* Interpolation space: straight sRGB with premultiplied alpha, which is the
+ * CSS default (`linear-gradient()` and friends interpolate in sRGB unless
+ * `in oklab` is written). Colours are stored straight (r, g, b, a in 0..1)
+ * and the shader premultiplies before the lerp, so a transparent stop cannot
+ * produce a dark fringe. */
+typedef struct {
+    int kind;       /* WN_GRADIENT_LINEAR / WN_GRADIENT_RADIAL */
+    int stop_count; /* 2..WN_GRADIENT_MAX_STOPS */
+    int repeating;  /* repeating-* flag: wrap t in [0, 1) */
+    /* Linear: (sin(angle) * box_w / L, -cos(angle) * box_h / L, 0, 0), i.e.
+     * t = 0.5 + dot(uv - 0.5, axis.xy) with uv the box fraction.
+     * Radial: (centre_x, centre_y, rx/box_w, ry/box_h) as box fractions, so
+     * t = length((uv - centre) / radius) in pixel terms. */
+    float axis[4];
+    float stop_pos[WN_GRADIENT_MAX_STOPS];
+    float stop_rgba[WN_GRADIENT_MAX_STOPS][4];
+} wn_gradient;
 
 /* Solid vertex: vec2 clip position + unorm8x4 color + optional rounded-shape
  * parameters (44 bytes).
@@ -212,6 +241,12 @@ typedef struct {
      * top of the picture. Empty when no video declares controls. */
     const wn_draw_batch *overlay_batches;
     int overlay_batch_count;
+    /* Blob v10 gradient descriptors (one per gradient quad in the solid
+     * vertex array). The vertices carry the table index in `half_width`; the
+     * renderers upload one descriptor per draw, so a page with gradients pays
+     * one constant-buffer update per quad and a page without pays nothing. */
+    const wn_gradient *gradients;
+    int gradient_count;
     /* Group layers (blob v3 `opacity`). `layers[0]` is the root; the renderer
      * keeps its historical single-pass path while layer_count <= 1. `draws`
      * are per paint item and `commands` replay the nesting exactly. */

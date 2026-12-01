@@ -32,6 +32,7 @@
       "src/runtime/core/paint.c",
       "src/runtime/core/paint/clip.c",
       "src/runtime/core/paint/glyphs.c",
+      "src/runtime/core/paint/gradient.c",
       "src/runtime/core/paint/overlay.c",
       "src/runtime/core/paint/primitives.c",
       "src/runtime/core/paint/state.c",

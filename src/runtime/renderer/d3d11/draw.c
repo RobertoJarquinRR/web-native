@@ -28,11 +28,56 @@ int wn_d3d11_set_scissor(WnD3D11 *gpu, float x, float y, float w, float h)
     return 1;
 }
 
-/* Plain quads and rounded shapes share the solid vertex buffer and stride, so
- * a span only needs an input layout + shader switch. Runs of equal kind collapse
- * into one Draw; a page without rounded boxes issues exactly the old call. */
-void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_vertex *vertices,
-                              int first, int count)
+/* Vertex class of one solid-stream vertex: 0 plain quad, 1 rounded shape,
+ * 2 blob v10 gradient. */
+static int solid_vertex_class(float mode)
+{
+    if (mode > 2.5f) {
+        return 2;
+    }
+    return mode != 0.0f ? 1 : 0;
+}
+
+/* Upload one gradient descriptor into the per-quad constant buffer. The
+ * layout mirrors kGradientShader: params, axis, 8 stop positions, 8 stop
+ * colours, with one float4 row per array element. */
+static void upload_gradient_params(WnD3D11 *gpu, const wn_gradient *gradient)
+{
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    float *data;
+    int i;
+    if (gpu->gradient_params == NULL) {
+        return;
+    }
+    memset(&mapped, 0, sizeof(mapped));
+    if (FAILED(gpu->context->lpVtbl->Map(gpu->context,
+                                         (ID3D11Resource *)gpu->gradient_params,
+                                         0, D3D11_MAP_WRITE_DISCARD, 0,
+                                         &mapped))) {
+        return;
+    }
+    data = (float *)mapped.pData;
+    data[0] = (float)gradient->kind;
+    data[1] = (float)gradient->stop_count;
+    data[2] = gradient->repeating ? 1.0f : 0.0f;
+    data[3] = 0.0f;
+    memcpy(data + 4, gradient->axis, sizeof(gradient->axis));
+    for (i = 0; i < WN_GRADIENT_MAX_STOPS; ++i) {
+        data[8 + i * 4] = i < gradient->stop_count ? gradient->stop_pos[i]
+                                                   : 0.0f;
+    }
+    memcpy(data + 40, gradient->stop_rgba, sizeof(gradient->stop_rgba));
+    gpu->context->lpVtbl->Unmap(gpu->context,
+                                (ID3D11Resource *)gpu->gradient_params, 0);
+}
+
+/* Plain quads, rounded shapes and gradients share the solid vertex buffer and
+ * stride, so a span only needs an input layout + shader switch. Runs of equal
+ * class collapse into one Draw; a page without rounded boxes issues exactly
+ * the old call. A gradient quad needs its own constants, so its run draws six
+ * vertices at a time with one small constant-buffer update each. */
+void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_display_list *list,
+                              const wn_vertex *vertices, int first, int count)
 {
     int i = 0;
     if (vertices == NULL || first < 0 || count <= 0 ||
@@ -40,23 +85,40 @@ void wn_d3d11_draw_solid_span(WnD3D11 *gpu, const wn_vertex *vertices,
         return;
     }
     while (i < count) {
-        int shape = vertices[first + i].mode != 0.0f;
+        int kind = solid_vertex_class(vertices[first + i].mode);
         int end = i + 1;
         while (end < count &&
-               (vertices[first + end].mode != 0.0f) == shape) {
+               solid_vertex_class(vertices[first + end].mode) == kind) {
             ++end;
         }
-        if (shape) {
+        if (kind == 1) {
             gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->shape_layout);
             gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->shape_vs, NULL, 0);
             gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->shape_ps, NULL, 0);
+            gpu->context->lpVtbl->Draw(gpu->context, (UINT)(end - i),
+                                       (UINT)(first + i));
+        } else if (kind == 2) {
+            int q;
+            gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->shape_layout);
+            gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->shape_vs, NULL, 0);
+            gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->gradient_ps, NULL, 0);
+            gpu->context->lpVtbl->PSSetConstantBuffers(gpu->context, 0, 1,
+                                                       &gpu->gradient_params);
+            for (q = i; q + 5 < end; q += 6) {
+                int index = (int)(vertices[first + q].half_width + 0.5f);
+                if (list == NULL || index < 0 || index >= list->gradient_count) {
+                    continue;
+                }
+                upload_gradient_params(gpu, &list->gradients[index]);
+                gpu->context->lpVtbl->Draw(gpu->context, 6, (UINT)(first + q));
+            }
         } else {
             gpu->context->lpVtbl->IASetInputLayout(gpu->context, gpu->solid_layout);
             gpu->context->lpVtbl->VSSetShader(gpu->context, gpu->solid_vs, NULL, 0);
             gpu->context->lpVtbl->PSSetShader(gpu->context, gpu->solid_ps, NULL, 0);
+            gpu->context->lpVtbl->Draw(gpu->context, (UINT)(end - i),
+                                       (UINT)(first + i));
         }
-        gpu->context->lpVtbl->Draw(gpu->context, (UINT)(end - i),
-                                   (UINT)(first + i));
         i = end;
     }
 }
@@ -76,7 +138,8 @@ static void draw_solid_range(WnD3D11 *gpu, const wn_display_list *list,
     stride = (UINT)sizeof(wn_vertex);
     gpu->context->lpVtbl->IASetVertexBuffers(gpu->context, 0, 1,
                                              &gpu->solid_buffer, &stride, &offset);
-    wn_d3d11_draw_solid_span(gpu, list->vertices, range->first, range->count);
+    wn_d3d11_draw_solid_span(gpu, list, list->vertices, range->first,
+                             range->count);
 }
 
 static void draw_image_range(WnD3D11 *gpu, const wn_paint_draw *draw)

@@ -76,12 +76,12 @@ int wn_d3d11_render(void *context, const wn_display_list *list)
                 const wn_draw_batch *batch = &list->solid_batches[b];
                 if (wn_d3d11_set_scissor(gpu, batch->clip_x, batch->clip_y, batch->clip_w,
                                 batch->clip_h)) {
-                    wn_d3d11_draw_solid_span(gpu, list->vertices, batch->first,
-                                             batch->count);
+                    wn_d3d11_draw_solid_span(gpu, list, list->vertices,
+                                             batch->first, batch->count);
                 }
             }
         } else {
-            wn_d3d11_draw_solid_span(gpu, list->vertices, 0,
+            wn_d3d11_draw_solid_span(gpu, list, list->vertices, 0,
                                      gpu->uploaded_vertices);
         }
     }
@@ -190,8 +190,8 @@ int wn_d3d11_render(void *context, const wn_display_list *list)
             const wn_draw_batch *batch = &list->overlay_batches[b];
             if (wn_d3d11_set_scissor(gpu, batch->clip_x, batch->clip_y, batch->clip_w,
                             batch->clip_h)) {
-                wn_d3d11_draw_solid_span(gpu, list->vertices, batch->first,
-                                         batch->count);
+                wn_d3d11_draw_solid_span(gpu, list, list->vertices,
+                                         batch->first, batch->count);
             }
         }
     }

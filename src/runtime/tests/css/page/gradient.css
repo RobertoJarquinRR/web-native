@@ -1,0 +1,52 @@
+/* Blob v10 gradient fixture: 400x300. Three absolute boxes so the pixel
+   probes have fixed coordinates; the gradient axes are resolved for each
+   box's own size. */
+html { height: 100%; }
+
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: #f0f0f0;
+}
+
+.linear {
+  position: absolute;
+  left: 20px;
+  top: 20px;
+  width: 100px;
+  height: 60px;
+  background: linear-gradient(to right, #000000, #ffffff);
+}
+
+.diagonal {
+  position: absolute;
+  left: 20px;
+  top: 100px;
+  width: 100px;
+  height: 60px;
+  background: linear-gradient(45deg, #000000, #ffffff);
+}
+
+.radial {
+  position: absolute;
+  left: 20px;
+  top: 180px;
+  width: 100px;
+  height: 100px;
+  background: radial-gradient(circle at 50% 50%, #ffffff, #000000);
+}
+
+/* Three stops + a radius: sRGB interpolation at a known mid position, and the
+ * rounded edge comes from the same SDF coverage as a solid fill. */
+.stops {
+  position: absolute;
+  left: 200px;
+  top: 20px;
+  width: 100px;
+  height: 40px;
+  border-radius: 8px;
+  background: linear-gradient(to right, #000000 0%, #808080 50%, #ffffff 100%);
+}
