@@ -1,11 +1,13 @@
 # Blob v10: rellenos con gradiente, tokens, aspect-ratio y gaps
 
-> **Estado: ola de formato + tokens.** El blob v10 transporta y valida cuatro
-> features. La capa de tokens ya es ejecutable (`wn_app_set_token` y la API de
-> lectura); el renderer todavía no pinta gradientes, `aspect-ratio` no participa
-> en layout y los gaps ya se emiten resueltos por eje (el layout ya los leía,
-> pero el modo compacto los colapsaba). El resto del formato es v9 sin cambios:
-> las secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases, las cajas
+> **Estado: formato cerrado; tokens y aspect-ratio ya ejecutables.** El blob v10
+> transporta y valida cuatro features. `wn_app_set_token` y la API de lectura de
+> tokens funcionan, y `aspect-ratio` participa en layout (block, flex y
+> posicionamiento absoluto); los gaps ya se emiten resueltos por eje. Sigue
+> pendiente solo el shader/PSO de los gradientes. El resto del formato es v9 sin
+> cambios: las secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases,
+> las cajas `min/max` y la semántica de cascada descritas en
+> [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 > `min/max` y la semántica de cascada descritas en
 > [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 
@@ -143,9 +145,21 @@ El nodo gana 8 bytes al final: `float aspect_ratio` (ancho / alto),
 ```
 
 El frontend acepta `<ratio>` y `<ratio> / <ratio>` (números positivos
-finitos); `auto`, cero, negativos o basura dejan el campo sin declarar. El
-layout todavía no lo usa; la ola de layout lo combinará con `min/max` (v9) y
-flex.
+finitos); `auto`, cero, negativos o basura dejan el campo sin declarar. La
+regla se aplica a la **border box** (como en Taffy) y el layout la combina con
+`min/max` (v9) y flex:
+
+- un eje definido y el otro `auto`: el eje automático se deriva del ratio;
+- ambos `auto`: el ancho sale del contenido o del relleno de bloque y el alto
+  del ratio (el caso simétrico de un alto definido transfiere al ancho en flex
+  y en posicionamiento absoluto);
+- el resultado se recorta con `min/max` antes de repartir el content box;
+- en flex, un tamaño principal definido por el ratio alimenta el *flex base
+  size* (CSS Flexbox 9.2), y `align-items: stretch` sigue ganando en el eje
+  transversal;
+- en absoluto, el ratio gana a un alto derivado de `top`+`bottom` cuando el
+  ancho ya es definido; si el ancho es `auto` sin `left`+`right`, un alto
+  definido (o un `min-height`) transfiere al ancho.
 
 ## 4. `row-gap` / `column-gap` en modo compacto
 
@@ -205,12 +219,13 @@ Todos los errores son tipados (`WN_BLOB_ERROR_STOPS`,
 
 1. **Gradientes**: shader y PSO nuevos (lineal y radial), muestreo de los
    stops, migración de los scrims, comparación contra Chromium.
-2. **Tokens**: hecho el caso de un solo valor (color, longitud, keyword,
+
+2. **Tokens**: hecho el caso de un valor simple (color, longitud, keyword,
    número, `font-weight`, `z-index`, `font-family`). Queda re-resolver los
    registros compuestos (`grid-template-columns`, `box-shadow`), que necesitan
    guardar el texto del shorthand o una resolución por sub-campo.
-3. **aspect-ratio**: derivar la dimensión `auto` en block/flex/grid y
-   combinarla con `min/max` (v9).
+3. **aspect-ratio**: hecho en block, flex y posicionamiento absoluto, con
+   `min/max` (v9).
 4. **gaps**: no queda trabajo de formato; el longhand ya llega y
    `gap_row_gap_align_items_end` pasa. Falta auditar los gaps de grid y las
    páginas no compactas en la ola de layout.

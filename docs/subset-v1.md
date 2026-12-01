@@ -63,6 +63,9 @@ rechaza con diagnóstico (modo `--strict-subset`). No es “soportar la web”.
 - `align-items: stretch | flex-start | center | flex-end`.
 - `flex-wrap: nowrap | wrap`.
 - `width`, `height` (px, %).
+- `aspect-ratio: <ratio> | <ratio> / <ratio> | auto` (blob v10; ratio sobre la
+  border box, combinado con `min/max` y flex; `auto` deja el campo sin
+  declarar).
 - `padding`, `margin` (shorthand + longhands, px).
 - `box-sizing: border-box` (fijo en v1).
 - `position: static | relative | absolute | fixed | sticky` (v4; `static` es

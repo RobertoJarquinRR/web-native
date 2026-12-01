@@ -111,7 +111,6 @@ _KNOWN_ATTRS = frozenset(
 
 # Attributes that select a code path the engine does not implement.
 _UNSUPPORTED_ATTRS = {
-    "aspect-ratio": "aspect-ratio",
     "align-self": "align-self",
     "align-content": "align-content",
     "justify-self": "justify-self",
@@ -187,6 +186,20 @@ def _is_number(value: str) -> bool:
 def _is_px(value: str) -> bool:
     text = value.strip()
     return bool(_PX.match(text)) or text == "0"
+
+
+def _is_aspect_ratio(value: str) -> bool:
+    """`<ratio>`, `<ratio> / <ratio>` or `auto` (blob v10 field grammar)."""
+    text = value.strip()
+    if text.lower() == "auto":
+        return True
+    parts = [part.strip() for part in text.split("/")]
+    if len(parts) > 2:
+        return False
+    return all(
+        bool(_BARE.match(part)) and float(part) > 0.0
+        for part in parts
+    )
 
 
 def _is_length(value: str, *, percent: bool = False, auto: bool = False) -> bool:
@@ -308,6 +321,12 @@ def _check_node(element: ET.Element) -> None:
         if not _is_px(value):
             raise Unsupported("length", f"{key}={value!r}", "contract")
 
+    ratio = attrs.get("aspect-ratio")
+    if ratio is not None and not _is_aspect_ratio(ratio):
+        raise Unsupported(
+            "aspect-ratio", f"aspect-ratio={ratio!r} (v10: <number> / <number>)", "contract"
+        )
+
     for key in ("flex-grow", "flex-shrink"):
         value = attrs.get(key)
         if value is not None and not _is_number(value):
@@ -410,6 +429,8 @@ def _properties(element: ET.Element) -> list[str]:
     for key in ("row-gap", "column-gap"):
         if key in attrs:
             style.append(f"{key}: {attrs[key]}")
+    if "aspect-ratio" in attrs:
+        style.append(f"aspect-ratio: {attrs['aspect-ratio']}")
     for key in _INSETS:
         if key in attrs:
             style.append(f"{key}: {attrs[key]}")
