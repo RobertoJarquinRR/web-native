@@ -62,8 +62,7 @@ static unsigned char *build_extras_blob(const WnBlobTextExtras *extras,
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = section_count;
     header->file_size = total;
     header->node_count = 2u;

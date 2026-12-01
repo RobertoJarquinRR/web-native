@@ -109,8 +109,7 @@ static unsigned char *build_fixture_blob(int with_classes, size_t *out_size)
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = section_count;
     header->file_size = total;
     header->node_count = FIXTURE_NODES;
@@ -327,8 +326,7 @@ static unsigned char *build_token_blob(size_t *out_size)
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = section_count;
     header->file_size = total;
     header->node_count = TOKEN_NODES;

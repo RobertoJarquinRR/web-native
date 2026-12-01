@@ -46,7 +46,7 @@ fn blob_image_sizes(blob: &[u8]) -> Vec<(f32, f32)> {
     let node_count = u32::from_le_bytes(blob[16..20].try_into().unwrap()) as usize;
     let mut nodes_offset = None;
     for index in 0..section_count {
-        let entry = 32 + index * 16;
+        let entry = frontend_rust::HEADER_SIZE + index * 16;
         let id = u32::from_le_bytes(blob[entry..entry + 4].try_into().unwrap());
         if id == 1 {
             nodes_offset =

@@ -44,6 +44,7 @@
       "src/runtime/core/wn_core.c",
       "src/runtime/document/wn_blob.c",
       "src/runtime/document/wn_blob_error.c",
+      "src/runtime/document/wn_blob_format.c",
       "src/runtime/document/wn_blob_map.c",
       "src/runtime/document/wn_blob_v10.c",
       "src/runtime/document/wn_document_classes.c",

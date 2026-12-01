@@ -22,7 +22,7 @@
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
 
-#define FORMAT_NAME "wnui/10"
+#define FORMAT_NAME "wnui/11"
 
 static const char *kind_name(int kind)
 {

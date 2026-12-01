@@ -236,7 +236,7 @@ static int frame_index_of(int64_t pts_us)
 /* ------------------------------------------------- source-less fixture */
 
 #define SS_BLOB_CAP 1024
-#define SS_NODES_OFFSET 96u
+#define SS_NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define SS_NODES_COUNT 2u
 #define SS_NAMES_OFFSET (SS_NODES_OFFSET + SS_NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define SS_STRINGS_OFFSET (SS_NAMES_OFFSET + SS_NODES_COUNT * 4u)
@@ -254,8 +254,7 @@ static wn_document *build_source_less(void)
     WnBlobMediaRecord *media;
     memset(data, 0, sizeof(data));
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 4;
     header->file_size = SS_BLOB_SIZE;
     header->node_count = SS_NODES_COUNT;

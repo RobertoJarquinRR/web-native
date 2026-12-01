@@ -95,9 +95,12 @@ extern "C" {
  *
  * The reader accepts exactly this version and rejects every other one with a
  * typed error, so a host that ships a compiler and a runtime from different
- * builds must compare this value before loading a document. It is a macro and
- * not a symbol on purpose: a consumer can bake the check without linking. */
-#define WN_BLOB_VERSION 10u
+ * builds must compare this value before loading a document. A document with
+ * this version but a different format (a build from another commit of the same
+ * format train) is rejected by the blob's 16-byte schema id, not by this
+ * number. It is a macro and not a symbol on purpose: a consumer can bake the
+ * check without linking. */
+#define WN_BLOB_VERSION 11u
 
 /* Modifier bits for wn_event.modifiers. */
 #define WN_MOD_SHIFT 0x01u

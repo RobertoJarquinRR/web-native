@@ -30,7 +30,7 @@ static void check(const char *label, int ok)
 }
 
 #define BLOB_CAP 1024
-#define NODES_OFFSET 96u
+#define NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define NODES_COUNT 2u
 #define NAMES_OFFSET (NODES_OFFSET + NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define STRINGS_OFFSET (NAMES_OFFSET + NODES_COUNT * 4u)
@@ -79,8 +79,7 @@ static void build(TestBlob *blob)
     }
 
     blob->header = (WnBlobHeader *)blob->data;
-    blob->header->magic = WN_BLOB_MAGIC;
-    blob->header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(blob->header);
     blob->header->section_count = 4;
     blob->header->file_size = BLOB_SIZE;
     blob->header->node_count = NODES_COUNT;
@@ -175,7 +174,7 @@ int main(void)
     check("valid blob v7 loads", document != NULL);
     if (document != NULL) {
         const UiNode *video;
-        check("header version is 10", base.header->version == WN_BLOB_VERSION);
+        check("header version is 11", base.header->version == WN_BLOB_VERSION);
         check("document has two nodes", document->node_count == 2);
         video = &document->nodes[1];
         check("node 1 is kind video (6)", video->kind == WN_BLOB_NODE_VIDEO);

@@ -40,7 +40,7 @@
 
 #define BENCH_NODE 1
 #define BENCH_BLOB_CAP 4096
-#define BENCH_NODES_OFFSET 96u
+#define BENCH_NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define BENCH_NODES_COUNT 2u
 #define BENCH_NAMES_OFFSET (BENCH_NODES_OFFSET + BENCH_NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define BENCH_STRINGS_OFFSET (BENCH_NAMES_OFFSET + BENCH_NODES_COUNT * 4u)
@@ -71,8 +71,7 @@ static wn_document *build_player_blob(void)
     WnBlobMediaRecord *media;
     memset(data, 0, sizeof(data));
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 4;
     header->file_size = BENCH_BLOB_SIZE;
     header->node_count = BENCH_NODES_COUNT;

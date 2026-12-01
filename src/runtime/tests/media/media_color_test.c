@@ -22,7 +22,7 @@
 
 #define COLOR_NODE 1
 #define COLOR_NODES_COUNT 2u
-#define COLOR_NODES_OFFSET 96u
+#define COLOR_NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define COLOR_NAMES_OFFSET (COLOR_NODES_OFFSET + COLOR_NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define COLOR_STRINGS_OFFSET (COLOR_NAMES_OFFSET + COLOR_NODES_COUNT * 4u)
 #define COLOR_STRINGS_SIZE 2u
@@ -88,8 +88,7 @@ static wn_document *build_player_blob(void)
     WnBlobMediaRecord *media;
     memset(data, 0, sizeof(data));
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 4;
     header->file_size = COLOR_BLOB_SIZE;
     header->node_count = COLOR_NODES_COUNT;

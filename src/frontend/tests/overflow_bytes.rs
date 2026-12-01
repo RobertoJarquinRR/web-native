@@ -28,12 +28,12 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Offset of the node section: the header is 32 bytes and every section entry
+/// Offset of the node section: the header is 52 bytes and every section entry
 /// is 16 bytes (`id`, `offset`, `size`, `flags`).
 fn nodes_offset(blob: &[u8]) -> usize {
     let section_count = u32::from_le_bytes(blob[8..12].try_into().unwrap()) as usize;
     for index in 0..section_count {
-        let entry = 32 + index * 16;
+        let entry = frontend_rust::HEADER_SIZE + index * 16;
         let id = u32::from_le_bytes(blob[entry..entry + 4].try_into().unwrap());
         if id == 1 {
             return u32::from_le_bytes(blob[entry + 4..entry + 8].try_into().unwrap()) as usize;
@@ -77,7 +77,10 @@ fn overflow_hidden_reaches_a_page_without_v2_or_v3_fields() {
     tree.write_blob(&blob).unwrap();
     let bytes = fs::read(&blob).unwrap();
     assert_eq!(&bytes[0..4], b"WNUI");
-    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 10);
+    assert_eq!(
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        frontend_rust::BLOB_VERSION
+    );
 
     // Node 0 is the body root; the field is not inherited by the box.
     assert_eq!(overflow_of_node(&bytes, 0), OVERFLOW_HIDDEN);

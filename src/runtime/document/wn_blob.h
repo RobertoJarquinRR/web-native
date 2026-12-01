@@ -9,17 +9,21 @@ extern "C" {
 #endif
 
 #define WN_BLOB_MAGIC 0x49554E57u /* "WNUI" */
-/* Blob v10: adds the per-node fill descriptor (solid/linear/radial), the
- * optional STOPS section, an `aspect-ratio` node field and a token reference
- * per RULES declaration. The v8 class model and the v9 min/max boxes are
- * unchanged. One reader: a v9 document fails with
- * WN_BLOB_ERROR_VERSION_V9, a v8 with WN_BLOB_ERROR_VERSION_V8 and a v7 with
- * WN_BLOB_ERROR_VERSION_V7. */
-#define WN_BLOB_VERSION 10u
+/* Blob v11: identity inside the blob. The public version stays the contract
+ * number; the header adds a 16-byte canonical `schema_id` (hash of the format
+ * description, not of the file) and a 4-byte compiler `build_id`. The record
+ * layout is still v10: fill descriptor, STOPS, aspect-ratio and token
+ * references. One reader: a v10 document fails with
+ * WN_BLOB_ERROR_VERSION_V10, a v9 with WN_BLOB_ERROR_VERSION_V9, a v8 with
+ * WN_BLOB_ERROR_VERSION_V8 and a v7 with WN_BLOB_ERROR_VERSION_V7. A matching
+ * version with a different schema fails with WN_BLOB_ERROR_SCHEMA. */
+#define WN_BLOB_VERSION 11u
+#define WN_BLOB_VERSION_V10 10u
 #define WN_BLOB_VERSION_V9 9u
 #define WN_BLOB_VERSION_V8 8u
 #define WN_BLOB_VERSION_V7 7u
-#define WN_BLOB_HEADER_SIZE 32u
+#define WN_BLOB_HEADER_SIZE 52u
+#define WN_BLOB_SCHEMA_ID_SIZE 16u
 
 /* Blob v8: fixed class capacity of a document. The per-node mask carries one
  * bit per class id (id - 1); a document with more classes than this is
@@ -83,6 +87,16 @@ typedef struct {
     uint32_t reserved;
 } WnBlobSection;
 
+/* Blob v11 header: 52 bytes, little-endian.
+ *
+ *   magic, version, section_count, file_size, node_count,
+ *   viewport_width, viewport_height,
+ *   schema_id[16]   canonical format hash (see wn_blob_format.c)
+ *   build_id        leading 32 bits of the compiler commit, 0 = unknown
+ *   reserved       0
+ *
+ * The seven leading scalars keep their v10 offsets, so the section table still
+ * starts at WN_BLOB_HEADER_SIZE. */
 typedef struct {
     uint32_t magic;
     uint32_t version;
@@ -91,6 +105,8 @@ typedef struct {
     uint32_t node_count;
     uint32_t viewport_width;
     uint32_t viewport_height;
+    uint8_t schema_id[WN_BLOB_SCHEMA_ID_SIZE];
+    uint32_t build_id;
     uint32_t reserved;
 } WnBlobHeader;
 
@@ -363,9 +379,9 @@ typedef struct {
 typedef enum {
     WN_BLOB_ERROR_NONE = 0,
     WN_BLOB_ERROR_MAGIC,
-    WN_BLOB_ERROR_VERSION_V9,   /* a v9 document in the v10 reader */
-    WN_BLOB_ERROR_VERSION_V8,   /* a v8 document in the v10 reader */
-    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v10 reader */
+    WN_BLOB_ERROR_VERSION_V9,   /* a v9 document in the v11 reader */
+    WN_BLOB_ERROR_VERSION_V8,   /* a v8 document in the v11 reader */
+    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v11 reader */
     WN_BLOB_ERROR_VERSION,
     WN_BLOB_ERROR_CLASSES,
     WN_BLOB_ERROR_RULES,
@@ -375,10 +391,22 @@ typedef enum {
     WN_BLOB_ERROR_NODE_FILL,    /* corrupt v10 fill descriptor */
     WN_BLOB_ERROR_STOPS,        /* corrupt v10 STOPS section */
     WN_BLOB_ERROR_NODE_RATIO,   /* corrupt v10 aspect-ratio field */
-    WN_BLOB_ERROR_DECL_TOKEN    /* v10 token id outside TOKENS */
+    WN_BLOB_ERROR_DECL_TOKEN,   /* v10 token id outside TOKENS */
+    WN_BLOB_ERROR_SCHEMA,       /* v11: same version, different format */
+    WN_BLOB_ERROR_VERSION_V10   /* a v10 document in the v11 reader */
 } WnBlobError;
 
 WnBlobError wn_blob_last_error(void);
+
+/* Blob v11 identity helpers. The schema id is derived from the canonical
+ * format description in wn_blob_format.c; the loader compares it byte for byte
+ * after the version check. */
+void wn_blob_schema_id(uint8_t out[WN_BLOB_SCHEMA_ID_SIZE]);
+/* Lowercase hex of a 16-byte id; `out` needs 33 bytes. */
+void wn_blob_schema_id_hex(const uint8_t id[WN_BLOB_SCHEMA_ID_SIZE], char out[33]);
+/* Fills magic, version, schema_id, build_id and reserved in a synthetic test
+ * header. Fixture builders call this instead of copying the identity fields. */
+void wn_blob_header_identity(WnBlobHeader *header);
 
 /* CLASSES section (id 8): one 8-byte record per class, sorted by name
  * (byte-wise strcmp), class ids 1..N in that order. `name` is a strings

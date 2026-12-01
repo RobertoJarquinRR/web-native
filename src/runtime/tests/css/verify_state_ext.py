@@ -81,7 +81,7 @@ def main() -> int:
 
     dump = subprocess.run([args.dump, args.blob], capture_output=True, text=True)
     text = dump.stdout + dump.stderr
-    check("dump", "format wnui/10", "format=wnui/10" in text, text.splitlines()[0]
+    check("dump", "format wnui/11", "format=wnui/11" in text, text.splitlines()[0]
           if text else "no output")
     check("dump", "focus-visible style",
           "focus-visible(bg=#ff00aa55)" in text,

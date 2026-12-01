@@ -1,7 +1,9 @@
-//! `--emit-blob`: the `.wnui` v10 document. NODES/NAMES/STRINGS keep the
+//! `--emit-blob`: the `.wnui` v11 document. NODES/NAMES/STRINGS keep the
 //! historical layout (the node record gains the v8 mask, v9 boxes and v10
 //! fill + aspect-ratio); CLASSES, RULES and TOKENS are the v8 class model and
-//! are always written, and STOPS carries the gradient stops.
+//! are always written, and STOPS carries the gradient stops. The v11 header
+//! carries the canonical `schema_id` and the compiler `build_id`; the record
+//! layout itself is v10.
 //!
 //! The tree is already parsed into `NodeOut`; this module only reproduces the
 //! normalizations the emitter applies when reading the pre-layout tree, so the
@@ -21,49 +23,19 @@ use crate::emit::ui_tree::{NodeOut, KIND_TEXT, KIND_VIDEO};
 use crate::style::color::argb;
 use crate::style::grid::{GridAutoRows, GridTemplateColumns};
 
-const BLOB_MAGIC: u32 = 0x4955_4E57; // "WNUI"
-const BLOB_VERSION: u32 = 10;
+pub use crate::emit::format::{
+    NODE_ASPECT_OFFSET, NODE_BACKGROUND_OFFSET, NODE_FILL_OFFSET, NODE_RECORD_SIZE,
+};
+use crate::emit::format::{
+    section_rank, schema_id, BLOB_MAGIC, BLOB_VERSION, HEADER_SIZE, SECTION_CLASSES,
+    SECTION_ENTRY_SIZE, SECTION_INPUTS, SECTION_MEDIA, SECTION_NAMES, SECTION_NODES,
+    SECTION_RULES, SECTION_STATES, SECTION_STOPS, SECTION_STRINGS, SECTION_TEXT_EXTRAS,
+    SECTION_TOKENS,
+};
 
 /// Blob v5: `z-index: auto` sentinel (INT32_MIN). Every other int32 is an
 /// explicit stacking level.
 const Z_INDEX_AUTO: i32 = i32::MIN;
-const BLOB_HEADER_SIZE: usize = 32;
-const BLOB_SECTION_SIZE: usize = 16;
-
-const SECTION_NODES: u32 = 1;
-
-/// Size of one `WnBlobNode` record in the v10 NODES section (252 bytes in v7
-/// plus the 56-byte v8 class mask, four 16-byte v9 min/max boxes, a 24-byte
-/// v10 fill descriptor and the 8-byte v10 aspect-ratio field). Tests must
-/// import this instead of copying the number, or a format change silently
-/// mis-reads every record.
-pub const NODE_RECORD_SIZE: usize = 404;
-
-/// Offset of the v10 fill descriptor inside a node record.
-pub const NODE_FILL_OFFSET: usize = 372;
-/// Offset of the v10 aspect-ratio field inside a node record.
-pub const NODE_ASPECT_OFFSET: usize = 396;
-
-/// Offset of the ARGB `background` field inside a node record. The v8 mask and
-/// the v9 boxes are appended at the end, so this offset is unchanged from v7.
-pub const NODE_BACKGROUND_OFFSET: usize = 72;
-const SECTION_NAMES: u32 = 2;
-const SECTION_STRINGS: u32 = 3;
-const SECTION_INPUTS: u32 = 4;
-const SECTION_STATES: u32 = 5;
-/// Blob v6 optional text extras (`text-overflow: ellipsis`). Additive section;
-/// the header version stays 6.
-const SECTION_TEXT_EXTRAS: u32 = 6;
-/// Blob v7 optional per-video media intent (`WnBlobMediaRecord`, 16 bytes).
-const SECTION_MEDIA: u32 = 7;
-/// Blob v8 class model. A v8 writer always emits the three sections (an empty
-/// document still carries the RULES header).
-const SECTION_CLASSES: u32 = 8;
-const SECTION_RULES: u32 = 9;
-const SECTION_TOKENS: u32 = 10;
-/// Blob v10 optional gradient stops (8 bytes each). Absent when no node has a
-/// gradient.
-const SECTION_STOPS: u32 = 11;
 
 /// Property id of `font-family`; its value_a is a string-pool offset.
 const PROP_FONT_FAMILY: u16 = 46;
@@ -703,9 +675,17 @@ pub(crate) fn write_blob(
     sections.push((SECTION_RULES, rule_records));
     sections.push((SECTION_TOKENS, token_records));
 
-    let table_size = BLOB_HEADER_SIZE + sections.len() * BLOB_SECTION_SIZE;
-    let mut offset = (table_size + 7) & !7;
-    let mut table = Vec::with_capacity(sections.len() * BLOB_SECTION_SIZE);
+    // The canonical table in `format::SECTIONS` is the single source of the
+    // section order; the payload vec above only decides presence.
+    for (section_id, _) in &sections {
+        debug_assert!(section_rank(*section_id).is_some(), "unknown section id");
+    }
+    sections.sort_by_key(|(section_id, _)| section_rank(*section_id).unwrap_or(usize::MAX));
+
+    let table_size = HEADER_SIZE + sections.len() * SECTION_ENTRY_SIZE;
+    let payload_offset = (table_size + 7) & !7;
+    let mut offset = payload_offset;
+    let mut table = Vec::with_capacity(sections.len() * SECTION_ENTRY_SIZE);
     let mut payload = Vec::new();
     for (section_id, data) in &sections {
         push_u32(&mut table, *section_id);
@@ -727,8 +707,15 @@ pub(crate) fn write_blob(
     push_u32(&mut file, nodes.len() as u32);
     push_u32(&mut file, viewport.0);
     push_u32(&mut file, viewport.1);
+    // Blob v11: canonical format id + compiler build id. The schema id is
+    // derived from `format::canonical_description`, never from this file.
+    file.extend_from_slice(&schema_id());
+    push_u32(&mut file, crate::emit::format::build_id());
     push_u32(&mut file, 0);
     file.extend_from_slice(&table);
+    // The table may end off the 8-byte section alignment (the v11 header is
+    // 52 bytes); the first section offset already includes this padding.
+    file.resize(payload_offset, 0);
     file.extend_from_slice(&payload);
 
     if let Some(parent) = path.parent() {
@@ -763,7 +750,7 @@ mod tests {
             u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let mut nodes_offset = None;
         for index in 0..section_count {
-            let entry = 32 + index * 16;
+            let entry = super::HEADER_SIZE + index * super::SECTION_ENTRY_SIZE;
             let id = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap());
             if id == 1 {
                 nodes_offset = Some(

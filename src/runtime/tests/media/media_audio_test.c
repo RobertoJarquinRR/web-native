@@ -182,7 +182,7 @@ static void test_resampler(void)
 /* -------------------------------------------------------------- fixture */
 
 #define BLOB_CAP 1024
-#define NODES_OFFSET 96u
+#define NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define NODES_COUNT 2u
 #define NAMES_OFFSET (NODES_OFFSET + NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define STRINGS_OFFSET (NAMES_OFFSET + NODES_COUNT * 4u)
@@ -200,8 +200,7 @@ static wn_document *build_document(void)
     WnBlobMediaRecord *media;
     memset(data, 0, sizeof(data));
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 4;
     header->file_size = BLOB_SIZE;
     header->node_count = NODES_COUNT;

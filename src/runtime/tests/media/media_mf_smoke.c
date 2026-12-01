@@ -33,7 +33,7 @@
 
 #define MF_NODE 1
 #define MF_BLOB_CAP 4096
-#define MF_NODES_OFFSET 96u
+#define MF_NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define MF_NODES_COUNT 2u
 #define MF_NAMES_OFFSET (MF_NODES_OFFSET + MF_NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define MF_STRINGS_OFFSET (MF_NAMES_OFFSET + MF_NODES_COUNT * 4u)
@@ -64,8 +64,7 @@ static wn_document *build_player_blob(void)
     WnBlobMediaRecord *media;
     memset(data, 0, sizeof(data));
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 4;
     header->file_size = MF_BLOB_SIZE;
     header->node_count = MF_NODES_COUNT;

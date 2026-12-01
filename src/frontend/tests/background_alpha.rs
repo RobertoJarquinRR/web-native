@@ -42,7 +42,7 @@ const BACKGROUND_OFFSET: usize = frontend_rust::NODE_BACKGROUND_OFFSET;
 fn nodes_offset(blob: &[u8]) -> usize {
     let section_count = u32::from_le_bytes(blob[8..12].try_into().unwrap()) as usize;
     for index in 0..section_count {
-        let entry = 32 + index * 16;
+        let entry = frontend_rust::HEADER_SIZE + index * 16;
         let id = u32::from_le_bytes(blob[entry..entry + 4].try_into().unwrap());
         if id == 1 {
             return u32::from_le_bytes(blob[entry + 4..entry + 8].try_into().unwrap()) as usize;

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 WebNative engine repository: a C17 runtime plus the Rust frontend that compiles
-HTML/CSS into the `.wnui` blob (v7) and renders it through the D3D11/wgpu
+HTML/CSS into the `.wnui` blob (v11) and renders it through the D3D11/wgpu
 vtable. Hosts consume `include/webnative.h`; this repository does not build,
 link or name a host application.
 
@@ -53,7 +53,7 @@ it and fail on an unknown or missing entry.
 
 ## Evidence gates
 
-- `include/`, ABI v8 and blob v7 are frozen for behavior-preserving refactors.
+- `include/`, ABI v8 and blob v11 are frozen for behavior-preserving refactors.
 - Media: all suites, `subtitles_test` 160 checks, pinned blob hashes and the
   dump golden.
 - PNG goldens and visual parity must not drift.

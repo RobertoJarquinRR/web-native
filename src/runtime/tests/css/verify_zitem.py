@@ -85,8 +85,8 @@ def dump_checks(dump: Path, blob: Path) -> bool:
         return check("dump", "wnui-dump --json", False,
                      (completed.stdout + completed.stderr).strip())
     document = json.loads(completed.stdout)
-    ok = check("dump", "format is wnui/10",
-               document.get("format") == "wnui/10", f"{document.get('format')!r}")
+    ok = check("dump", "format is wnui/11",
+               document.get("format") == "wnui/11", f"{document.get('format')!r}")
     nodes = document.get("nodes") or []
     for element_id, expected in EXPECTED_Z.items():
         node = node_with_id(nodes, element_id)

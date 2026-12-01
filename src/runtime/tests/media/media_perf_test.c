@@ -55,7 +55,7 @@ static int64_t fake_now(void *context)
  * run their own sessions and pollute the queue metrics). */
 #define PERF_NODE 1
 #define PERF_NODES_COUNT 2u
-#define PERF_NODES_OFFSET 96u
+#define PERF_NODES_OFFSET ((WN_BLOB_HEADER_SIZE + 4u * (uint32_t)sizeof(WnBlobSection) + 7u) & ~7u)
 #define PERF_NAMES_OFFSET (PERF_NODES_OFFSET + PERF_NODES_COUNT * (uint32_t)sizeof(WnBlobNode))
 #define PERF_STRINGS_OFFSET (PERF_NAMES_OFFSET + PERF_NODES_COUNT * 4u)
 #define PERF_STRINGS_SIZE 2u
@@ -72,8 +72,7 @@ static wn_document *build_player_blob(void)
     WnBlobMediaRecord *media;
     memset(data, 0, sizeof(data));
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 4;
     header->file_size = PERF_BLOB_SIZE;
     header->node_count = PERF_NODES_COUNT;

@@ -14,7 +14,7 @@ fn sections(blob: &[u8]) -> Vec<(u32, usize, usize)> {
     let count = u32::from_le_bytes(blob[8..12].try_into().unwrap()) as usize;
     (0..count)
         .map(|index| {
-            let entry = 32 + index * 16;
+            let entry = frontend_rust::HEADER_SIZE + index * 16;
             (
                 u32::from_le_bytes(blob[entry..entry + 4].try_into().unwrap()),
                 u32::from_le_bytes(blob[entry + 4..entry + 8].try_into().unwrap()) as usize,

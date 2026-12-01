@@ -100,8 +100,7 @@ static unsigned char *build_blob(const NodeSpec *spec, uint32_t count,
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 3u;
     header->file_size = total;
     header->node_count = count;

@@ -1,6 +1,6 @@
 # Formato `.wnui` y `wnui-dump`
 
-> **No es un contrato.** El documento `.wnui` v10 es el contrato *runtime* entre
+> **No es un contrato.** El documento `.wnui` v11 es el contrato *runtime* entre
 > el frontend y el loader. `wnui-dump` es una **proyección de debug** de ese
 > blob: su texto y su JSON pueden cambiar cuando cambia la versión del blob.
 > La invariante estable es el hash SHA-256 del blob canónico y la comparación
@@ -12,17 +12,19 @@
 
 ## Secciones del blob
 
-Cabecera de 32 bytes, little-endian:
+Cabecera de 52 bytes, little-endian:
 
 | Campo | Tipo | Notas |
 |---|---|---|
 | `magic` | `u32` | `0x49554E57` (`WNUI`) |
-| `version` | `u32` | `10` |
+| `version` | `u32` | `11` |
 | `section_count` | `u32` | secciones en la tabla |
 | `file_size` | `u32` | tamaño total; el loader lo exige exacto |
 | `node_count` | `u32` | nodos del árbol (máx. 65536) |
 | `viewport_width` | `u32` | px de referencia |
 | `viewport_height` | `u32` | px de referencia |
+| `schema_id` | `u8[16]` | hash canónico del formato (v11) |
+| `build_id` | `u32` | commit corto del compilador; 0 = desconocido (v11) |
 | `reserved` | `u32` | 0 |
 
 Cada entrada de la tabla son 16 bytes: `id`, `offset`, `size`, `reserved`.
@@ -45,7 +47,9 @@ Las secciones empiezan alineadas a 8 bytes:
 v9 no añade secciones: sólo cuatro cajas `min/max` al final del registro de
 nodo. v10 añade la sección opcional 11 y un descriptor de relleno de 24 B más
 `aspect-ratio` (8 B) al final del registro; ver
-[`blob-v10.md`](blob-v10.md).
+[`blob-v10.md`](blob-v10.md). **v11 no cambia ninguna sección ni el registro
+de nodo**: sólo la cabecera (32 → 52 bytes) con `schema_id` y `build_id`; ver
+[`blob-v11.md`](blob-v11.md).
 
 El registro de nodo guarda `parent`, `kind`, dirección/justify/align/wrap,
 geometría declarada, márgenes/padding, colores ARGB resueltos, offsets de
@@ -70,8 +74,10 @@ Un nodo vídeo debe dejar `image_src`, `image_alt`, `image_width` e
 secciones 8-10 ([`blob-v8.md`](blob-v8.md)). **v9 lo amplía a 372 bytes**: añade
 cuatro cajas `WnBlobBoxLength` de 16 bytes (`min/max-width/height`) después de
 la máscara. **v10 lo amplía a 404 bytes** con un `WnBlobFill` de 24 B y el par
-`aspect_ratio`/`aspect_flags` de 8 B. Un lector v10 no lee v9, v8 ni v7; el
-formato exacto está en [`blob-v10.md`](blob-v10.md).
+`aspect_ratio`/`aspect_flags` de 8 B. **v11 no toca el registro**: sigue en
+404 bytes; la identidad viaja en la cabecera. Un lector v11 no lee v10, v9, v8
+ni v7; el formato exacto está en [`blob-v11.md`](blob-v11.md) y
+[`blob-v10.md`](blob-v10.md).
 
 ### Sección `media` (v7)
 
@@ -401,7 +407,7 @@ stderr y sale con código distinto de cero.
 Primera línea:
 
 ```
-format=wnui/10 viewport=960x640 nodes=28 inputs=0
+format=wnui/11 viewport=960x640 nodes=28 inputs=0
 ```
 
 Una línea por nodo, con nombres simbólicos estables para `kind` (`block`,
@@ -446,7 +452,7 @@ Mismas claves y valores, orden fijo:
 
 ```json
 {
-  "format": "wnui/10",
+  "format": "wnui/11",
   "viewport": { "width": 960, "height": 640 },
   "node_count": 28,
   "input_count": 0,

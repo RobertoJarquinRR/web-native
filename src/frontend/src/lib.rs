@@ -21,6 +21,11 @@ pub use cli::subset::{check_document_pilot, print_diagnostics, Diagnostic};
 pub use emit::blob::{
     NODE_ASPECT_OFFSET, NODE_BACKGROUND_OFFSET, NODE_FILL_OFFSET, NODE_RECORD_SIZE,
 };
+pub use emit::format::{
+    build_id, schema_id, BLOB_VERSION, CLASS_RECORD_SIZE, HEADER_SIZE, INPUT_RECORD_SIZE,
+    MEDIA_RECORD_SIZE, NAME_RECORD_SIZE, RULE_DECL_SIZE, RULE_RECORD_SIZE, RULES_HEADER_SIZE,
+    STATE_RECORD_SIZE, STATE_STYLE_SIZE, STOP_RECORD_SIZE, TEXT_EXTRAS_SIZE, TOKEN_RECORD_SIZE,
+};
 pub use emit::ui_tree::{
     ArgbOut, DataOut, ImageOut, InputOut, MediaOut, NodeOut, StyleOut, TextOut, Tree, KIND_BLOCK,
     KIND_FLEX, KIND_GRID, KIND_IMAGE, KIND_INPUT, KIND_TEXT, KIND_VIDEO,

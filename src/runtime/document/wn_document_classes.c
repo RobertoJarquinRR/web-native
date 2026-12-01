@@ -1,14 +1,15 @@
 /*
  * wn_document_classes.c - blob v8 class model.
  *
- * The v10 reader accepts only version 10 (v9/v8/v7 files get typed errors) and
- * validates CLASSES, RULES and TOKENS before a document exists, so a
+ * The v11 reader accepts only version 11 (v10/v9/v8/v7 files get typed errors)
+ * and validates CLASSES, RULES and TOKENS before a document exists, so a
  * malformed section can never be partially applied. The per-node mask is
  * stored on UiNode by the loader as part of the compiled base; the runtime
  * class cascade lives in core/model/class.c and keeps its own active mask.
  * Blob v10 adds a token reference per declaration (validated here against the
  * TOKENS table) and delegates the fill/STOPS/aspect-ratio rules to
- * wn_blob_v10.c.
+ * wn_blob_v10.c. Blob v11 adds the canonical schema id and build id to the
+ * header; the check lives in wn_blob_check_header below.
  */
 #include <math.h>
 #include <string.h>
@@ -130,21 +131,41 @@ int wn_blob_check_header(const WnBlobHeader *header, const char *origin)
                          (unsigned)header->magic);
     }
     if (header->version == WN_BLOB_VERSION) {
-        return 1;
+        uint8_t expected[WN_BLOB_SCHEMA_ID_SIZE];
+        char document_id[33];
+        char expected_id[33];
+        wn_blob_schema_id(expected);
+        if (memcmp(header->schema_id, expected, sizeof(expected)) == 0) {
+            return 1;
+        }
+        wn_blob_schema_id_hex(header->schema_id, document_id);
+        wn_blob_schema_id_hex(expected, expected_id);
+        return wn_blob_fail(WN_BLOB_ERROR_SCHEMA, origin,
+                            "blob schema %s (build %08x) does not match this "
+                            "build's schema %s; the document was compiled with "
+                            "a different build of the same format (blob "
+                            "version %u)",
+                            document_id, (unsigned)header->build_id,
+                            expected_id, (unsigned)WN_BLOB_VERSION);
+    }
+    if (header->version == WN_BLOB_VERSION_V10) {
+        return wn_blob_fail(WN_BLOB_ERROR_VERSION_V10, origin,
+                         "blob version 10 is not supported by the version 11 "
+                         "reader; recompile the document");
     }
     if (header->version == WN_BLOB_VERSION_V9) {
         return wn_blob_fail(WN_BLOB_ERROR_VERSION_V9, origin,
-                         "blob version 9 is not supported by the version 10 reader; "
+                         "blob version 9 is not supported by the version 11 reader; "
                          "recompile the document");
     }
     if (header->version == WN_BLOB_VERSION_V8) {
         return wn_blob_fail(WN_BLOB_ERROR_VERSION_V8, origin,
-                         "blob version 8 is not supported by the version 10 reader; "
+                         "blob version 8 is not supported by the version 11 reader; "
                          "recompile the document");
     }
     if (header->version == WN_BLOB_VERSION_V7) {
         return wn_blob_fail(WN_BLOB_ERROR_VERSION_V7, origin,
-                         "blob version 7 is not supported by the version 10 reader; "
+                         "blob version 7 is not supported by the version 11 reader; "
                          "recompile the document");
     }
     return wn_blob_fail(WN_BLOB_ERROR_VERSION, origin,

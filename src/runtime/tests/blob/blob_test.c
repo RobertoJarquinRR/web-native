@@ -160,8 +160,7 @@ static int write_chain_blob(const char *path, uint32_t node_count)
         return 0;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 3u;
     header->file_size = total;
     header->node_count = node_count;
@@ -195,8 +194,7 @@ static int write_oversized_header(const char *path)
 {
     WnBlobHeader header;
     memset(&header, 0, sizeof(header));
-    header.magic = WN_BLOB_MAGIC;
-    header.version = WN_BLOB_VERSION;
+    wn_blob_header_identity(&header);
     header.section_count = 0;
     header.file_size = (uint32_t)sizeof(header);
     header.node_count = WN_BLOB_MAX_NODES + 1u;
@@ -505,8 +503,7 @@ static unsigned char *build_v8_class_blob(size_t *out_size)
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = section_count;
     header->file_size = total;
     header->node_count = 2u;
@@ -629,8 +626,7 @@ static unsigned char *build_v10_feature_blob(size_t *out_size)
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = section_count;
     header->file_size = total;
     header->node_count = 2u;
@@ -789,7 +785,7 @@ static void run_v8_class_checks(void)
         unsigned char *copy = copy_bytes(blob, size);
         WnBlobHeader *header = (WnBlobHeader *)copy;
         header->version = WN_BLOB_VERSION_V8;
-        check("v8 in the v10 reader is rejected with a typed error",
+        check("v8 in the v11 reader is rejected with a typed error",
               class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V8,
                                   "version 8"));
         free(copy);
@@ -798,7 +794,7 @@ static void run_v8_class_checks(void)
         unsigned char *copy = copy_bytes(blob, size);
         WnBlobHeader *header = (WnBlobHeader *)copy;
         header->version = WN_BLOB_VERSION_V7;
-        check("v7 in the v9 reader is rejected",
+        check("v7 in the v11 reader is rejected",
               class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V7,
                                   "version 7"));
         free(copy);
@@ -984,7 +980,7 @@ static void run_v10_format_checks(void)
     {
         unsigned char *copy = copy_bytes(blob, size);
         ((WnBlobHeader *)copy)->version = WN_BLOB_VERSION_V9;
-        check("v9 in the v10 reader is rejected with a typed error",
+        check("v9 in the v11 reader is rejected with a typed error",
               class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V9,
                                   "version 9"));
         free(copy);
@@ -1100,6 +1096,86 @@ static void run_v10_format_checks(void)
     check("truncated v10 blob is rejected without crashing",
           class_blob_rejected(blob, size - 1u, WN_BLOB_ERROR_NONE,
                               "inconsistent"));
+    free(blob);
+}
+
+/* Blob v11: identity in the header. The schema id describes the format, not
+ * the document; a mismatch is the "same version, different build" case. */
+static void run_v11_identity_checks(void)
+{
+    size_t size = 0;
+    unsigned char *blob = build_v10_feature_blob(&size);
+    uint8_t expected[WN_BLOB_SCHEMA_ID_SIZE];
+    uint8_t again[WN_BLOB_SCHEMA_ID_SIZE];
+    char expected_hex[33];
+    wn_document *document;
+
+    check("v11 identity fixture built", blob != NULL && size > 0);
+    if (blob == NULL) {
+        return;
+    }
+
+    wn_blob_schema_id(expected);
+    wn_blob_schema_id_hex(expected, expected_hex);
+    check("v11 header is 52 bytes",
+          sizeof(WnBlobHeader) == 52u && WN_BLOB_HEADER_SIZE == 52u);
+    check("v11 fixture carries the canonical schema id",
+          memcmp(((WnBlobHeader *)blob)->schema_id, expected,
+                 sizeof(expected)) == 0);
+    wn_blob_schema_id(again);
+    check("v11 schema id is stable across computations",
+          memcmp(expected, again, sizeof(expected)) == 0);
+
+    document = wn_document_load_blob_memory(blob, size);
+    check("v11 fixture loads with the current schema", document != NULL);
+    if (document != NULL) {
+        wn_document_destroy(document);
+    }
+
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        ((WnBlobHeader *)copy)->build_id = 0xDEADBEEFu;
+        document = wn_document_load_blob_memory(copy, size);
+        check("the build id is informational, not a load gate",
+              document != NULL);
+        if (document != NULL) {
+            wn_document_destroy(document);
+        }
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobHeader *header = (WnBlobHeader *)copy;
+        char document_hex[33];
+        const char *error;
+        int ok;
+        header->schema_id[0] ^= 0xFFu;
+        wn_blob_schema_id_hex(header->schema_id, document_hex);
+        document = wn_document_load_blob_memory(copy, size);
+        error = wn_last_error();
+        ok = document == NULL && wn_blob_last_error() == WN_BLOB_ERROR_SCHEMA &&
+             error != NULL &&
+             strstr(error, document_hex) != NULL &&
+             strstr(error, expected_hex) != NULL &&
+             strstr(error, "compiled with a different build of the same "
+                           "format") != NULL;
+        check("a schema mismatch names both ids and the cause", ok);
+        printf("  error: %s\n", error != NULL ? error : "(none)");
+        if (document != NULL) {
+            wn_document_destroy(document);
+        }
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        ((WnBlobHeader *)copy)->version = WN_BLOB_VERSION_V10;
+        check("v10 in the v11 reader is rejected with a typed error",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V10,
+                                  "version 10"));
+        free(copy);
+    }
+    check("a truncated v11 header is rejected without crashing",
+          memory_rejected(blob, WN_BLOB_HEADER_SIZE - 1u, "too small"));
     free(blob);
 }
 
@@ -1534,6 +1610,7 @@ int main(int argc, char **argv)
 
     run_v8_class_checks();
     run_v10_format_checks();
+    run_v11_identity_checks();
 
     wn_core_destroy(core_builtin);
     wn_core_destroy(core_blob);

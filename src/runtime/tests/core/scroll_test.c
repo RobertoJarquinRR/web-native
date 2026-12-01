@@ -73,8 +73,7 @@ static unsigned char *build_blob(size_t *out_size)
         return NULL;
     }
     header = (WnBlobHeader *)data;
-    header->magic = WN_BLOB_MAGIC;
-    header->version = WN_BLOB_VERSION;
+    wn_blob_header_identity(header);
     header->section_count = 3u;
     header->file_size = total;
     header->node_count = node_count;
