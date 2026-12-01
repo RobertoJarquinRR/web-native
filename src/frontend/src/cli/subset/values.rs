@@ -166,6 +166,29 @@ fn is_length(token: &str, allow_percent: bool, allow_negative: bool) -> bool {
     false
 }
 
+/// Blob v10 `aspect-ratio` grammar: `auto`, `<number>` or
+/// `<number> / <number>` (positive finite numbers). The checker accepts
+/// `auto` because it leaves the field undeclared; the cascade parser shares
+/// the same shape.
+pub(super) fn aspect_ratio_value_is_valid(value: &str) -> bool {
+    let text = value.trim();
+    if text.eq_ignore_ascii_case("auto") {
+        return true;
+    }
+    let (width, height) = match text.split_once('/') {
+        Some((width, height)) => (width.trim(), height.trim()),
+        None => (text, "1"),
+    };
+    aspect_ratio_component_is_valid(width) && aspect_ratio_component_is_valid(height)
+}
+
+fn aspect_ratio_component_is_valid(text: &str) -> bool {
+    text.parse::<f64>()
+        .is_ok_and(|value| value.is_finite() && value > 0.0)
+}
+
+/// `auto` or an ASCII integer inside int32. `INT32_MIN` is the blob's `auto`
+/// sentinel, so it is not a representable explicit value.
 pub(super) fn z_index_value_is_valid(value: &str) -> bool {
     let text = value.trim();
     if text.eq_ignore_ascii_case("auto") {

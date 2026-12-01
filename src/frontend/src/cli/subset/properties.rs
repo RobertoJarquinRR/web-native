@@ -16,7 +16,7 @@ use crate::style::vars::{collect_var_issues, has_var_function, is_custom_propert
 use super::Diagnostic;
 
 use super::values::{
-    border_component_is_valid, check_keyword, check_lengths,
+    aspect_ratio_value_is_valid, border_component_is_valid, check_keyword, check_lengths,
     is_supported_color, parse_css_number, split_components, z_index_value_is_valid,
 };
 
@@ -294,6 +294,15 @@ pub(super) fn check_property(
         "flex-grow" | "flex-shrink" | "flex-basis" | "flex" => {
             if trimmed.is_empty() {
                 report(format!("propiedad CSS '{name}' sin valor"));
+            }
+        }
+        "aspect-ratio" => {
+            /* Blob v10: the field stores one positive width / height number;
+             * `auto` leaves it undeclared. Mirrors parse_aspect_ratio. */
+            if !aspect_ratio_value_is_valid(trimmed) {
+                report(format!(
+                    "valor '{trimmed}' no soportado en 'aspect-ratio' (v10: <numero> | <numero> / <numero> | auto)"
+                ));
             }
         }
         "border-style" => check_keyword(
@@ -683,6 +692,7 @@ fn property_supported(name: &str) -> bool {
             | "flex-shrink"
             | "flex-basis"
             | "flex"
+            | "aspect-ratio"
             | "border-style"
             | "overflow"
             | "text-overflow"

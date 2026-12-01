@@ -1152,6 +1152,29 @@ mod tests {
         }
     }
 
+    /// Blob v10 `aspect-ratio` is the field's own grammar, not a pilot
+    /// extension: both numbers and `<w> / <h>` are clean, `auto` is clean
+    /// (it leaves the field undeclared) and anything else is diagnosed.
+    #[test]
+    fn aspect_ratio_uses_the_blob_v10_grammar() {
+        let text = ".a { aspect-ratio: 2; }\n.b { aspect-ratio: 16 / 9; }\n.c { aspect-ratio: 1.5; }\n.d { aspect-ratio: auto; }\n";
+        let mut diagnostics = Vec::new();
+        check_stylesheet(text, Path::new("test.css"), 1, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+        let invalid =
+            ".a { aspect-ratio: 2px; }\n.b { aspect-ratio: 0; }\n.c { aspect-ratio: -1; }\n.d { aspect-ratio: 2 / 0; }\n.e { aspect-ratio: 16/9/4; }\n.f { aspect-ratio: auto / 2; }\n";
+        let mut rejected = Vec::new();
+        check_stylesheet(invalid, Path::new("test.css"), 1, &mut rejected);
+        assert_eq!(rejected.len(), 6, "{rejected:#?}");
+        assert!(
+            rejected
+                .iter()
+                .any(|item| item.message.contains("aspect-ratio")),
+            "{rejected:#?}"
+        );
+    }
+
     /// `calc()`/`clamp()` are deferred: they are diagnosed instead of being
     /// compiled as a bogus length.
     #[test]
