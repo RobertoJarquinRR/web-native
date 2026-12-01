@@ -148,9 +148,9 @@ void wn_layout_flex_static_position(wn_core *c, int parent, int node,
 }
 
 /* Min-content width of a node's contents, ignoring the node's own width. Used
- * by the content-based automatic minimum size (CSS 4.5): a percentage child
- * against an auto-sized ancestor behaves as auto, so it must not inflate the
- * floor. Declared px widths of descendants do count, as they cannot shrink. */
+ * by the content-based automatic minimum size (CSS 4.5): a percentage or
+ * calc() child against an auto-sized ancestor is auto (no basis) and must not
+ * inflate the floor. Declared px widths still count: they cannot shrink. */
 static float content_min_width(wn_core *c, int node)
 {
     const UiNode *n = &c->nodes[node];
@@ -177,7 +177,7 @@ static float content_min_width(wn_core *c, int node)
                 WN_IS_OUT_OF_FLOW(cn)) {
                 continue;
             }
-            if (cn->width >= 0.0f) {
+            if (cn->width >= 0.0f && !WN_WIDTH_CALC(cn)) {
                 cw = cn->width + WN_DECL_W(cn);
             } else {
                 cw = content_min_width(c, child);
@@ -201,8 +201,8 @@ static float content_min_width(wn_core *c, int node)
 }
 
 /* Automatic minimum main size (CSS Flexbox 4.5): the smaller of the specified
- * size suggestion and the content size suggestion. No height equivalent is
- * modelled yet, so a column main axis keeps the zero floor. */
+ * size suggestion (a calc() sum; an indefinite percentage basis is inert) and
+ * the content suggestion. No height equivalent: a column keeps the zero floor. */
 static float automatic_min_main(wn_core *c, int id, int row, float available)
 {
     const UiNode *n = &c->nodes[id];
@@ -212,10 +212,11 @@ static float automatic_min_main(wn_core *c, int id, int row, float available)
         return 0.0f;
     }
     content = content_min_width(c, id);
-    if (n->width >= 0.0f) {
+    if (n->width >= 0.0f && !WN_WIDTH_CALC(n)) {
         specified = n->width + WN_DECL_W(n);
-    } else if (n->width_pct > 0.0f) {
-        specified = available * n->width_pct * 0.01f + WN_DECL_W(n);
+    } else if (n->width_pct > 0.0f && available >= 0.0f) {
+        specified = (WN_WIDTH_CALC(n) ? n->width : 0.0f) +
+                    available * n->width_pct * 0.01f + WN_DECL_W(n);
     }
     if (specified >= 0.0f && specified < content) {
         content = specified;
