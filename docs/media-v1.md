@@ -894,11 +894,16 @@ pantalla: no se pinta negro.
 El motor pide frames al host mientras haya alguna sesión en
 `PLAYING`/`BUFFERING`/`SEEKING`:
 
-- `wn_view_needs_render()` devuelve 1.
-- `wn_view_media_active()` y `wn_view_media_frame_interval_us()` (interno)
-  permiten que `wn_app` ajuste `host_ops->set_tick` sin que el host tenga que
-  llamar `wn_app_set_tick_ms`. Un host embedded usa su propio loop y llama
-  `wn_view_render` a su ritmo; si llega antes de tiempo, el render es barato.
+- `wn_view_needs_render()` devuelve 1 (incluye `wn_core_media_active`).
+- `wn_app` registra `host_config.wants_frame`; el host, cuando lo pide,
+  espera con `MsgWaitForMultipleObjects(..., 16, QS_ALLINPUT)` en vez de
+  bloquear en `WaitMessage()`, y vuelve a dormir cuando no hay nada que
+  pintar. Un vídeo reproduciéndose se pinta a la tasa de pantalla sin que el
+  host pida nada.
+- `wn_app_set_tick_ms` y `max_frames` quedan como overrides explícitos
+  (animaciones propias del host, tests deterministas), no como requisito para
+  ver el vídeo. Un host embedded usa su propio loop y llama `wn_view_render`
+  a su ritmo; si llega antes de tiempo, el render es barato.
 
 ### 3.8 Eventos al host
 

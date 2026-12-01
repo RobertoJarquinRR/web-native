@@ -19,6 +19,11 @@ typedef struct wn_host_config {
     const char *title;
     int width;
     int height;
+    /* Returns 1 while the app needs a frame even with no window messages: a
+     * playing video, an animation. The loop then waits with a deadline instead
+     * of blocking, the way a browser drives its own frame loop; when it returns
+     * 0 the loop goes back to WaitMessage(). Optional. */
+    int (*wants_frame)(void *userdata);
 } wn_host_config;
 
 typedef void (*wn_host_event_fn)(void *userdata, const wn_event *event);
