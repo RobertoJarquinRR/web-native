@@ -142,6 +142,10 @@ wn_status wn_view_render(wn_view *view)
      * frame per node through the renderer sink before the list is built. */
     wn_core_media_tick(view->core);
     (void)wn_core_media_present(view->core);
+    /* E7b: resolve the active cue set at the clock the presenter just used and
+     * hand the composed block to paint before the list is rebuilt. A change
+     * marks the view dirty, so a cue boundary redraws even between frames. */
+    view_subtitles_refresh(view);
     if (wn_core_dirty(view->core)) {
         /* Host mutations mark the core dirty; make sure the display list is
          * rebuilt even when the setter did not touch view->geometry_dirty. */

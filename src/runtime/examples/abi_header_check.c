@@ -92,8 +92,17 @@ int main(void)
         wn_node_media_set_loop;
     wn_status (*media_source)(wn_app *, wn_node_id, const char *) =
         wn_node_media_set_source;
+    wn_status (*media_subtitle_add)(wn_app *, wn_node_id, const char *,
+                                    const char *, const char *, int) =
+        wn_node_media_add_subtitle;
+    wn_status (*media_subtitle_clear)(wn_app *, wn_node_id) =
+        wn_node_media_clear_subtitles;
+    int (*media_subtitle_count)(wn_app *, wn_node_id) =
+        wn_node_media_subtitle_count;
     wn_status (*media_subtitle)(wn_app *, wn_node_id, int32_t) =
         wn_node_media_select_subtitle;
+    int (*media_subtitle_selected)(wn_app *, wn_node_id) =
+        wn_node_media_subtitle_selected;
     wn_status (*media_subtitle_delay)(wn_app *, wn_node_id, int32_t) =
         wn_node_media_set_subtitle_delay;
     wn_status (*media_get)(wn_app *, wn_node_id, wn_media_state_info *) =
@@ -133,7 +142,11 @@ int main(void)
     (void)media_muted;
     (void)media_loop;
     (void)media_source;
+    (void)media_subtitle_add;
+    (void)media_subtitle_clear;
+    (void)media_subtitle_count;
     (void)media_subtitle;
+    (void)media_subtitle_selected;
     (void)media_subtitle_delay;
     (void)media_get;
     media_state.struct_size = (uint32_t)sizeof(media_state);

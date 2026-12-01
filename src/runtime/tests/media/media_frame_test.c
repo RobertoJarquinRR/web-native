@@ -51,6 +51,32 @@ static int capture(wn_view *view, const char *dir, const char *name)
     return 1;
 }
 
+static int write_text(const char *path, const char *text)
+{
+    FILE *file = fopen(path, "wb");
+    size_t length = strlen(text);
+    if (file == NULL) {
+        return 0;
+    }
+    if (fwrite(text, 1, length, file) != length) {
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    return 1;
+}
+
+static int subtitle_is(wn_core *core, int node, const char *expected)
+{
+    const char *text = NULL;
+    uint32_t length = 0;
+    size_t want = strlen(expected);
+    if (!wn_core_media_subtitle_text(core, node, &text, &length)) {
+        return 0;
+    }
+    return length == want && text != NULL && memcmp(text, expected, want) == 0;
+}
+
 static int render(wn_view *view)
 {
     if (wn_view_render(view) != WN_OK) {
@@ -181,6 +207,234 @@ int main(int argc, char **argv)
               core->media[placeholder_index].frame_pts_us == pts &&
                   core->media[placeholder_index].frame_texture == texture);
         capture(view, argv[2], "frame_paused.png");
+    }
+
+    /* E7b host-added subtitle sidecars on the untouched #auto node. The frame
+     * path is already covered above; here the cue box, the composed text and
+     * the pointer behaviour are checked, and the video-only renders must stay
+     * byte-identical when no track is added. #auto has no CSS size, so its box
+     * is the provider intrinsic size and is read from the layout rect. */
+    {
+        wn_node_id auto_node = wn_view_find(view, "body.root/video#auto");
+        int auto_index = auto_node != WN_NODE_INVALID
+                             ? wn_view_resolve_handle(view, auto_node)
+                             : -1;
+        char short_path[1024];
+        char wrap_path[1024];
+        char overlap_path[1024];
+        char bad_path[1024];
+        char geometry_path[1024];
+        const char *short_srt =
+            "1\n00:00:00,000 --> 00:00:03,000\nHello\n\n"
+            "2\n00:00:05,000 --> 00:00:07,000\nLater\n";
+        const char *wrap_srt =
+            "1\n00:00:00,000 --> 00:00:10,000\n"
+            "The quick brown fox jumps over the lazy dog and keeps running "
+            "past the end of this very long subtitle line\n";
+        const char *overlap_srt =
+            "1\n00:00:00,000 --> 00:00:10,000\nFirst cue\n\n"
+            "2\n00:00:00,000 --> 00:00:10,000\nSecond cue\n";
+        int64_t base_us = g_now_us;
+        int baseline_glyphs;
+        int baseline_overlay_vertices;
+        int before_hit;
+        wn_rect rect;
+        float probe_x;
+        float probe_y;
+
+        snprintf(short_path, sizeof(short_path), "%s/subtitle_short.srt",
+                 argv[2]);
+        snprintf(wrap_path, sizeof(wrap_path), "%s/subtitle_wrap.srt", argv[2]);
+        snprintf(overlap_path, sizeof(overlap_path),
+                 "%s/subtitle_overlap.srt", argv[2]);
+        snprintf(bad_path, sizeof(bad_path), "%s/subtitle_bad.srt", argv[2]);
+        snprintf(geometry_path, sizeof(geometry_path),
+                 "%s/frame_subtitle_geometry.txt", argv[2]);
+
+        check("subtitle fixture node resolves", auto_index >= 0);
+        check("write subtitle fixtures",
+              write_text(short_path, short_srt) &&
+                  write_text(wrap_path, wrap_srt) &&
+                  write_text(overlap_path, overlap_srt) &&
+                  write_text(bad_path, "not a subtitle file\n"));
+        check("open/play the subtitle node",
+              wn_view_media_open(view, auto_node) == WN_OK &&
+                  wn_view_media_play(view, auto_node) == WN_OK);
+
+        /* Baseline: the same frame with no track selected. The first render
+         * also applies the provider intrinsic size, so the layout rect is read
+         * after it (the node has no declared width/height). */
+        render(view);
+        rect = core->rects[auto_index];
+        probe_x = rect.x + rect.w * 0.5f;
+        probe_y = rect.y + rect.h - 30.0f;
+        check("the subtitle fixture box has a size",
+              rect.w > 40.0f && rect.h > 40.0f);
+        {
+            FILE *geometry = fopen(geometry_path, "wb");
+            int wrote = geometry != NULL &&
+                        fprintf(geometry, "%.2f %.2f %.2f %.2f\n",
+                                (double)rect.x, (double)rect.y,
+                                (double)rect.w, (double)rect.h) > 0;
+            if (geometry != NULL) {
+                fclose(geometry);
+            }
+            check("write the fixture box for the pixel gate", wrote);
+        }
+        list = wn_core_display_list(core);
+        baseline_glyphs = list->glyph_vertex_count;
+        baseline_overlay_vertices = 0;
+        for (i = 0; i < list->overlay_batch_count; ++i) {
+            baseline_overlay_vertices += list->overlay_batches[i].count;
+        }
+        before_hit = wn_core_node_at(core, probe_x, probe_y);
+        check("no track leaves the media node untouched",
+              wn_view_media_subtitle_count(view, auto_node) == 0 &&
+                  !wn_core_media_subtitle_text(core, auto_index, NULL, NULL));
+        capture(view, argv[2], "frame_subtitle_off.png");
+
+        check("add a default sidecar",
+              wn_view_media_add_subtitle(view, auto_node, short_path, "en",
+                                         "English", 1) == WN_OK);
+        check("sidecar count/selection",
+              wn_view_media_subtitle_count(view, auto_node) == 1 &&
+                  wn_view_media_subtitle_selected(view, auto_node) == 0);
+        check("a later sidecar keeps the explicit selection",
+              wn_view_media_add_subtitle(view, auto_node, wrap_path, "en",
+                                         "Long", 0) == WN_OK &&
+                  wn_view_media_subtitle_count(view, auto_node) == 2 &&
+                  wn_view_media_subtitle_selected(view, auto_node) == 0);
+        check("missing/unparsable sidecars are typed",
+              wn_view_media_add_subtitle(view, auto_node,
+                                         "subtitle_missing.srt", NULL, NULL,
+                                         0) == WN_ERR_IO &&
+                  wn_view_media_add_subtitle(view, auto_node, "", NULL, NULL,
+                                             0) == WN_ERR_INVALID_ARGUMENT &&
+                  wn_view_media_add_subtitle(view, auto_node, bad_path, NULL,
+                                             NULL, 0) == WN_ERR_PARSE);
+        check("clear drops both sidecars",
+              wn_view_media_clear_subtitles(view, auto_node) == WN_OK &&
+                  wn_view_media_subtitle_count(view, auto_node) == 0 &&
+                  wn_view_media_subtitle_selected(view, auto_node) == -1);
+        check("re-add the short sidecar",
+              wn_view_media_add_subtitle(view, auto_node, short_path, "en",
+                                         "English", 1) == WN_OK);
+
+        render(view);
+        list = wn_core_display_list(core);
+        {
+            int overlay_vertices = 0;
+            for (i = 0; i < list->overlay_batch_count; ++i) {
+                overlay_vertices += list->overlay_batches[i].count;
+            }
+            check("active cue is composed for paint",
+                  subtitle_is(core, auto_index, "Hello"));
+            check("cue adds glyphs",
+                  list->glyph_vertex_count > baseline_glyphs);
+            /* The box is one six-vertex quad in the overlay solid stream. */
+            check("cue adds the overlay box quad",
+                  overlay_vertices == baseline_overlay_vertices + 6);
+        }
+        check("the subtitle does not take the pointer",
+              wn_core_node_at(core, probe_x, probe_y) == before_hit &&
+                  wn_core_node_at(core, probe_x, probe_y) == auto_index &&
+                  wn_core_hit_test(core, probe_x, probe_y) == -1);
+        capture(view, argv[2], "frame_subtitle.png");
+
+        /* Off restores the exact video-only list. */
+        check("select -1 turns the overlay off",
+              wn_view_media_select_subtitle(view, auto_node, -1) == WN_OK &&
+                  wn_view_media_subtitle_selected(view, auto_node) == -1);
+        render(view);
+        list = wn_core_display_list(core);
+        {
+            int overlay_vertices = 0;
+            for (i = 0; i < list->overlay_batch_count; ++i) {
+                overlay_vertices += list->overlay_batches[i].count;
+            }
+            check("off restores the video-only list",
+                  list->glyph_vertex_count == baseline_glyphs &&
+                      overlay_vertices == baseline_overlay_vertices &&
+                      !wn_core_media_subtitle_text(core, auto_index, NULL,
+                                                   NULL));
+        }
+
+        /* Delay: +5 s moves the second cue from 5..7 s to 10..12 s. The
+         * parser is never rewritten; the lookup applies position - delay. */
+        check("select back on and delay +5 s",
+              wn_view_media_select_subtitle(view, auto_node, 0) == WN_OK &&
+                  wn_view_media_set_subtitle_delay(view, auto_node, 5000) ==
+                      WN_OK);
+        render(view);
+        check("a delayed cue is not visible early",
+              !wn_core_media_subtitle_text(core, auto_index, NULL, NULL));
+        g_now_us = base_us + 5000000;   /* clock 6 s = position 5 s */
+        render(view);
+        /* +5 s at position 5 s -> effective 0 s, so the first cue is the one
+         * that would have played at the start. */
+        check("a delayed cue resolves the earlier cue",
+              subtitle_is(core, auto_index, "Hello"));
+        check("a larger delay hides everything",
+              wn_view_media_set_subtitle_delay(view, auto_node, 6000) ==
+                      WN_OK &&
+                  (render(view),
+                   !wn_core_media_subtitle_text(core, auto_index, NULL, NULL)));
+        check("negative delay advances past the cue",
+              wn_view_media_set_subtitle_delay(view, auto_node, -5000) ==
+                      WN_OK &&
+                  (render(view),
+                   !wn_core_media_subtitle_text(core, auto_index, NULL,
+                                                NULL)));
+        check("delay back to zero",
+              wn_view_media_set_subtitle_delay(view, auto_node, 0) == WN_OK);
+        render(view);
+        check("cue visible again with no delay",
+              subtitle_is(core, auto_index, "Later"));
+
+        /* Long text: the box is capped by the content width and wraps. */
+        check("add the wrapping sidecar",
+              wn_view_media_add_subtitle(view, auto_node, wrap_path, "en",
+                                         "Long", 0) == WN_OK);
+        check("select the wrapping sidecar",
+              wn_view_media_subtitle_count(view, auto_node) == 2 &&
+                  wn_view_media_select_subtitle(view, auto_node, 1) == WN_OK);
+        render(view);
+        list = wn_core_display_list(core);
+        check("long cue is composed unmodified",
+              subtitle_is(core, auto_index,
+                          "The quick brown fox jumps over the lazy dog and "
+                          "keeps running past the end of this very long "
+                          "subtitle line"));
+        check("long cue wraps into more glyphs",
+              list->glyph_vertex_count > baseline_glyphs * 2);
+        capture(view, argv[2], "frame_subtitle_wrap.png");
+
+        /* Two cues active at once: both are composed, one paragraph each. */
+        check("add the overlapping sidecar",
+              wn_view_media_add_subtitle(view, auto_node, overlap_path, "en",
+                                         "Overlap", 0) == WN_OK);
+        check("select the overlapping sidecar",
+              wn_view_media_subtitle_count(view, auto_node) == 3 &&
+                  wn_view_media_select_subtitle(view, auto_node, 2) == WN_OK);
+        render(view);
+        check("both overlapping cues are composed",
+              subtitle_is(core, auto_index, "First cue\nSecond cue"));
+        capture(view, argv[2], "frame_subtitle_overlap.png");
+
+        /* Removing every track returns to the video-only list. */
+        check("clear every sidecar",
+              wn_view_media_clear_subtitles(view, auto_node) == WN_OK &&
+                  wn_view_media_subtitle_count(view, auto_node) == 0);
+        render(view);
+        list = wn_core_display_list(core);
+        check("clearing restores the video-only list",
+              list->glyph_vertex_count == baseline_glyphs &&
+                  !wn_core_media_subtitle_text(core, auto_index, NULL, NULL));
+
+        remove(short_path);
+        remove(wrap_path);
+        remove(overlap_path);
+        remove(bad_path);
     }
 
     /* Document replacement: every session is closed, every frame buffer and

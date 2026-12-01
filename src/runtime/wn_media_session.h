@@ -231,6 +231,15 @@ typedef struct {
      * clears them with the rest of the record. */
     unsigned char control_focus;
     unsigned char control_drag;   /* wn_media_control_part */
+
+    /* E7b subtitle overlay snapshot. The host-owned track set (parsed sidecars,
+     * selection and delay) lives in the view; the UI thread resolves the active
+     * cues against the session clock before paint and leaves the composed text
+     * here. The pointer is borrowed from the view and stays valid until the
+     * next resolve; paint only reads it. Not part of the blob or the ABI. */
+    const char *subtitle_text;
+    uint32_t subtitle_text_length;
+    unsigned char subtitle_active;
 } WnMediaNode;
 
 typedef struct {

@@ -63,7 +63,8 @@
       "src/runtime/media/subtitles/index.c",
       "src/runtime/media/subtitles/io.c",
       "src/runtime/media/subtitles/parse.c",
-      "src/runtime/media/subtitles/pool.c"
+      "src/runtime/media/subtitles/pool.c",
+      "src/runtime/media/subtitles/tracks.c"
     ],
     "renderer_d3d11": [
       "src/runtime/renderer/d3d11/device.c",
@@ -103,10 +104,12 @@
       "src/runtime/view/media.c",
       "src/runtime/view/node.c",
       "src/runtime/view/render.c",
+      "src/runtime/view/subtitles.c",
       "src/runtime/wn_clipboard.c"
     ],
     "app": [
       "src/runtime/wn_app.c",
+      "src/runtime/wn_app_media.c",
       "src/runtime/wn_app_nodes.c",
       "src/runtime/wn_class_api.c"
     ],

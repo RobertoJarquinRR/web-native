@@ -44,6 +44,8 @@ void view_free(wn_view *view)
     wn_free_(view->value_scratch);
     wn_free_(view->text_scratch);
     free(view->media_providers);
+    /* E7b: parsed sidecars belong to the view, after every session is gone. */
+    view_subtitles_reset(view);
     free(view);
 }
 
@@ -324,6 +326,10 @@ int wn_view_replace_document(wn_view *view, wn_document *document)
     if (view->document != NULL) {
         wn_document_release((wn_document *)view->document);
     }
+    /* E7b: node handles (and therefore every subtitle record) belong to the
+     * old core. Tracks are host state like sessions, so a replacement starts
+     * with none and the app re-adds its sidecars. */
+    view_subtitles_reset(view);
     wn_document_retain(document);
     view->core = core;
     view->document = document;

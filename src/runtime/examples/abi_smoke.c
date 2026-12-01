@@ -81,8 +81,13 @@ int main(void)
         wn_node_media_set_muted(NULL, 1, 0) != WN_ERR_INVALID_ARGUMENT ||
         wn_node_media_set_loop(NULL, 1, 0) != WN_ERR_INVALID_ARGUMENT ||
         wn_node_media_set_source(NULL, 1, "x.mp4") != WN_ERR_INVALID_ARGUMENT ||
+        wn_node_media_add_subtitle(NULL, 1, "x.srt", NULL, NULL, 0) !=
+            WN_ERR_INVALID_ARGUMENT ||
+        wn_node_media_clear_subtitles(NULL, 1) != WN_ERR_INVALID_ARGUMENT ||
+        wn_node_media_subtitle_count(NULL, 1) != -1 ||
         wn_node_media_select_subtitle(NULL, 1, -1) !=
             WN_ERR_INVALID_ARGUMENT ||
+        wn_node_media_subtitle_selected(NULL, 1) != -2 ||
         wn_node_media_set_subtitle_delay(NULL, 1, 0) !=
             WN_ERR_INVALID_ARGUMENT ||
         wn_node_media_get_state(NULL, 1, NULL) != WN_ERR_INVALID_ARGUMENT ||

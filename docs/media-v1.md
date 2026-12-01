@@ -1,6 +1,6 @@
 # Media v1 — `<video>` de primera clase y códecs como proveedores
 
-> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5b (audio WASAPI, resampler, reloj maestro), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT) y E8a (controles nativos de video) implementadas. El elemento video, el blob v7, la seccion media, el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) y el sink de audio WASAPI con resampler y reloj de audio (E5b) estan en el arbol. No hay overlay de subtitulos, HDR ni el resto de la fase E8b. Cualquier implementacion que contradiga este documento es un bug, no una variante.
+> **Estado:** Fase A (E3a), E4, E5a, E5a1 (rendimiento), E5a.2 (snapshot one-shot), E5b (audio WASAPI, resampler, reloj maestro), E5c (NV12/P010, shaders YUV y D3D11VA), E7a (parser SRT/WebVTT), E7b (pistas añadidas por el host y overlay de texto) y E8a (controles nativos de video) implementadas. El elemento video, el blob v7, la seccion media, el registro de proveedores, media_null, la superficie wn_node_media_*, el driver de sesion con estados e hilo por sesion, media_test (solo tests), el sink D3D11 RGBA/BGRA y de dos planos NV12/P010, el proveedor real media_mf (Media Foundation, H.264/HEVC, D3D11VA) y el sink de audio WASAPI con resampler y reloj de audio (E5b) estan en el arbol. ASS/PGS, HDR y el resto de la fase E8b siguen fuera. Cualquier implementacion que contradiga este documento es un bug, no una variante.
 >
 > **Plan de ejecución:** `docs/media-roadmap.md` secuencia las olas E5–E8,
 > sus gates y las estimaciones con agentes. Este documento sigue siendo el
@@ -1575,18 +1575,31 @@ pintado: son una capa de presentación con su propio timing.
 | Texto en MKV (SRT embebido) | mismo parser que SRT, cues desde el stream `TEXT` | `media/subtitles/` |
 | Imagen en MKV (PGS) | mismo camino que PGS | proveedor |
 
-- Selección: `wn_node_media_select_subtitle(node, index)` con el índice de
-  `wn_media_stream_info.index`; `-1` apaga. Default: la primera pista de
-  subtítulos marcada como default por el contenedor, o ninguna.
-- Timing: los `pts` de los cues están en el timebase del stream; el runtime
-  los convierte a µs y los compara contra el **mismo reloj maestro** que el
-  vídeo. `subtitle_delay_ms` es una preferencia de sesión (ABI), no del
-  documento.
+- Pistas (E7b): **las añade el host en runtime**, no un `<track>` del
+  documento. La app ya indexa sus sidecars y un `<track>` obligaría a un
+  cambio de blob reservado para otra ola. Se registran con
+  `wn_node_media_add_subtitle(node, ruta, lang, label, is_default)`, se
+  seleccionan con `wn_node_media_select_subtitle(node, index)` (`-1` apaga) y
+  se listan con `wn_node_media_subtitle_count`/`subtitle_selected`. Máximo
+  16 pistas por nodo; el parser es el de E7a y el fichero se carga una vez.
+- Timing: los cues están en µs del timeline. Antes de cada build de la
+  display list el runtime pide la posición con el **mismo reloj maestro** que
+  el presentador (posición audible si el sink es máster, ancla virtual si no)
+  y resuelve el conjunto activo. `subtitle_delay_ms` se aplica en la
+  búsqueda (`position - delay`), no reescribiendo los cues.
 - En `seek`, el índice de cues se re-posiciona por búsqueda binaria; no se
   recorre desde el principio.
-- SRT en el motor de texto: una línea centrada en la parte baja de la caja del
-  vídeo, con un fondo semitransparente opcional (`-1` = sin fondo). Sin estilos
-  por cue, sin posiciones absolutas, sin fuentes embebidas.
+- SRT/VTT en el motor de texto: una caja centrada en la parte baja de la caja
+  de contenido del vídeo, con fondo `0xCC000000`, familia/tamaño/peso y
+  `line-height` de la página (misma vtable `wn_text_ops` y atlas). El texto
+  se ajusta al ancho de la caja; una única línea que no puede partir usa el
+  mismo ellipsis que `text-overflow`. La caja no es un nodo: no entra en el
+  hit test y el vídeo conserva el puntero. Sin `::cue`, sin
+  `line`/`align`/`size`/region de WebVTT y sin fuentes embebidas.
+- Cambio de cue: ABI v8 no tiene slot `cuechange` en `wn_media_event_type`
+  y esta ola no añade structs públicos; el cambio se reporta por el hook
+  interno `wn_view_on_subtitle_change()` (no instalado, documentado en
+  `docs/media-roadmap.md`, E7b).
 - ASS vía libass: el overlay se sube como textura RGBA y se pinta con
   `WN_VIDEO_BATCH_OVERLAY` encima del frame. libass necesita
   HarfBuzz/FreeType, ya perennes.
@@ -1739,8 +1752,9 @@ vtable o un backend falso, y el backend real queda como smoke.
 | `tests/media/media_color_test.c` + `verify_media_color.py` | **E5c**: barras sintéticas NV12 y P010 — BT.709 limited/full, BT.601 limited, BT.2020 limited, rotación 90/180/270, 4 slots de dos planos reutilizados, 100 sondas RGB contra la fuente con tolerancia 3–5 códigos |
 | `tests/media/media_bench.c` | **E5a1/E5c**: banco real 1080p/720p — FPS, decode/upload/import peor, formato, `native_imports`, CPU del proceso, cola/dropped, seek 0→5 s y 5→2 s, forward seek, peor frame de UI, pool de buffers MF; `WN_MEDIA_MF_SOFTWARE=1` para la ruta NV12 software |
 | `tests/media/media_snapshot_test.c` + `verify_media_snapshot.py` | **E5a.2**: snapshot one-shot sin sesión — 0/2/5 s, cajas 320×180/640×∞/sin upscale, aspecto, PTS, frames distintos, 320×180 contra referencia box, errores tipados, 24 leases 24 releases, latencia 1080p/720p |
-| `tests/media/media_frame_test.c` + `verify_media_frames.py` | póster→primer frame→seek→pausa en PNG offscreen; batches de vídeo con textura real; `object-fit` fill/contain/cover |
-| `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8) |
+| `tests/media/media_frame_test.c` + `verify_media_frames.py` | póster→primer frame→seek→pausa en PNG offscreen; batches de vídeo con textura real; `object-fit` fill/contain/cover; **E7b**: caja de cue, texto compuesto, wrap, dos cues solapados, off/on idéntico al vídeo solo y puntero en el vídeo (54 sondas) |
+| `tests/media/subtitles_test.c` | **E7a/E7b**: parser SRT/WebVTT, offsets y seek; set de pistas del host, selección default/off, delay en ambos signos, ventana y firma del conjunto activo, tope de pistas y carga con motivo tipado (211 checks) |
+| `tests/media/media_abi_test.c` | handshake, orden de la cadena, eventos y símbolos públicos (v8); **E7b**: add/count/select/delay/clear, rechazos por nodo y reemplazo de documento (71 checks) |
 | `tests/media/media_blob_test.c` | blob v7: `src = 0` aceptado; src vacío/con esquema, flags, reserved, preload y asociación rechazados |
 | `tests/media/media_layout_test.c` | layout `object-fit` + `300×150` default + póster; ningún batch con `texture == 0` |
 | `tests/media/media_controls_test.c` + `verify_media_controls.py` | **E8**: barra nativa — layout a 960 y 160 px, regiones play/mute/seek/volumen, play/pause real, seek con click/drag y clamp, volumen/mute, Space con foco, sin fall-through al DOM, estados IDLE/ERROR y PNGs 1280×720 + 160×90 |

@@ -286,9 +286,15 @@ typedef void (*wn_event_cb)(void *userdata, const wn_event *event);
  * the audible device position is the master clock, volume/muted apply on the
  * next buffer, and AUDIO_DEVICE_LOST/RESTORED are emitted on device changes.
  * Without a backend or device the engine plays video silently and reports the
- * typed audio state internally (docs/media-v1.md 5). The SRT/WebVTT subtitle
- * parser exists internally, but no track is selectable and there is no
- * overlay.
+ * typed audio state internally (docs/media-v1.md 5).
+ *
+ * Subtitles are host-added SRT/WebVTT sidecars (E7b): the app indexes its
+ * files and registers them per <video> node at runtime, so the blob carries
+ * no <track> and does not change. The engine resolves the active cue set
+ * against the same clock the video uses and paints it as UA text near the
+ * bottom of the video content box; the overlay is not a node and never takes
+ * the pointer. WebVTT line/align/size settings and ::cue styling are not
+ * supported in this phase.
  *
  * Media events are a separate family from wn_event: the fields (state, error,
  * position, duration) are explicit instead of overloading `key`/`target_id`.
@@ -728,10 +734,11 @@ WN_API wn_status wn_app_set_font_family(wn_app *app, const char *family,
  * open/play accept the request and report WN_MEDIA_EVENT_ERROR with
  * WN_MEDIA_UNSUPPORTED_CONTAINER from the next render/tick; nothing pretends
  * to play. set_source replaces the runtime source and returns to IDLE; the
- * document is never modified. Subtitle selection/delay are part of the
- * contract but return WN_ERR_UNSUPPORTED in this phase: the engine parses
- * SRT/WebVTT internally, but no track is exposed or drawn (no overlay yet).
- * A seek while IDLE fixes the start position that the next open honors;
+ * document is never modified. Subtitle sidecars are added by the host at
+ * runtime (wn_node_media_add_subtitle); selecting an index or setting the
+ * delay changes only the presentation and returns WN_OK, while a node with no
+ * tracks accepts -1 (off) and rejects a track index. A seek while IDLE fixes
+ * the start position that the next open honors;
  * position_us alone is never carried from a previous (closed) session.
  *
  * wn_node_media_get_state is a copied struct, never a pointer into the engine,
@@ -765,8 +772,29 @@ WN_API wn_status wn_node_media_set_muted(wn_app *app, wn_node_id node, int muted
 WN_API wn_status wn_node_media_set_loop(wn_app *app, wn_node_id node, int loop);
 WN_API wn_status wn_node_media_set_source(wn_app *app, wn_node_id node,
                                           const char *path_utf8);
+/* E7b subtitle sidecars, additive in ABI v8. path_utf8 is a local SRT or
+ * WebVTT file; NULL/empty is WN_ERR_INVALID_ARGUMENT, an unreadable file is
+ * WN_ERR_IO and a file with no usable cue is WN_ERR_PARSE. lang/label are
+ * copied (either may be NULL) and only describe the track. is_default selects
+ * the track only while nothing is selected. The maximum is 16 tracks per
+ * node (WN_ERR_STATE beyond it). Tracks never alter the document, the blob or
+ * the session; a document replacement clears them like a closed session. */
+WN_API wn_status wn_node_media_add_subtitle(wn_app *app, wn_node_id node,
+                                            const char *path_utf8,
+                                            const char *lang,
+                                            const char *label,
+                                            int is_default);
+WN_API wn_status wn_node_media_clear_subtitles(wn_app *app, wn_node_id node);
+/* >= 0 live track count, -1 for a NULL app, a dead handle or a non-video node. */
+WN_API int wn_node_media_subtitle_count(wn_app *app, wn_node_id node);
+/* track is a 0-based index into the added tracks; -1 turns subtitles off.
+ * An out-of-range index is WN_ERR_INVALID_ARGUMENT. */
 WN_API wn_status wn_node_media_select_subtitle(wn_app *app, wn_node_id node,
-                                               int32_t stream_index);
+                                               int32_t track);
+/* Selected track index, -1 when off, -2 for an invalid node. */
+WN_API int wn_node_media_subtitle_selected(wn_app *app, wn_node_id node);
+/* Positive values delay the cues (position - delay at lookup), negatives
+ * advance them; the cues themselves are never rewritten. */
 WN_API wn_status wn_node_media_set_subtitle_delay(wn_app *app, wn_node_id node,
                                                   int32_t delay_ms);
 WN_API wn_status wn_node_media_get_state(wn_app *app, wn_node_id node,

@@ -25,8 +25,14 @@ void build_text_geometry(wn_core *c, float viewport_w, float viewport_h)
         wn_paint_draw *draw = wn_core_draw_for_item(c, order_index);
         int glyph_first = c->glyph_vertex_count;
         if (draw != NULL) {
-            draw->glyph.first = glyph_first;
-            draw->glyph.clip = item->clip;
+            /* E7b: the subtitle pass records its glyph span on the video item
+             * before this pass; keep that range instead of resetting it, so a
+             * layered replay still draws the cue text after the frame. */
+            if (draw->glyph.count == 0) {
+                draw->glyph.first = glyph_first;
+                draw->glyph.clip = item->clip;
+            }
+            glyph_first = draw->glyph.first;
         }
         if (n->kind != R2_NODE_TEXT) {
             continue;

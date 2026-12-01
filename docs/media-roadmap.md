@@ -17,12 +17,13 @@
 | Providers | `media_null` (always), `media_mf` (Windows, H.264/HEVC best effort), `media_test` (tests only) |
 | Frames | NV12/P010 two-plane upload through a 4-slot ring + YUV shader; BGRA8/RGBA8 fallback; D3D11VA surfaces imported through `ID3D11VideoProcessor`; `wn_video_batch` on D3D11 |
 | Audio | E5b: WASAPI shared sink, linear resampler, audible master clock, device loss/recovery, silent fallback; audio-only still needs an MF audio-only open |
-| Subtitles | E7a: SRT/WebVTT parser + cue index in `media/subtitles/`; no overlay, no ASS/PGS |
+| Subtitles | E7a: SRT/WebVTT parser + cue index; E7b: host-added sidecars, selection/delay and an engine text overlay; no ASS/PGS |
 | Video controls | E8a: engine-painted bar (play/pause, time/duration, seek, mute, volume), pointer drag and Space, disabled/error states; no host overlay |
 | App player | none; `PlaybackCoordinator` + external fallback only |
 
-What is missing is audio, the subtitle overlay and the hardware color path; the
-element, the session contract and the native playback controls are in place.
+What is missing is styled/bitmap subtitles (ASS/PGS) and the HDR path; the
+element, the session contract, audio, the text subtitle overlay and the native
+playback controls are in place.
 
 ## 1.1 Backend decision (2026-11-27)
 
@@ -56,7 +57,7 @@ they are not promises.
 | **E5c** | NV12/P010 planes, YUV shaders, D3D11VA import, rotation | E5a | 1.5–3 d | **DONE** — 1080p 29.9 fps, GPU import ~0.4 ms, software NV12 upload ~1.4 ms typical, color bars BT.601/709/2020 and rotation verified |
 | **E6** | Optional FFmpeg LGPL provider, allowlist load, packaging | E5a/E5c | 3–6 d | MKV/HEVC/AV1 fixture matrix passes with the plugin, and the app still starts without it |
 | **E7a** | SRT/VTT parser, cue index, signed delay, seek lookup | E5b | 0.5 d | **DONE** — deterministic parse of SRT/VTT, offsets and seek lookups gated by the `media` suite; no overlay |
-| **E7b** | Engine overlay with the text renderer, ASS/SSA via libass, PGS bitmap overlay | E7a | 2–4 d | Subtitles follow seek within one frame and styled/bitmap cues render correctly |
+| **E7b** | Host-added SRT/VTT tracks, selection/delay, engine text overlay | E7a | 1–2 d | **DONE** — active cue follows the master clock (audio or virtual), wraps in a UA box, never takes the pointer; ASS/PGS remain in phase D |
 | **E8a** | Native `<video controls>`: layout, hit regions, overlay paint, seek/volume drag, Space | E4/E5a | 1–2 d | **DONE** — engine bar at 1280×720 and 160×90, real seek/volume, disabled/error states, no DOM fall-through |
 | **E8b** | optional HDR/tonemap on D3D11 (wgpu parked) | E5c | 1–2 d | HDR reference frame, or explicitly deferred |
 
@@ -382,22 +383,78 @@ quantisation. `media_mf_smoke` now also decodes the AAC track of
 - Limits: 16 MB per file, whole-file UTF-8 validation, no ASS/PGS, no
   styling, no bidi. WebVTT NOTE/STYLE/REGION blocks count as malformed
   cues. Embedded MKV text tracks and language selection are not wired yet.
-- Evidence: `media/subtitles_test.c` (160 checks: SRT/VTT, BOM/CRLF, ids,
-  tags, overlaps and stable ties, malformed/negative/inverted skips, exact
-  boundaries, positive/negative offsets, seek jumps, file/missing/corrupt/
-  oversized errors and a repeated-load leak gate on the module's live
-  counters). The `media` suite compiles it with `/W4 /WX`.
+- Evidence: `media/subtitles_test.c` (160 checks in E7a, 211 after the
+  E7b track set: SRT/VTT, BOM/CRLF, ids, tags, overlaps and stable ties,
+  malformed/negative/inverted skips, exact boundaries, positive/negative
+  offsets, seek jumps, file/missing/corrupt/oversized errors and a
+  repeated-load leak gate on the module's live counters). The `media` suite
+  compiles it with `/W4 /WX`.
 
-### E7b — overlay (not started)
+### E7b — host-selected tracks and the overlay: DONE (2026-11-30)
 
-- Draw the active set through `wn_text_ops` over the video box, measure
-  with the existing line-height rules and follow the session clock.
-- Needs: one call per render to `wn_subtitles_active(clock_us, delay_us)`,
-  layout of the joined active text, the background box and a re-layout when
-  the active set changes.
-- ASS/SSA via libass (`media_subass.c`, `WN_MEDIA_LIBASS=ON`) and PGS
-  bitmap overlay stay out of E7a.
-- Subtitle menus in the app read the existing `subtitle_tracks` data.
+**Decision: tracks are added by the host at runtime, not parsed from
+`<track>`.** The app already indexes sidecar files in its own database, so the
+engine exposes them as a per-node runtime API. A document-level `<track>`
+would add a section to the blob and force a format change that is already
+queued for other features, without giving the app anything it cannot do
+today. The blob is unchanged in this wave.
+
+API (additive in ABI v8; `include/webnative.h`):
+
+```c
+wn_status wn_node_media_add_subtitle(wn_app *, wn_node_id, const char *path,
+                                     const char *lang, const char *label,
+                                     int is_default);
+wn_status wn_node_media_clear_subtitles(wn_app *, wn_node_id);
+int       wn_node_media_subtitle_count(wn_app *, wn_node_id);
+wn_status wn_node_media_select_subtitle(wn_app *, wn_node_id, int index);
+int       wn_node_media_subtitle_selected(wn_app *, wn_node_id);
+```
+
+- `select_subtitle` (`-1` = off) and `set_subtitle_delay` stop returning
+  `WN_ERR_UNSUPPORTED` and drive the parser. Adds are loaded once
+  (`wn_subtitles_load_file_ex`: IO / parse / memory are typed) and held in a
+  `wn_subtitle_set` (`media/subtitles/tracks.c`, max 16 per node).
+- The view owns one set per `<video>` node, keyed by the opaque node handle.
+  A document replacement clears them like a closed session; the app re-adds
+  its sidecars for the new nodes.
+- **Timing:** before each display-list build the UI thread calls
+  `wn_core_media_position_us()` — the audible position while the audio sink is
+  master, the virtual anchor otherwise — and asks the selected set for the
+  active cues. So the cue boundary uses exactly the clock the presenter used
+  on that tick. `delay_ms` is applied at lookup (`position - delay`), never by
+  rewriting cues.
+- **Event:** ABI v8 has no cuechange slot in `wn_media_event_type` and this
+  wave may not add a public event struct, so a cue change is reported through
+  the internal `wn_view_on_subtitle_change()` hook (`wn_view.h`, not
+  installed). It fires once per resolve when the active set changes, with the
+  composed text and the cue window. A future public event can map it 1:1.
+- **Overlay:** `core/paint/overlay.c:build_subtitles()` paints one box near
+  the bottom of the video content box, centered, with a `0xCC000000`
+  background and the page's own font family/size/weight and line-height
+  through the engine atlas. The box goes to the overlay solid batch (after
+  the frame and the native controls) and the glyphs to the shared glyph
+  stream, so a layered replay still draws them in the right order. Cue text
+  wraps to the box width; a single unbreakable overlong line uses the existing
+  ellipsis.
+- **Not a node:** the overlay has no hit box. `wn_core_node_at()` over the cue
+  still returns the `<video>` and the pointer/router is untouched.
+- Limits: no `::cue` styling, no `line`/`align`/`size`/region from WebVTT, no
+  ASS/SSA (libass, `WN_MEDIA_LIBASS=ON`) and no PGS/VobSub bitmap overlay.
+  Those stay in phase D.
+- Evidence: `subtitles_test` (211 checks: track set, default selection,
+  off, delay both signs, overlap window/signature, track cap, typed load
+  status) plus `media_abi_test` (API, selection, delay, clear, document
+  replacement, symbols) and `media_frame_test` + `verify_media_frames.py`
+  (composed text, glyph/overlay growth, off restores the exact video-only
+  list, pointer stays on the video, PNG probes for text presence, centering,
+  bottom placement, box darkening, wrapping and two overlapping cues).
+
+What a future document-level `<track>` would need on top of this: a blob
+section/flag on the `<video>` record (blob v10), a frontend emission for
+`<track src kind srclang label default>`, loader validation of those paths,
+and mapping document order to the same `add_subtitle` call so the parser,
+selection, timing and overlay stay the only implementation.
 
 ## 9. E8a — native controls (DONE 2026-11-29)
 

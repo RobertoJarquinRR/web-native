@@ -11,7 +11,7 @@ src/runtime/renderer_wgpu.c 2483 wgpu mirror of D3D11; split in M6
 src/runtime/core/wn_core.c 940 builtin, lifecycle and style/geometry overrides; model moved to core/model (M3a)
 src/frontend/src/style/color.rs 1349 frontend color parser; split after the runtime waves
 src/frontend/src/style/cascade.rs 1037 frontend cascade; split after the runtime waves
-src/runtime/wn_app.c 872 standalone app layer; split in M5
+src/runtime/wn_app.c 825 standalone app layer; split in M5
 src/runtime/document/wn_blob.c 992 blob loader/validator; contract, split last
 src/frontend/src/parse/css.rs 988 frontend CSS parser; split after the runtime waves
 src/runtime/text/text_runtime.c 907 text runtime; split in M6 if still over the cap
