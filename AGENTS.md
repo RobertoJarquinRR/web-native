@@ -24,7 +24,8 @@ link or name a host application.
 
 ```powershell
 python tools/cli.py build --emit --no-wgpu
-python tools/cli.py test all --no-wgpu        # full gate
+python tools/cli.py test all --no-wgpu        # correctness gate (deterministic)
+python tools/cli.py test perf --no-wgpu       # wall-clock budgets (may fail on a loaded host)
 python tools/cli.py test suite media --no-wgpu
 python tools/cli.py test suite dynamic --no-wgpu
 python tools/cli.py test suite input --no-wgpu
@@ -59,8 +60,18 @@ it and fail on an unknown or missing entry.
 - Media: all suites, `subtitles_test` 160 checks, pinned blob hashes and the
   dump golden.
 - PNG goldens and visual parity must not drift.
-- `media_thread_test` is timing-sensitive. If it fails once, rerun it; report
-  both results and never hide the failure.
+- `test all` is the correctness lane: it runs every probe exactly once, never
+  retries, and must stay green while another gate compiles on the same host.
+  Structural checks, pixels, blob hashes, check counts and state-machine
+  semantics belong here.
+- `test perf` owns every wall-clock verdict: sustained fps and dropped frames,
+  the upload/seek/close budgets and the UI frame budgets of
+  `media_bench`, `media_perf_test`, `media_thread_test` and
+  `media_mf_smoke`. The probes still print and enforce the same thresholds,
+  single shot, with a report. A perf failure on a loaded machine measures the
+  machine, not the artifact: re-run it on an idle host and report both results.
+- Never add a retry to either lane. A timing-sensitive verdict belongs to
+  `test perf`; a deterministic check stays in `test all`.
 
 ## Hard rules
 

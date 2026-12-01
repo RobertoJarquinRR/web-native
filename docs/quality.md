@@ -120,3 +120,46 @@ Sin argumentos resuelve la merge-base con `origin/main` o `main`, luego
 
 Nunca se sube un techo ni se añade una excepción nueva dentro de una ola de
 refactor: eso requiere una decisión de revisión separada.
+
+
+## Carriles de test: corrección (`test all`) y rendimiento (`test perf`)
+
+El reloj de pared no es una propiedad del artefacto: otra compilación en la
+misma máquina puede perder un frame sin que exista una regresión. Por eso el
+test se parte en dos carriles con contratos distintos:
+
+| Carril | Comando | Qué exige | Determinista |
+|---|---|---|---|
+| Corrección | `python tools/cli.py test all --no-wgpu` | sesión, semántica de hilos, píxeles de controles/color/frames, snapshots, subtítulos, estructura del bench, hashes de blob y conteos de checks | sí: verde con la máquina cargada |
+| Rendimiento | `python tools/cli.py test perf --no-wgpu` | fps sostenido, frames descartados, presupuestos de upload/seek/close y de frame de UI | no: mide la máquina y puede fallar bajo carga |
+
+`test all` corre cada sonda exactamente una vez y no reintenta nada. Las
+verificaciones de reloj de pared que las sondas imprimen se siguen ejecutando
+(una sola vez) y se reportan como `perf-only` cuando fallan, pero no tumban
+este carril; los chequeos estructurales de la misma sonda sí lo tumban.
+
+`test perf` compila y corre las mismas sondas, sin reintentos, y exige cada
+presupuesto y cada etiqueta de la tabla `PERF_BUDGETS` de
+`tools/wn_cli/suites.py`. Imprime una línea por presupuesto con su umbral y el
+veredicto, además de las métricas `[metric]`/`[info]` del binario:
+
+- `media_thread_test`: peor frame de UI <= 16 ms; cierre con lectura bloqueada
+  < 500 ms; espera de detach >= 400 ms y < 700 ms.
+- `media_perf_test`: `upload_ms_last` < 2 ms.
+- `media_bench` (1080p y 720p): `present_fps` >= 29; `dropped_delta` <= 2;
+  seek corto hacia delante < 1500 ms; peor frame de UI <= 16 ms; en la ruta de
+  software, upload típico < 2 ms y peor < 8 ms.
+- `media_mf_smoke`: >= 30 frames decodificados dentro del plazo de 6 s; peor
+  frame de render <= 16 ms.
+
+Cómo leer un fallo de `test perf`: la línea `[perf] ... -> FAIL` nombra el
+presupuesto y las líneas `[metric]`/`[info]` dan el valor medido. Si la
+máquina estaba compilando o con carga, repetir en reposo antes de tratarlo como
+regresión. Nunca se sube un umbral para hacerlo pasar y nunca se añade un
+reintento: un umbral incorrecto se reporta y se cambia en una revisión aparte.
+
+Los fixtures reales de media (`test-h264-aac.mp4`, `bench-1080p.mp4`,
+`bench-720p.mp4`, `av-60s.mp4`) no están en el repo. Por defecto se buscan en
+`%TEMP%/opencode/media-fixtures`; `WN_MEDIA_FIXTURES` apunta a otro
+directorio. Si faltan, las sondas de Media Foundation imprimen `SKIP` en ambos
+carriles.

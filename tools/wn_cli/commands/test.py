@@ -75,6 +75,17 @@ def cmd_suite(args: argparse.Namespace) -> int:
 
 
 
+def cmd_perf(args: argparse.Namespace) -> int:
+    testout.configure(getattr(args, "out_dir", None))
+    suites.set_wgpu_enabled(not args.no_wgpu)
+    try:
+        return suites.run_perf()
+    finally:
+        log_info(objcache.summary())
+        log_info(f"test artifacts: {testout.root()}")
+
+
+
 def cmd_unit(args: argparse.Namespace) -> int:
     log_step("unit suite 1/2: frontend-rust tests")
     frontend.cmd_test(argparse.Namespace())
@@ -107,7 +118,9 @@ def register_subcommands(subparsers: argparse._SubParsersAction) -> None:
     p_test = subparsers.add_parser("test", help="Run unified repository test suites")
     test_sub = p_test.add_subparsers(dest="test_cmd", required=True)
 
-    p_all = test_sub.add_parser("all", help="Run all frontend, ABI, and runtime verification suites")
+    p_all = test_sub.add_parser(
+        "all",
+        help="Run every correctness suite; wall-clock budgets are reported, not gated")
     p_all.add_argument("--config", choices=["Release", "Debug"], default="Release")
     p_all.add_argument("--skip-visual", action="store_true", help="Skip visual pixel verification")
     p_all.add_argument("--no-wgpu", action="store_true",
@@ -117,6 +130,17 @@ def register_subcommands(subparsers: argparse._SubParsersAction) -> None:
                             "or %%TEMP%%/wn-tests; a unique run-<pid>-<n> directory "
                             "is created inside it and printed at the end)")
     p_all.set_defaults(func=cmd_all)
+
+    p_perf = test_sub.add_parser(
+        "perf",
+        help="Run wall-clock budgets (sustained fps, upload, UI frame); may fail on a loaded machine")
+    p_perf.add_argument("--no-wgpu", action="store_true",
+                        help="Skip the wgpu-native backend (must match the build switch)")
+    p_perf.add_argument("--out-dir", default=None,
+                        help="Base directory for test artifacts (default: WN_TEST_OUT "
+                             "or %%TEMP%%/wn-tests; a unique run-<pid>-<n> directory "
+                             "is created inside it and printed at the end)")
+    p_perf.set_defaults(func=cmd_perf)
 
     p_unit = test_sub.add_parser("unit", help="Run fast headless tests (cargo test + ctest)")
     p_unit.add_argument("--config", choices=["Release", "Debug"], default="Release")
