@@ -2409,7 +2409,7 @@ def run_layout_conformance() -> int:
     # (174 -> 175) without touching core/layout.
     _expect(
         text,
-        ["layout conformance: 175/180 passed, 1102 skipped, 5 failed"],
+        ["layout conformance: 196/201 passed, 1081 skipped, 5 failed"],
         "layout conformance score",
     )
     log_info(f"layout conformance: report written to {out / 'report.md'}")
