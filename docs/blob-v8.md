@@ -1,9 +1,10 @@
 # Blob v8: modelo de clases
 
-> **v9 sustituye la cabecera de versión.** El formato de clases de este
-> documento sigue vigente, pero un lector v9 rechaza un blob v8 con
-> `WN_BLOB_ERROR_VERSION_V8`. v9 añade las cajas `min/max` al registro de nodo
-> (308 -> 372 bytes): ver [`blob-v9.md`](blob-v9.md).
+> **v10 sustituye la cabecera de versión.** El formato de clases de este
+> documento sigue vigente, pero un lector v10 rechaza un v8 con
+> `WN_BLOB_ERROR_VERSION_V8`. v9 añadió las cajas `min/max` (308 -> 372) y
+> v10 el relleno, `aspect-ratio` y `calc()` (372 -> 404): ver
+> [`blob-v9.md`](blob-v9.md) y [`blob-v10.md`](blob-v10.md).
 >
 > **Estado: paso 2 (cascada aplicada).** El compilador emite las tres secciones,
 > el runtime las valida y las guarda, y ahora **aplica las reglas cuando el host

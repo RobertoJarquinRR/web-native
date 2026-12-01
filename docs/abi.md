@@ -177,7 +177,8 @@ Máscara de `wn_node_reset_style`: `WN_STYLE_TEXT_COLOR` 0x01,
 
 ### Media y `<video>` (v8)
 
-`<video>` es un elemento de primera clase: blob v7 `kind = 6` más la sección
+`<video>` es un elemento de primera clase: `kind = 6` más la sección
+`media` que nació en blob v7 (el documento va por v10 y la sección no cambió)
 opcional 7. El documento declara intención (`src`, `poster`, `controls`,
 `autoplay`, `loop`, `muted`, `preload`); el estado de reproducción vive en el
 core, nunca en el `.wnui`.
@@ -541,12 +542,12 @@ private static partial nint wn_node_get_value(nint app, ulong node);
   estado con otras propiedades, o con el estado en un compuesto ancestro
   (`.card:hover .label`), se diagnostica y no se compila.
 - `scroll_into_view` es vertical y mueve solo el ancestro scrollable más cercano.
-- `<video>` (blob v7) pinta póster/placeholder y, con un proveedor real, el
-  último frame RGBA subido al sink D3D11; expone la ABI de media y el driver de
-  sesión inline. No hay decodificador real, audio, subtítulos, reloj de audio ni
-  controles del motor; `open` sin proveedor real acaba en
-  `WN_MEDIA_EVENT_ERROR` (media_null) y un proveedor registrado decide el
-  resultado con `probe`/`open`.
+- `<video>` pinta póster/placeholder y, con Media Foundation, frames
+  NV12/P010 o BGRA subidos al sink D3D11; expone la ABI de media, el audio
+  WASAPI, los subtítulos del host y la barra nativa. `open` sin proveedor real
+  acaba en `WN_MEDIA_EVENT_ERROR` (media_null) y un proveedor registrado decide
+  el resultado con `probe`/`open`. Los límites están en
+  [`limitations.md`](limitations.md).
 - Sin virtualización, culling de sólidos, accesibilidad/UIA, DPI/multi-monitor
   ni cross-platform todavía.
 - Sin path offscreen en la ABI (sigue en `runtime_r2.exe --render/--states`).

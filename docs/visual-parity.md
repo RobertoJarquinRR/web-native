@@ -287,7 +287,7 @@ El reporte incluye el overlay y las métricas por región para no adivinar.
 ## 11. Relación con otros documentos
 
 - `docs/metrics.md` — presupuesto de tamaño/CPU; este benchmark no lo duplica.
-- `benchmarks/frontend-parity/SPEC.md` — paridad semántica del IR, que sigue
+- `archive/benchmarks-r1/SPEC.md` — paridad semántica del IR, que sigue
   siendo el primer gate. Visual sin IR correcto no significa nada.
 - `docs/support.md` — limitaciones que explican diferencias esperadas
   (sombras, `line-height`, `text-align`, `opacity`).

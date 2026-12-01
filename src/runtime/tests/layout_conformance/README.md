@@ -17,11 +17,11 @@ The run compiles one runtime, translates the vendored corpus, writes
 long as the accounting is complete. The stable line a gate can pin is:
 
 ```
-layout conformance: 104/180 passed, 1102 skipped, 76 failed
+layout conformance: 196/201 passed, 1081 skipped, 5 failed
 ```
 
-(the numbers above are the baseline at the commit that introduced the corpus;
-they are recomputed on every run and are not hard-coded in the gate).
+(those numbers are the current ratchet, pinned by `tools/wn_cli/suites.py`;
+the run recomputes them and the gate fails if the score drops).
 
 ## Corpus
 

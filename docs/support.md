@@ -28,7 +28,7 @@ Leyenda:
 | IME (IMM32, una línea)  | eventos v7 + `wn_ime_ops`  | Parcial: composición/commit/cancel con backend falso; smoke manual Win32 pendiente |
 | ABI C                   | `WN_ABI_VERSION 8`         | ✅ standalone + embedded |
 | Estados CSS             | sección `states` del blob  | ✅ hover/press/focus/disabled (color; `disabled` en HTML siembra el bit) |
-| Media (`<video>`)       | blob v7 + `WN_MEDIA_ABI_VERSION 1` | Parcial: nodo, layout, póster/placeholder/frame RGBA, registro, `media_null`, driver de sesión inline y `media_test` (tests); sin decodificador real, audio ni subtítulos (E5) |
+| Media (`<video>`)       | blob v10 + `WN_MEDIA_ABI_VERSION 1` | ✅ nodo, layout, póster/frame, Media Foundation, audio WASAPI, subtítulos SRT/VTT del host y barra nativa; los límites están en `limitations.md` |
 
 ## HTML
 
@@ -37,7 +37,7 @@ Leyenda:
 | `html`, `head`, `body`, `div`, `span`, `p`, `h1`–`h6`        | Sí       | Sí      | Sí  | base                |
 | `button`                                                     | Sí       | Sí      | Sí  | estado por `data-*` |
 | `img` local                                                  | Sí       | Parcial | Sí  | WIC; sin red        |
-| `video` local (blob v7, ABI v8)                              | Sí       | No      | Sí  | nodo reemplazado, póster/placeholder/frame RGBA, `object-fit`, 300×150 por defecto, `src` opcional (nodo del host, `src=0`); sin decodificador real, audio ni subtítulos (E5) |
+| `video` local (blob v10, ABI 8)                              | Sí       | No      | Sí  | nodo reemplazado, póster/placeholder/frame, `object-fit`, 300×150 por defecto, `src` opcional (nodo del host, `src=0`), MF/WASAPI y subtítulos del host |
 | `ul`, `ol`, `li`                                             | Sí       | Sí      | Sí  | listas estáticas    |
 | `link` stylesheet, `style`                                   | Sí       | Sí      | Sí  | CSS local           |
 | `input type="text"`                                          | Pilot v3 | warning | Sí  | UTF-8 en edición; IME en runtime (no cambia el blob) |
@@ -92,7 +92,7 @@ Atributos: `id`, `class`, `style`, `data-hover`, `data-press`,
 | `calc()`                                  | Sí (v10) | No      | Sí      | suma lineal de px/% y una unidad relativa; `*` y `/` sólo por un número; sin producto de longitudes |
 | `min()`, `max()`, `clamp()`               | No       | No      | No      | diferido; fase aparte                                                                          |
 | `font-face`, web fonts                    | No       | No      | No      | no-goal                                                                                       |
-| gradientes                                | No       | No      | No      | fuera del subset                                                                              |
+| gradientes                                | Sí (v10) | No      | Sí      | lineal/radial, hasta 8 stops; fuera del subset v1 (se diagnostican)                           |
 
 ## CSS: bordes, radius y sombras
 
@@ -102,7 +102,7 @@ Atributos: `id`, `class`, `style`, `data-hover`, `data-press`,
 | `border-radius`                                          | Pilot v3 | warning | Sí (v1) | uniforme; per-corner v1 no                                            |
 | `box-shadow`                                             | Pilot v3 | warning | Sí (v1) | primera sombra no-inset; blur aproximado                              |
 | `em`, `rem`, `vh`, `vw`                                  | Pilot v3 | warning | Parcial | el frontend resuelve px en build; el runtime no re-resuelve al resize |
-| `@media`, `@font-face`                                   | No       | No      | No      | fuera del subset                                                      |
+| `@media`, `@font-face`                                   | No       | No      | No      | fuera del subset; el parser descarta el bloque                         |
 
 ## Runtime y ABI
 
@@ -176,12 +176,12 @@ medir hay que restaurar el runner en Python (sin `.ps1`). Detalle y entorno en
 
 | Frontend   | Rol                                 | Alcance                                          |
 | ---------- | ----------------------------------- | ------------------------------------------------ |
-| **Rust**   | canónico / producción               | subset v1 + pilot v2/v3                          |
+| **Rust**   | canónico / producción               | subset v1 + pilot v2/v3 + v4/v5/v10              |
 | **Python** | oráculo v1                          | paridad y goldens; no sigue features nuevas      |
-| **C++**    | referencia de paridad **congelada** | fixtures de `benchmarks/frontend-parity/SPEC.md` |
-| **C#**     | referencia de paridad **congelada** | fixtures de `benchmarks/frontend-parity/SPEC.md` |
+| **C++**    | referencia de paridad **congelada** | fixtures de `archive/benchmarks-r1/SPEC.md`      |
+| **C#**     | referencia de paridad **congelada** | fixtures de `archive/benchmarks-r1/SPEC.md`      |
 
-La paridad byte-idéntica se mide contra `benchmarks/frontend-parity/SPEC.md`.
+La paridad byte-idéntica se midió contra `archive/benchmarks-r1/SPEC.md`.
 C++/C# quedan **congelados** en ese subset: las features nuevas de Rust no les
 obligan a actualizarse. Si el SPEC cambia, se decide explícitamente si se
 actualizan o se quedan fuera del subset actual. Snapshot de resultados en

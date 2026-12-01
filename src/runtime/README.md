@@ -1,12 +1,13 @@
 # Runtime C (R2)
 
 Motor de UI nativa de WebNative. Carga un documento `.wnui`, calcula layout,
-estado y pintado en runtime y lo presenta con D3D11 o wgpu-native. No contiene
-parser HTML/CSS: el documento compilado es la única entrada.
+estado y pintado en runtime y lo presenta con D3D11 (producto) o wgpu-native
+(parkeado). No contiene parser HTML/CSS: el documento compilado es la única
+entrada.
 
 ## Documento
 
-El contrato es el blob `.wnui` v7. El frontend Rust lo produce con
+El contrato es el blob `.wnui` **v10**. El frontend Rust lo produce con
 `frontend-rust --emit-blob`; el formato y la vista de debug están en
 [`docs/wnui-format.md`](../../docs/wnui-format.md) y
 [`src/frontend/README.md`](../frontend/README.md).
@@ -20,6 +21,9 @@ El contrato es el blob `.wnui` v7. El frontend Rust lo produce con
   conserva el renderer.
 - Los documentos están reference-counted (`retain`/`release`/`destroy`). El
   builtin tiene refcount estático.
+- El registro de nodo mide **404 bytes** (v10: máscara de clases, `min/max`,
+  relleno de 24 B, `aspect-ratio` y `calc_flags`). El formato vigente está en
+  [`docs/blob-v10.md`](../../docs/blob-v10.md); v8 y v9 son históricos.
 
 El builtin del runtime es `generated/builtin.wnui` embebido como
 `generated/builtin_blob.h` (array de bytes). `wn_document_builtin()` lo parsea
@@ -37,48 +41,66 @@ python tools\cli.py runtime emit     # solo el blob y el header embebido
 
 ```
 src/runtime/
-  runtime_r2.c        host standalone: CLI, documento y dispatch (módulos en tools/runtime/)
-  wn_view.c/.h        API embedded: crear/destruir, cargar, eventos, render, readback
-  wn_app.c/.h         capa de app sobre wn_view (documento, input, focus)
+  runtime_r2.c        CLI y dispatch (módulos en tools/runtime/)
+  tools/runtime/      state, support, render, report, fixtures, states, window, demos
+  tools/wn_dump.c     wnui-dump: proyección de debug del blob (no contrato)
+  view/               API embedded (wn_view_*): api, lifecycle, node, input,
+                      render, media y subtitles
+  wn_view.h           ABI embedded
+  wn_app.c            capa standalone sobre wn_view
+  wn_app_nodes.c      setters por nodo de la ABI standalone
+  wn_app_media.c      forwards de subtítulos
+  wn_class_api.c      ABI de la cascada de clases v8
   host_win32.c        ventana Win32, WndProc, timers, DPI básico
-  renderer/d3d11/     backend D3D11 (por defecto en Windows): internal.h,
-                      renderer.c, device.c, pipelines.c, images.c, text.c,
-                      video.c, video_import.c, layers.c, draw.c, render.c,
-                      readback.c
-  renderer_wgpu.c     backend wgpu-native (D3D12/Vulkan/Metal)
+  media_composition.c registro de los proveedores compilados
+  wn_clipboard.c      backends de clipboard (Windows / memoria)
+  renderer/d3d11/     backend D3D11: internal.h, renderer.c, device.c,
+                      pipelines.c, images.c, text.c, video.c, video_import.c,
+                      layers.c, draw.c, render.c, readback.c
+  renderer_wgpu.c     backend wgpu-native (parkeado)
   renderer_wgpu_stub.c stub cuando se compila con WN_WGPU=OFF
   wn_renderer.h       vtable de renderer
-  wn_ime.h            vtable de IME (focus/blur/cancel, caret y ventana de candidatos)
-  wn_media.h          registro de proveedores, prioridades y media_null (interno)  wn_core.h           tipos del core (UiNode, handles, eventos)
+  wn_ime.h            vtable de IME (focus/blur/cancel, caret y candidatos)
+  wn_media.h          registro de proveedores, prioridades y media_null
+  wn_core.h           tipos del core (UiNode, handles, eventos)
   wn_common.c         errores thread-local, utilidades
   core/
-    wn_core.c         documento -> arena mutable, names/classes, dirty flag
-    layout.c          block/flex/grid, scroll, imágenes, texto
-    kind_ops.c/.h     tabla de capacidades por tipo de nodo (auto-size, intrínseco, hijos)
-    paint.c           paint items ordenados (clip, capa, transform, opacidad) + batches
+    wn_core.c         documento -> arena mutable, builtin, lifecycle, overrides
+    model/            arena, handles, estado, texto, dirty, geometría,
+                      clases (class*.c) y tokens (token*.c)
+    layout.c          entrada del pase de layout
+    layout/           block, flex, grid, absolute, clip, hierarchy, layers
+    kind_ops.c/.h     tabla de capacidades por tipo de nodo
+    paint.c           pasadas, overlay E8 y display list
+    paint/            state, primitives, glyphs, clip, overlay, gradient
     scroll.c/.h       servicio x/y: clamp, aplicar y relayout (X reservado)
-    input.c           editor de una línea: caret, selección, clipboard
-    hit_test.c        hover/press/selected, click/doble click, wheel
+    input/            state, text_edit, keys, ime, clipboard, paint
+    hit_test.c        máquina del puntero, click/doble click, wheel
+    hit/              nodes, geometry
+    size_override.c   override porcentual de tamaño (ABI 8)
   document/
     wn_blob.c         loader del .wnui (archivo y memoria)
-    wn_blob.h         estructuras on-disk (incluye WnBlobMediaRecord v7)
-    wn_document_format.h   UiNode/UiInput internos
-    wn_document_internal.h refcount y storage del documento
+    wn_blob_v10.c     fill/stops/aspect/calc
+    wn_document_classes.c  CLASSES/RULES y máscara por nodo
+    wn_document_tokens.c   tabla TOKENS de solo lectura
+    wn_blob_map.c     mapeo de archivo
+    wn_blob_error.c   errores tipados del loader
+    wn_blob.h         estructuras on-disk (v10)
   media/
-    media_registry.c  cadena de proveedores, orden, handshake de plugins
-    media_null.c      proveedor nulo siempre presente, nunca acierta
-    media_mf.c        proveedor Media Foundation (Windows, E5a)
-    media_mf.h        vtable interna del proveedor MF
-    media_core.c      estado por nodo <video>, win_node_media_*, hilo de sesión
-    media_controls.c/.h  controles nativos de <video> (E8)
-    subtitles/        parser SRT/WebVTT: parse/index/io/pool/api
+    media_registry.c  cadena de proveedores y prioridades
+    media_null.c      proveedor nulo, siempre presente
+    media_core.c      API media del core: consultas, eventos y transporte
+    media_controls.h  contrato interno de la barra nativa
+    session/          session, worker, clock, node_media
+    mf/               provider, decoder, formats, snapshot, audio
+    controls/         layout, paint, state, input
+    audio/            audio_session, audio_convert, audio_wasapi(*)
+    subtitles/        parse, index, io, pool, api, tracks
   text/
     wn_text.h         vtable: measure, shape, rasterize
     text_directwrite.cpp backend Windows
     text_runtime.c    instancia única, familias genéricas
     text_atlas.c      atlas dinámico y caché de glifos/runs
-  tools/
-    wn_dump.c         wnui-dump: proyección de debug del blob (no contrato)
 ```
 
 ## Flujo por frame
@@ -116,7 +138,7 @@ selección/caret de un input, texto o imagen sobre fondo).
   documento) y `WN_MAX_PAINT_LAYERS` (65536). El pool wgpu/D3D11 se indexa por
   profundidad, no por cantidad de grupos hermanos.
 
-### Video (blob v7, ABI v8)
+### Video (blob v10, ABI 8)
 
 `<video>` es `kind == 6`, una hoja reemplazada con caja propia. La intención
 (`src`, `poster`, `controls`, `autoplay`, `loop`, `muted`, `preload`) viaja en la
@@ -127,20 +149,24 @@ por la misma ruta de imagen (cache WIC por ruta). Sin póster se pinta un
 placeholder neutro `#232A36`, no un frame falso ni controles.
 
 `media_null` está siempre al final de la cadena y nunca acierta. En Windows el
-build de producto registra además `media_mf` (Media Foundation): probe/open con
-`MFCreateSourceReaderFromURL`, solo el primer stream de vídeo, salida RGB32
-convertida a RGBA8 y el sink D3D11 existente. MP4/MOV con H.264 es el camino
-soportado; HEVC/MKV dependen del códec/edición de Windows y fallan con
-`WN_MEDIA_UNSUPPORTED_*` (la cadena acaba en `media_null`, nunca en crash).
-Audio no se abre hasta E5b; NV12/rotación/HDR son E5c/E8.
+build de producto registra además `media/mf/` (Media Foundation):
+`MFCreateSourceReaderFromURL`, el primer stream de vídeo y el primero de audio
+del mismo reader, salida NV12/P010 con shaders YUV (o RGB32/BGRA como reserva),
+import D3D11VA cuando está disponible y el sink D3D11 existente. MP4/MOV con
+H.264 es el camino soportado; HEVC/MKV dependen del códec/edición de Windows y
+fallan con `WN_MEDIA_UNSUPPORTED_*` (la cadena acaba en `media_null`, nunca en
+crash). El audio sale por WASAPI (`media/audio/`) con resampler y reloj
+audible. Siguen fuera fullscreen, PiP, velocidad, HDR/tonemap y los archivos de
+solo audio, que el proveedor MF no abre.
 
 La sesión corre en **un hilo de media por sesión** (`WN_MEDIA_THREADS=1` en
 CMake; las suites directas usan el modo inline determinista). El hilo de UI solo
 drena eventos, mantiene el reloj y sube como máximo un frame por nodo y render.
 `close` espera como máximo 500 ms y desasocia el worker si el proveedor se
 bloquea (`wn_media_thread_leaks`). `media_test` (solo tests) sigue generando
-frames RGBA deterministas. El contrato completo y los límites están en
-`docs/media-v1.md` y `docs/media-roadmap.md`.
+frames RGBA deterministas. El contrato completo está en
+[`docs/media-v1.md`](../../docs/media-v1.md) y los límites cerrados en
+[`docs/limitations.md`](../../docs/limitations.md).
 
 ### Position (blob v4)
 
@@ -254,7 +280,7 @@ más cercano (`450`→400, `550`→500), no la preferencia 400–500 de CSS Font
 No se fuerza síntesis: si la familia no trae ese peso (p. ej. `500` en Segoe UI),
 DirectWrite puede simular bold o medir/shapear con la cara vecina real. La
 medición, el layout de líneas y el atlas incluyen el peso
-en su clave de cache. Los inputs se editan en `core/input.c` y su spec (`value`,
+en su clave de cache. Los inputs se editan en `core/input/` y su spec (`value`,
 `placeholder`, `max_length`, `password`) llega en la sección `inputs` del blob.
 
 ### IME (ABI v7)
@@ -316,8 +342,8 @@ Dos modos, un core:
 | Render | automático | `wn_view_render()` a demanda |
 
 La ABI pública está en [`include/webnative.h`](../../include/webnative.h)
-(v6: handles estables, estado por nodo, getters, input, refcount). El detalle
-está en [`docs/abi.md`](../../docs/abi.md).
+(ABI 8: handles estables, estado por nodo, overrides, clases, tokens y media).
+El detalle está en [`docs/abi.md`](../../docs/abi.md).
 
 ## Tests
 
@@ -341,7 +367,9 @@ Suites de `tools/wn_cli/suites.py`:
 | `offscreen` | readback y caché de imágenes, D3D11 vs wgpu |
 | `text` | medición DirectWrite, atlas, wrapping, documento |
 | `blob` | loader, builtin vs archivo, píxeles; invariante `max=0` |
+| `media` | MF, sesión, audio, subtítulos, controles, color y snapshot |
 | `dump` | `wnui-dump` texto/JSON, golden y errores de archivo |
+| `layout_conformance` | corpus Taffy; marcador fijado en 196/201 |
 
 El gate primario del documento es el suite `blob`: el `app.wnui` canónico debe
 mantener su SHA-256 y renderizar idéntico al builtin. `wnui-dump` es una

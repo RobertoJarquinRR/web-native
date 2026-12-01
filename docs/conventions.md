@@ -20,14 +20,14 @@
    que pasen benchmarks nuevos; se crea otro experimento.
 2. `src/` contiene la versión canónica y viva de cada capa.
 3. Todo contrato entre capas vive en un archivo versionado
-   (`src/ir/schema.json`, `benchmarks/frontend-parity/SPEC.md`).
+   (`src/ir/schema.json`, `archive/benchmarks-r1/SPEC.md`).
 4. La entrada canónica de build/run/test/bench es `python tools/cli.py`
    (`wn-cli`); no se añaden orquestadores `.ps1` nuevos. Las compilaciones
    sueltas de `cl.exe` (probes, harnesses) deben escribir objetos y binarios en
    `%TEMP%` con `/Fo` y `/Fe`; la raíz del repo no es un directorio de build.
 5. Los resultados de benchmarks se guardan en `results/` con fecha y versión.
 6. Los frontends C++ y C# son **referencias de paridad congeladas** en
-   `benchmarks/frontend-parity/SPEC.md` y viven en `archive/frontends-legacy/`.
+   `archive/benchmarks-r1/SPEC.md` y viven en `archive/frontends-legacy/`.
    No se actualizan con features nuevas de Rust; un cambio del SPEC decide si
    se actualizan o quedan fuera del subset.
 7. Un probe o harness temporal que descubra un contrato o un bug se convierte

@@ -17,10 +17,10 @@ Principios:
 - [ ] Elegir versión **semver** `vX.Y.Z`; pre-1.0 mientras la API no sea estable.
 - [ ] Confirmar que `wn_version()` devuelve exactamente `X.Y.Z`
       (`src/runtime/wn_common.c`; hoy `0.1.0`).
-- [ ] Confirmar `WN_ABI_VERSION` (`include/webnative.h`; hoy `7`) y que el bump,
+- [ ] Confirmar `WN_ABI_VERSION` (`include/webnative.h`; hoy `8`) y que el bump,
       si lo hay, está justificado y documentado en `docs/abi.md`.
 - [ ] Declarar en las notas: versión de subset (`v1`), schema de UI tree
-      (`/1`, `/2`, `/3`, o el nuevo), y versión de `benchmarks/frontend-parity/SPEC.md`.
+      (`/1`, `/2`, `/3`, o el nuevo), y versión de `archive/benchmarks-r1/SPEC.md`.
 - [ ] Revisar que `docs/roadmap.md` refleja el estado real (hecho / en curso /
       pendiente) y que los docs nuevos (`e8-css-extensions`, `visual-parity`,
       `release-checklist`) están enlazados donde toca.
@@ -74,8 +74,7 @@ Construir y conservar (nombres reales del repo):
 | `build/release/embedded.exe`              | `python tools\cli.py build`      | Demo embedded (ABI v8)                          |
 | `build/release/webnative.dll` (+ `.lib`)  | `python tools\cli.py build`      | Motor como DLL (ABI C)                          |
 | `src/runtime/build/release/abi_smoke.exe` | `python tools\cli.py build`      | Smoke de la ABI                                 |
-| `include/webnative.h`                     | repo                             | Contrato C v7 (SDK)                             |
-| `src/ir/schema.json`                      | repo                             | Contrato del display list                       |
+| `include/webnative.h`                     | repo                             | Contrato C 8 (SDK)                              |
 
 - [ ] Build reproducible desde el tag: `python tools\cli.py build` (R1 queda
       archivado en `archive/r1-static/` y no se compila).
@@ -96,21 +95,23 @@ y se declara):
 # Frontend Rust + ABI (header C17/C++17, smoke) + CTest
 python tools\cli.py test unit
 
-# Aceptación completa: ABI, CTest, layout, render, estados y texto (69/69)
+# Aceptación completa: 12 suites (Rust, ABI, css, fidelity, dynamic, input,
+# offscreen, text, blob, media, dump, layout conformance)
 python tools\cli.py test all
 
 # Piloto: emite, compila y verifica pilot-media-library
 python tools\cli.py bench pilot
 ```
 
-- [ ] R2 **69/69**.
-- [ ] `python tools\cli.py test all` encadena Rust, ABI, **CSS 52/52**,
-      **fidelity 23/23**, **abi_v6 19**, **dynamic 61/61**, **input 83 + 118/118**,
-      **text**, **blob**, **offscreen** (d3d11 vs wgpu) y **dump** (10/10 suites).
-- [ ] Los diecisiete blobs fijados (canonical/input/fidelity/pilot/dynamic/cache,
-      css_card/css_control/css_none, opacity/opacity_deep, position,
-      fixed/sticky/zitem, z y state)
-      coinciden con `PINNED_BLOBS`; un byte de diferencia falla el build.
+- [ ] Runtime verify verde: ABI, CTest, layout, render, estados y texto.
+- [ ] `python tools\cli.py test all` encadena las 12 suites sin fallar; cada
+      una imprime sus checks y el gate compara el texto esperado.
+- [ ] Conformidad de layout en el marcador fijado: **196/201** (1081 skipped,
+      5 failed).
+- [ ] Los veinte blobs fijados de `PINNED_BLOBS` (canonical/input/fidelity/
+      pilot/dynamic/cache, css_card/css_control/css_none, media_controls,
+      opacity/opacity_deep, position, fixed/sticky/zitem, z, state, state_ext y
+      media) coinciden; un byte de diferencia falla el gate.
 - [ ] Piloto (`python tools\cli.py bench pilot`) y su `verify.py` verdes.
 - [ ] Blob: `wn-cli test suite blob` da 28/28 rects y 100.00% de píxeles
       exactos contra el documento builtin, más el caso de input.
@@ -174,7 +175,7 @@ Estado real según `docs/support.md`; no prometer lo que no hay:
 | IME / i18n    | IME IMM32 de una línea (composición/commit/cancel); sin TSF, bidi, CJK fuera del IME ni emoji                        |
 | DPI           | System-aware básico; sin `WM_DPICHANGED` ni multi-monitor                                                                 |
 | Texto         | Shape/raster/medición en runtime (DirectWrite); `font-weight`, `line-height`, `text-align`; sin wrapping todavía |
-| CSS           | `position: relative/absolute/fixed/sticky` (blob v4, enum extendido) con insets px/%/auto (incluido el shorthand `inset`) y `z-index` + stacking contexts (blob v5, también ítems flex/grid static) + estados CSS (blob v7, ABI v7); sin `transform`, `transition`, `animation`, `float`; borders/radius uniformes; una sombra no-inset |
+| CSS           | `position: relative/absolute/fixed/sticky` (blob v4, enum extendido) con insets px/%/auto (incluido el shorthand `inset`) y `z-index` + stacking contexts (blob v5, también ítems flex/grid static) + estados CSS (blob v6, ABI 8); sin `transform`, `transition`, `animation`, `float`; borders/radius uniformes; una sombra no-inset |
 | Layout        | Sin virtualización/culling; grids con `repeat(auto-fill, px)` pilot                                                       |
 | Host          | Una ventana por app; sin tray, diálogos, notificaciones ni drag & drop                                                    |
 | Renderer      | wgpu/D3D12 por defecto; D3D11 en curso; WARP lento y con RSS alto                                                         |

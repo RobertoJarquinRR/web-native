@@ -69,10 +69,11 @@ El texto no se hornea: el documento lleva cadena, familia, tamaño, peso y
 
 | Módulo | Responsabilidad |
 |---|---|
-| `core/layout.c` | flujo block/flex/grid, relative offsets y segunda pasada absolute |
+| `core/layout.c` + `core/layout/` | flujo block/flex/grid, absolute/fixed/sticky, clip, jerarquía y capas |
 | `core/kind_ops.c` | tabla por tipo de nodo: auto-size, intrínseco y layout de hijos |
 | `core/scroll.c` | servicio x/y: clamp, aplicar y relayout; X reservado |
-| `core/paint.c` | paint items ordenados (clip, capa, transform, opacidad) y batches |
+| `core/paint.c` + `core/paint/` | paint items ordenados (clip, capa, transform, opacidad), glifos, gradientes y batches |
+| `core/model/` | arena, handles, estado, clases v8, tokens v10 y overrides |
 | `text/wn_text.h` | contrato: `measure`, `shape`, `rasterize` |
 | `text/text_directwrite.cpp` | backend Windows (caras, avances, cobertura gris) |
 | `text/text_runtime.c` | instancia única, familias genéricas, bloque de línea compartido |
@@ -88,7 +89,9 @@ el mismo loader (`wn_document_load_blob_memory`).
 ### Documento compilado (`.wnui`)
 
 El árbol se serializa a un blob v10: cabecera de 32 bytes (`WNUI`, versión 10) y
-secciones de nodos, nombres, strings, inputs, states, text_extras y media. Cada nodo mide 372 bytes (máscara de clases + min/max-width/height) e
+secciones de nodos, nombres, strings, inputs, states, text_extras, media,
+class/rules/tokens y stops. Cada nodo mide **404 bytes** (máscara de clases,
+cajas `min/max-width/height`, relleno de 24 B, `aspect-ratio` y `calc_flags`) e
 incluye `position` + `inset[4]`/`inset_mask` (relative/absolute) y `z_index`
 (sentinel INT32_MIN = auto). No hay glifos,
 runs, atlas ni piscina ASCII: el texto de los inputs también lo shapea el
@@ -121,7 +124,7 @@ emite `display_list.json`. Solo queda el nombre en el histórico.
 ```
 src/
   frontend/            canónico en Rust (Cargo.toml, src/, tests/)
-  runtime/             motor (core/, document/, text/) + ABI + renderers
+  runtime/             motor (core/, document/, media/, view/, text/) + ABI + renderers
   ir/                  histórico del IR retirado (no producción)
 tools/
   cli.py + wn_cli/     wn-cli (build/run/test/bench/setup)
