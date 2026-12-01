@@ -78,162 +78,84 @@ static const char *kShapeShaderWGSL =
  * constant buffer (params, axis, 8 float4 positions, 8 float4 colours).
  * Straight sRGB with premultiplied alpha, the CSS default. */
 static const char *kGradientShaderWGSL =
-    "struct GradientParams {
-"
-    "  params: vec4<f32>,
-"
-    "  axis: vec4<f32>,
-"
-    "  stop_pos: array<vec4<f32>, 8>,
-"
-    "  stop_rgba: array<vec4<f32>, 8>,
-"
-    "};
-"
-    "@group(0) @binding(0) var<uniform> g: GradientParams;
-"
-    "
-"
-    "struct VSOut {
-"
-    "  @builtin(position) position: vec4<f32>,
-"
-    "  @location(0) color: vec4<f32>,
-"
-    "  @location(1) rect: vec4<f32>,
-"
-    "  @location(2) params: vec4<f32>,
-"
-    "};
-"
-    "
-"
-    "@vertex
-"
-    "fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>,
-"
-    "           @location(2) rect: vec4<f32>, @location(3) params: vec4<f32>) -> VSOut {
-"
-    "  var out: VSOut;
-"
-    "  out.position = vec4<f32>(position, 0.0, 1.0);
-"
-    "  out.color = color;
-"
-    "  out.rect = rect;
-"
-    "  out.params = params;
-"
-    "  return out;
-"
-    "}
-"
-    "
-"
-    "fn sample_stops(t: f32) -> vec4<f32> {
-"
-    "  let count = i32(g.params.y);
-"
-    "  if (t <= g.stop_pos[0].x) { return g.stop_rgba[0]; }
-"
-    "  if (t >= g.stop_pos[count - 1].x) { return g.stop_rgba[count - 1]; }
-"
-    "  var result = g.stop_rgba[0];
-"
-    "  for (var i = 1; i < 8; i = i + 1) {
-"
-    "    if (i >= count) { break; }
-"
-    "    let p0 = g.stop_pos[i - 1].x;
-"
-    "    let p1 = g.stop_pos[i].x;
-"
-    "    if (t >= p0 && t <= p1) {
-"
-    "      let f = clamp((t - p0) / max(p1 - p0, 1e-5), 0.0, 1.0);
-"
-    "      let a = g.stop_rgba[i - 1];
-"
-    "      let b = g.stop_rgba[i];
-"
-    "      let pa = vec4<f32>(a.rgb * a.a, a.a);
-"
-    "      let pb = vec4<f32>(b.rgb * b.a, b.a);
-"
-    "      let pc = mix(pa, pb, vec4<f32>(f));
-"
-    "      result = vec4<f32>(pc.rgb / max(pc.a, 1e-5), pc.a);
-"
-    "    }
-"
-    "  }
-"
-    "  return result;
-"
-    "}
-"
-    "
-"
-    "@fragment
-"
-    "fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
-"
-    "  let half_size = (in.rect.zw - in.rect.xy) * 0.5;
-"
-    "  let center = in.rect.xy + half_size;
-"
-    "  let p = in.position.xy - center;
-"
-    "  let r = max(in.params.x, 0.0);
-"
-    "  let q = abs(p) - half_size + vec2<f32>(r);
-"
-    "  let sd = min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
-"
-    "  var coverage = select(0.0, 1.0, sd <= 0.0);
-"
-    "  if (in.params.z > 0.0 && q.x > 0.0 && q.y > 0.0) {
-"
-    "    let w = max(fwidth(sd), 1e-5) * in.params.z;
-"
-    "    coverage = 1.0 - smoothstep(-0.5 * w, 0.5 * w, sd);
-"
-    "  }
-"
-    "  let size = max(in.rect.zw - in.rect.xy, vec2<f32>(1e-5, 1e-5));
-"
-    "  let uv = (in.position.xy - in.rect.xy) / size;
-"
-    "  var t: f32;
-"
-    "  if (g.params.x > 1.5) {
-"
-    "    let d = (uv - g.axis.xy) / max(g.axis.zw, vec2<f32>(1e-5, 1e-5));
-"
-    "    t = length(d);
-"
-    "  } else {
-"
-    "    t = 0.5 + dot(uv - vec2<f32>(0.5), g.axis.xy);
-"
-    "  }
-"
-    "  if (g.params.z > 0.5) {
-"
-    "    t = t - floor(t);
-"
-    "  } else {
-"
-    "    t = clamp(t, 0.0, 1.0);
-"
-    "  }
-"
-    "  let c = sample_stops(t);
-"
-    "  return vec4<f32>(c.rgb, c.a * coverage * in.color.a);
-"
-    "}
-";
+    "struct GradientParams {\n"
+    "  params: vec4<f32>,\n"
+    "  axis: vec4<f32>,\n"
+    "  stop_pos: array<vec4<f32>, 8>,\n"
+    "  stop_rgba: array<vec4<f32>, 8>,\n"
+    "};\n"
+    "@group(0) @binding(0) var<uniform> g: GradientParams;\n"
+    "\n"
+    "struct VSOut {\n"
+    "  @builtin(position) position: vec4<f32>,\n"
+    "  @location(0) color: vec4<f32>,\n"
+    "  @location(1) rect: vec4<f32>,\n"
+    "  @location(2) params: vec4<f32>,\n"
+    "};\n"
+    "\n"
+    "@vertex\n"
+    "fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>,\n"
+    "           @location(2) rect: vec4<f32>, @location(3) params: vec4<f32>) -> VSOut {\n"
+    "  var out: VSOut;\n"
+    "  out.position = vec4<f32>(position, 0.0, 1.0);\n"
+    "  out.color = color;\n"
+    "  out.rect = rect;\n"
+    "  out.params = params;\n"
+    "  return out;\n"
+    "}\n"
+    "\n"
+    "fn sample_stops(t: f32) -> vec4<f32> {\n"
+    "  let count = i32(g.params.y);\n"
+    "  if (t <= g.stop_pos[0].x) { return g.stop_rgba[0]; }\n"
+    "  if (t >= g.stop_pos[count - 1].x) { return g.stop_rgba[count - 1]; }\n"
+    "  var result = g.stop_rgba[0];\n"
+    "  for (var i = 1; i < 8; i = i + 1) {\n"
+    "    if (i >= count) { break; }\n"
+    "    let p0 = g.stop_pos[i - 1].x;\n"
+    "    let p1 = g.stop_pos[i].x;\n"
+    "    if (t >= p0 && t <= p1) {\n"
+    "      let f = clamp((t - p0) / max(p1 - p0, 1e-5), 0.0, 1.0);\n"
+    "      let a = g.stop_rgba[i - 1];\n"
+    "      let b = g.stop_rgba[i];\n"
+    "      let pa = vec4<f32>(a.rgb * a.a, a.a);\n"
+    "      let pb = vec4<f32>(b.rgb * b.a, b.a);\n"
+    "      let pc = mix(pa, pb, vec4<f32>(f));\n"
+    "      result = vec4<f32>(pc.rgb / max(pc.a, 1e-5), pc.a);\n"
+    "    }\n"
+    "  }\n"
+    "  return result;\n"
+    "}\n"
+    "\n"
+    "@fragment\n"
+    "fn fs_main(in: VSOut) -> @location(0) vec4<f32> {\n"
+    "  let half_size = (in.rect.zw - in.rect.xy) * 0.5;\n"
+    "  let center = in.rect.xy + half_size;\n"
+    "  let p = in.position.xy - center;\n"
+    "  let r = max(in.params.x, 0.0);\n"
+    "  let q = abs(p) - half_size + vec2<f32>(r);\n"
+    "  let sd = min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;\n"
+    "  var coverage = select(0.0, 1.0, sd <= 0.0);\n"
+    "  if (in.params.z > 0.0 && q.x > 0.0 && q.y > 0.0) {\n"
+    "    let w = max(fwidth(sd), 1e-5) * in.params.z;\n"
+    "    coverage = 1.0 - smoothstep(-0.5 * w, 0.5 * w, sd);\n"
+    "  }\n"
+    "  let size = max(in.rect.zw - in.rect.xy, vec2<f32>(1e-5, 1e-5));\n"
+    "  let uv = (in.position.xy - in.rect.xy) / size;\n"
+    "  var t: f32;\n"
+    "  if (g.params.x > 1.5) {\n"
+    "    let d = (uv - g.axis.xy) / max(g.axis.zw, vec2<f32>(1e-5, 1e-5));\n"
+    "    t = length(d);\n"
+    "  } else {\n"
+    "    t = 0.5 + dot(uv - vec2<f32>(0.5), g.axis.xy);\n"
+    "  }\n"
+    "  if (g.params.z > 0.5) {\n"
+    "    t = t - floor(t);\n"
+    "  } else {\n"
+    "    t = clamp(t, 0.0, 1.0);\n"
+    "  }\n"
+    "  let c = sample_stops(t);\n"
+    "  return vec4<f32>(c.rgb, c.a * coverage * in.color.a);\n"
+    "}\n";
 
 static const char *kTextShaderWGSL =
     "@group(0) @binding(0) var atlas_texture: texture_2d<f32>;\n"
