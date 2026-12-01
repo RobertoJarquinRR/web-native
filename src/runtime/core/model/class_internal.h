@@ -56,5 +56,11 @@ void wn_class_fill_layout_key(const wn_core *c, int node, WnClassLayoutKey *key)
 /* Applies the active class rules of one node over its already reset base and
  * inherited fields, then records the overlay's property presence bits. */
 void wn_class_merge_style(wn_core *c, int node, const UiNode *base);
+/* Blob v10 tokens: re-applies the token-referencing declarations of the
+ * classes present on the node (compiled mask plus runtime mask) over the
+ * style the class merge just produced. A no-op while no token is overridden.
+ * Inline geometry is applied afterwards, so the host keeps priority. */
+void wn_class_apply_token_decls(wn_core *c, int node, const UiNode *base);
+
 
 #endif /* WN_CLASS_INTERNAL_H */

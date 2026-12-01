@@ -939,6 +939,22 @@ static void run_v10_format_checks(void)
                   document->class_decls[1].token_id == 1u &&
                   document->class_decls[1].property == 46u &&
                   (document->class_decls[1].flags & WN_BLOB_DECL_TOKEN) != 0u);
+        check("token count", wn_document_token_count(document) == 2u);
+        check("token id resolves by name",
+              wn_document_token_id(document, "--ink") == 2u &&
+                  wn_document_token_id(document, "--font") == 1u);
+        check("unknown token names are 0",
+              wn_document_token_id(document, "--missing") == 0u &&
+                  wn_document_token_id(document, NULL) == 0u);
+        check("token name by id",
+              strcmp(wn_document_token_name(document, 1u), "--font") == 0 &&
+                  strcmp(wn_document_token_name(document, 2u), "--ink") == 0);
+        check("token compiled value by id",
+              strcmp(wn_document_token_value(document, 1u), "Segoe UI") == 0 &&
+                  strcmp(wn_document_token_value(document, 2u), "#112233") == 0);
+        check("token getters reject id 0 and out-of-range ids",
+              wn_document_token_name(document, 0u) == NULL &&
+                  wn_document_token_value(document, 3u) == NULL);
         check("v10 solid node stays zero",
               document->nodes[0].fill.kind == WN_BLOB_FILL_SOLID &&
                   document->nodes[0].aspect_declared == 0u);

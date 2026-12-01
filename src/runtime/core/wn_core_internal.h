@@ -298,6 +298,31 @@ struct wn_core {
     int class_order_capacity;
     int layout_passes;
 
+    /* Blob v10 runtime tokens. The loader already validated the ids; this
+     * layer keeps the declarations grouped by token for a change and the
+     * per-token override strings.
+     *
+     * token_decl_ids/rules: parallel arrays grouped by token id (token t owns
+     * [offsets[t - 1], offsets[t])). Each entry is one declaration index and
+     * the RULES index that contains it, built once in wn_core_create();
+     * memory is 8 bytes per token-referencing declaration plus
+     * (token_count + 1) * 4 bytes of offsets. A document with no token
+     * reference allocates nothing.
+     * decl_effective: lazily allocated full copy of class_decls (16 bytes per
+     * declaration) so a token change patches only its declarations without
+     * touching the borrowed blob. decl_text: lazily allocated owned strings
+     * for font-family declarations (NULL except while overridden).
+     * token_value: one owned override per token (NULL = compiled value);
+     * token_override_count is the fast-path check for the merge. */
+    uint32_t *token_decl_offsets;
+    uint32_t *token_decl_ids;
+    uint32_t *token_decl_rules;
+    int token_decl_count;
+    char **token_value;
+    WnBlobRuleDecl *decl_effective;
+    char **decl_text;
+    int token_override_count;
+
     wn_text_atlas *text_atlas;
     /* ui-tree/3 text input state. `input_map[node]` indexes input_records
      * (shared by clones); -1 means "not an input". */
@@ -418,6 +443,12 @@ void build_input_decorations(wn_core *c);
 /* Cancel an active composition and tell the platform IME to blur. Used when
  * focus is cleared outside wn_core_blur_input (disabled subtree, removal). */
 void wn_core_ime_abort(wn_core *c);
+
+/* Blob v10 token index (core/model/token.c): built once by wn_core_create()
+ * and released by wn_core_destroy(). Returns 0 on success (including the
+ * empty case), -1 when the index cannot be allocated. */
+int wn_token_index_build(wn_core *c);
+void wn_token_index_free(wn_core *c);
 
 /* Blob v8 class cascade (core/model/class.c). class_state/class_base are
  * allocated with the arena; the cascade itself allocates nothing per toggle.

@@ -13,6 +13,7 @@
 #include "wn_view.h"
 
 #include "wn_internal.h"
+#include "view_internal.h"
 #include "document/wn_document_format.h"
 
 wn_status wn_view_node_set_class(wn_view *view, wn_node_id node,
@@ -147,4 +148,56 @@ uint64_t wn_node_class_mask(wn_app *app, wn_node_id node, int word)
         return 0u;
     }
     return wn_view_node_class_mask(wn_app_view(app), node, word);
+}
+
+/* ------------------------------------------------- blob v10 token overrides */
+
+wn_status wn_view_set_token(wn_view *view, uint32_t token_id, const char *value)
+{
+    const wn_document *document;
+    const char *name = NULL;
+    int result;
+    wn_clear_error();
+    if (view == NULL || view->core == NULL) {
+        wn_set_error("wn_app_set_token: view is NULL");
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    document = wn_core_document(view->core);
+    if (token_id == 0u || token_id > wn_document_token_count(document)) {
+        wn_set_error("wn_app_set_token: token id %u is not in this document",
+                     (unsigned)token_id);
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    name = wn_document_token_name(document, token_id);
+    result = wn_core_set_token(view->core, token_id, value);
+    if (result == -3) {
+        wn_set_error("wn_app_set_token: out of memory applying '%s'",
+                     name != NULL ? name : "token");
+        return WN_ERR_OUT_OF_MEMORY;
+    }
+    if (result == -2) {
+        wn_set_error("wn_app_set_token: '%s' is referenced by a property that "
+                     "cannot be re-resolved at runtime",
+                     name != NULL ? name : "token");
+        return WN_ERR_UNSUPPORTED;
+    }
+    if (result != 0) {
+        wn_set_error("wn_app_set_token: '%s' does not accept '%.96s'",
+                     name != NULL ? name : "token", value != NULL ? value : "");
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    if (wn_core_needs_layout(view->core)) {
+        view_mark_geometry(view);
+    }
+    return WN_OK;
+}
+
+wn_status wn_app_set_token(wn_app *app, uint32_t token_id, const char *value)
+{
+    wn_clear_error();
+    if (app == NULL || wn_app_view(app) == NULL) {
+        wn_set_error("wn_app_set_token: app is NULL");
+        return WN_ERR_INVALID_ARGUMENT;
+    }
+    return wn_view_set_token(wn_app_view(app), token_id, value);
 }

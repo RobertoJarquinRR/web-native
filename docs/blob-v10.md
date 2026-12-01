@@ -1,11 +1,11 @@
 # Blob v10: rellenos con gradiente, tokens, aspect-ratio y gaps
 
-> **Estado: ola de formato.** El blob v10 transporta y valida cuatro features;
-> **el runtime todavía no las aplica**. En concreto, el renderer no pinta
-> gradientes, `wn_app_set_token` no existe, `aspect-ratio` no participa en
-> layout y los gaps ya se emiten resueltos por eje (el layout ya los leía, pero
-> el modo compacto los colapsaba). El resto del formato es v9 sin cambios: las
-> secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases, las cajas
+> **Estado: ola de formato + tokens.** El blob v10 transporta y valida cuatro
+> features. La capa de tokens ya es ejecutable (`wn_app_set_token` y la API de
+> lectura); el renderer todavía no pinta gradientes, `aspect-ratio` no participa
+> en layout y los gaps ya se emiten resueltos por eje (el layout ya los leía,
+> pero el modo compacto los colapsaba). El resto del formato es v9 sin cambios:
+> las secciones `CLASSES`, `RULES` y `TOKENS`, la máscara de clases, las cajas
 > `min/max` y la semántica de cascada descritas en
 > [`blob-v8.md`](blob-v8.md) y [`blob-v9.md`](blob-v9.md) siguen vigentes.
 
@@ -94,11 +94,44 @@ Reglas:
 - `token_id <= TOKENS count`. Un id fuera de la tabla rechaza el documento con
   `WN_BLOB_ERROR_DECL_TOKEN`.
 - El valor (`value_a`/`value_b`) sigue siendo la resolución de compilación
-  contra las custom properties globales de `:root`: no cambia el render de
-  hoy. La ola de tokens re-resolverá sólo las declaraciones con ese id cuando
-  `wn_app_set_token` cambie el valor.
+  contra las custom properties globales de `:root`; sin overrides el render es
+  exactamente el compilado. `wn_app_set_token` re-resuelve sólo las
+  declaraciones con ese id (ver 2.1).
 - Una declaración con varios `var()` guarda la referencia al **primero**; el
   resto ya están horneados en el valor.
+
+### 2.1 Uso en tiempo de ejecución
+
+- **Lectura**: `wn_document_token_count/id/name/value` resuelven la tabla
+  compilada (ids desde 1, nombres con `--`). `value` devuelve el valor
+  horneado, no un override.
+- **Cambio**: `wn_app_set_token(app, token_id, value)` (aditivo, ABI 8).
+  `NULL` es el reset documentado al valor compilado; la cadena vacía es un
+  valor inválido, no un reset.
+- **Índice al cargar**: `wn_core_create` agrupa las declaraciones con
+  `token_id != 0` por token (dos pasadas lineales sobre `RULES`). Memoria:
+  `(tokens + 1) * 4` bytes de offsets + 8 bytes por declaración con token
+  (índice de declaración + regla). Un documento sin tokens no reserva nada.
+- **Aplicación**: al cambiar un token se parsea el texto contra el contrato de
+  **cada** declaración que lo referencia; si todas aceptan, se parchea una copia
+  perezosa de la tabla de declaraciones (16 B por declaración + una cadena
+  propia por `font-family`) y se re-mergean **sólo** los nodos cuya máscara
+  compilada o runtime contiene alguna de esas clases. No se recorre el resto de
+  la cascada.
+- **Dirty**: la re-merge usa la misma proyección `WnClassLayoutKey` que la ola
+  de clases. Un token de color sólo marca pintura; tamaño, márgenes, padding,
+  gap o métricas de fuente piden un pase de layout. Los nodos de texto
+  generados siguen a su dueño.
+- **Valores**: color (`#rgb/#rgba/#rrggbb/#rrggbbaa`, `rgb()/rgba()`, los 147
+  nombres CSS3, `transparent` y `currentColor` donde el property lo admite),
+  longitud (`px/em/rem/vh/vw/%`, `auto`, `normal` y `thin/medium/thick`),
+  número, `font-weight`, `z-index` y `font-family`. Un valor inválido devuelve
+  `WN_ERR_INVALID_ARGUMENT` y no cambia nada. Los registros compuestos
+  (`grid-template-columns` y el par de `box-shadow`) no guardan el shorthand,
+  así que un token usado dentro de ellos devuelve `WN_ERR_UNSUPPORTED` y no
+  cambia nada.
+- **Invalidación**: los overrides viven en el `wn_core`; un reemplazo de
+  documento construye un core nuevo y arranca con los valores compilados.
 
 ## 3. `aspect-ratio`
 
@@ -172,8 +205,10 @@ Todos los errores son tipados (`WN_BLOB_ERROR_STOPS`,
 
 1. **Gradientes**: shader y PSO nuevos (lineal y radial), muestreo de los
    stops, migración de los scrims, comparación contra Chromium.
-2. **Tokens**: `wn_app_set_token` + API de lectura, mapa token -> declaraciones
-   al cargar y re-resolución dirty por propiedad.
+2. **Tokens**: hecho el caso de un solo valor (color, longitud, keyword,
+   número, `font-weight`, `z-index`, `font-family`). Queda re-resolver los
+   registros compuestos (`grid-template-columns`, `box-shadow`), que necesitan
+   guardar el texto del shorthand o una resolución por sub-campo.
 3. **aspect-ratio**: derivar la dimensión `auto` en block/flex/grid y
    combinarla con `min/max` (v9).
 4. **gaps**: no queda trabajo de formato; el longhand ya llega y
