@@ -84,7 +84,13 @@ body {
 }
 
 .card {
-  width: 180px;
+  /* Two per row at 560 px: the basis (160) is what line breaking measures, and
+   * flex-grow then fills the row to 164 each; max-width keeps the lone card of
+   * the second row at 180. Stating the intent here is what CSS means: the old
+   * width:180px only produced two per row through a shrink-to-hide-overflow
+   * heuristic that the spec does not have. */
+  flex: 1 1 160px;
+  max-width: 180px;
   height: 120px;
   padding: 12px;
   background: #1a1f2a;

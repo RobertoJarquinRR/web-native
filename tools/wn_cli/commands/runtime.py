@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -173,6 +174,20 @@ def _check_public_abi_header() -> None:
     log_info("[ok] include/webnative.h ABI hygiene")
 
 
+def _newest_runtime_source(runtime_root: Path) -> float | None:
+    """Newest mtime among the runtime sources that end up in runtime_r2."""
+    newest: float | None = None
+    for pattern in ("*.c", "*.cpp", "*.h"):
+        for path in runtime_root.rglob(pattern):
+            parts = set(path.parts)
+            if "tests" in parts or "build" in parts or "generated" in parts:
+                continue
+            stamp = path.stat().st_mtime
+            if newest is None or stamp > newest:
+                newest = stamp
+    return newest
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     paths = get_paths()
     build_dir = _resolve_build_dir(args.config)
@@ -192,6 +207,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not args.skip_visual:
         if not runtime_exe.is_file():
             raise CliError(f"missing {runtime_exe} (run: runtime build)")
+        # Verification must measure the current tree: a stale build binary can
+        # hide a regression (old but passing) or invent one (old, pre-fix).
+        newest = _newest_runtime_source(paths.runtime)
+        if newest is not None and runtime_exe.stat().st_mtime < newest:
+            raise CliError(
+                f"{runtime_exe.name} is older than the newest runtime source "
+                f"({datetime.fromtimestamp(newest).isoformat(timespec='seconds')}); "
+                "run: runtime build"
+            )
 
         if args.pilot:
             log_step("verifying pilot media library benchmark")
