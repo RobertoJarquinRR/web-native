@@ -14,6 +14,10 @@
  *      the cache counters behave.
  *   5. A failed line insert never consumes capacity or evicts a published
  *      entry (the probe finding, now without the real backend).
+ *   6. A `set_text` relayout counts every flex child margin exactly once: the
+ *      auto-height column grows by the text delta only, a bottom-aligned
+ *      sibling moves by that delta (never by a margin sum), a tab keeps one
+ *      4px count margin, and a second relayout is a no-op.
  */
 #include <math.h>
 #include <stdio.h>
@@ -344,6 +348,208 @@ int main(void)
             }
         }
         check("the post-storm inserts stay cached", kept == 8);
+    }
+
+    /* ---- 6. a set_text relayout keeps every flex margin counted once ---- */
+    {
+        /* The reported shape: a bottom-aligned, auto-height column (a row
+         * parent with align:end) whose children carry different top/bottom
+         * margins, plus a tab row whose count block carries margin-left. A
+         * margin counted in the flex outer size twice, or again in the
+         * placement cursor, changes these numbers. */
+        static UiNode hero_nodes[7];
+        static UiNode tab_nodes[6];
+        static wn_document hero_doc;
+        static wn_document tab_doc;
+        static const char *const hero_names[7] = {
+            "body.root", "body.root/inner", "body.root/inner/copy",
+            "body.root/inner/copy/a", "body.root/inner/copy/b",
+            "body.root/inner/copy/c", "body.root/inner/copy/d"};
+        static const char *const tab_names[6] = {
+            "body.tab", "body.tab/tabs", "body.tab/tabs/tab",
+            "body.tab/tabs/tab/label", "body.tab/tabs/tab/count",
+            "body.tab/tabs/tab/count/text"};
+        static const char *const words[4] = {"one", "two", "three", "Alpha"};
+        static const float margins[4][4] = {
+            {12.0f, 14.0f, 13.0f, 15.0f},
+            {16.0f, 10.0f, 9.0f, 11.0f},
+            {5.0f, 6.0f, 7.0f, 8.0f},
+            {4.0f, 3.0f, 2.0f, 1.0f}};
+        wn_core *hero;
+        wn_rect settled[7];
+        const wn_rect *r;
+        int count = 0;
+        int i;
+
+        memset(hero_nodes, 0, sizeof(hero_nodes));
+        memset(tab_nodes, 0, sizeof(tab_nodes));
+        for (i = 0; i < 7; ++i) {
+            hero_nodes[i].parent = -1;
+            hero_nodes[i].kind = R2_NODE_BLOCK;
+            hero_nodes[i].width = -1.0f;
+            hero_nodes[i].height = -1.0f;
+            hero_nodes[i].flex_shrink = 1.0f;
+            hero_nodes[i].flex_basis = -1.0f;
+            hero_nodes[i].opacity = 1.0f;
+        }
+        hero_nodes[0].width = 400.0f;
+        hero_nodes[0].height = 300.0f;
+        hero_nodes[1].parent = 0;
+        hero_nodes[1].kind = R2_NODE_FLEX;
+        hero_nodes[1].direction = 0;
+        hero_nodes[1].justify = JUSTIFY_START;
+        hero_nodes[1].align = ALIGN_END;
+        hero_nodes[1].width = 400.0f;
+        hero_nodes[1].height = 300.0f;
+        hero_nodes[2].parent = 1;
+        hero_nodes[2].kind = R2_NODE_FLEX;
+        hero_nodes[2].direction = 1;
+        hero_nodes[2].justify = JUSTIFY_START;
+        hero_nodes[2].align = ALIGN_STRETCH;
+        hero_nodes[2].width = 200.0f;
+        hero_nodes[2].height = -1.0f;
+        for (i = 0; i < 4; ++i) {
+            int id = 3 + i;
+            hero_nodes[id].parent = 2;
+            hero_nodes[id].kind = R2_NODE_TEXT;
+            hero_nodes[id].text = words[i];
+            hero_nodes[id].font_family = FAKE;
+            hero_nodes[id].font_size = FAKE_SIZE;
+            hero_nodes[id].font_weight = 400;
+            hero_nodes[id].text_color = 0xFF000000u;
+            hero_nodes[id].width = -1.0f;
+            hero_nodes[id].height = -1.0f;
+            hero_nodes[id].margin[0] = margins[i][0];
+            hero_nodes[id].margin[1] = margins[i][1];
+            hero_nodes[id].margin[2] = margins[i][2];
+            hero_nodes[id].margin[3] = margins[i][3];
+        }
+        hero_doc.nodes = hero_nodes;
+        hero_doc.node_count = 7;
+        hero_doc.names = hero_names;
+        hero_doc.viewport_width = 400;
+        hero_doc.viewport_height = 300;
+        hero_doc.refs = WN_DOCUMENT_STATIC_REFS;
+
+        hero = wn_core_create(&hero_doc);
+        check("flex margin scene builds", hero != NULL);
+        if (hero != NULL) {
+            wn_core_resize(hero, 400, 300);
+            r = wn_core_rects(hero, &count);
+            /* 4 x 20px of text plus 12+13, 16+9, 5+7 and 4+2 of margins. */
+            check("a column flex counts each child margin once in its height",
+                  count == 7 && near(r[2].h, 148.0f));
+            check("children stack with one top margin each",
+                  near(r[3].y - r[2].y, 12.0f) &&
+                  near(r[4].y - r[2].y, 61.0f) &&
+                  near(r[5].y - r[2].y, 95.0f) &&
+                  near(r[6].y - r[2].y, 126.0f));
+            check("the auto-height column is bottom-aligned in its row",
+                  near(r[2].y, 152.0f));
+            memcpy(settled, r, sizeof(settled));
+
+            check("set_text accepts a wrapping replacement",
+                  wn_core_set_text(hero, 4, "aaaaaaaa aaaaaaaa aaaaaaaa aaaaaaaa") == 0);
+            wn_core_relayout(hero);
+            r = wn_core_rects(hero, &count);
+            /* Two lines at the 179px stretched width: +20px, nothing else. */
+            check("the changed node grows by exactly the text delta",
+                  near(r[4].h, 40.0f) && near(r[4].h - settled[4].h, 20.0f));
+            check("the flex column grows by exactly the text delta",
+                  near(r[2].h, 168.0f) && near(r[2].h - settled[2].h, 20.0f));
+            check("sibling sizes never change on a text relayout",
+                  near(r[3].w, settled[3].w) && near(r[3].h, settled[3].h) &&
+                  near(r[5].w, settled[5].w) && near(r[5].h, settled[5].h) &&
+                  near(r[6].w, settled[6].w) && near(r[6].h, settled[6].h));
+            /* The column grew upwards: a child above the change moves up by
+             * the delta, a child below keeps its absolute y, and the changed
+             * node keeps its bottom edge. Nothing moves by a margin sum. */
+            check("the child above shifts by the text delta",
+                  near(r[3].y - settled[3].y, -20.0f));
+            check("children below the change keep their absolute y",
+                  near(r[5].y, settled[5].y) && near(r[6].y, settled[6].y));
+            check("the changed node grows upwards, keeping its bottom edge",
+                  near(r[4].y - settled[4].y, -20.0f) &&
+                  near((r[4].y + r[4].h) - (settled[4].y + settled[4].h), 0.0f));
+            memcpy(settled, r, sizeof(settled));
+            wn_core_relayout(hero);
+            r = wn_core_rects(hero, &count);
+            check("a second relayout changes nothing",
+                  count == 7 && memcmp(settled, r, sizeof(settled)) == 0);
+            wn_core_destroy(hero);
+        }
+
+        /* The tab shape: margin-left on the count block is one gap, never two. */
+        for (i = 0; i < 6; ++i) {
+            tab_nodes[i].parent = -1;
+            tab_nodes[i].kind = R2_NODE_BLOCK;
+            tab_nodes[i].width = -1.0f;
+            tab_nodes[i].height = -1.0f;
+            tab_nodes[i].flex_shrink = 1.0f;
+            tab_nodes[i].flex_basis = -1.0f;
+            tab_nodes[i].opacity = 1.0f;
+        }
+        tab_nodes[0].width = 400.0f;
+        tab_nodes[0].height = 60.0f;
+        tab_nodes[1].parent = 0;
+        tab_nodes[1].kind = R2_NODE_FLEX;
+        tab_nodes[1].direction = 0;
+        tab_nodes[1].justify = JUSTIFY_START;
+        tab_nodes[1].align = ALIGN_START;
+        tab_nodes[1].width = 400.0f;
+        tab_nodes[1].height = 40.0f;
+        tab_nodes[2].parent = 1;
+        tab_nodes[2].kind = R2_NODE_FLEX;
+        tab_nodes[2].direction = 0;
+        tab_nodes[2].justify = JUSTIFY_START;
+        tab_nodes[2].align = ALIGN_CENTER;
+        tab_nodes[2].height = 34.0f;
+        tab_nodes[2].padding[1] = 12.0f;
+        tab_nodes[2].padding[3] = 12.0f;
+        tab_nodes[3].parent = 2;
+        tab_nodes[3].kind = R2_NODE_TEXT;
+        tab_nodes[3].text = "Tab";
+        tab_nodes[3].font_family = FAKE;
+        tab_nodes[3].font_size = FAKE_SIZE;
+        tab_nodes[3].font_weight = 400;
+        tab_nodes[3].text_color = 0xFF000000u;
+        tab_nodes[4].parent = 2;
+        tab_nodes[4].margin[3] = 4.0f;
+        tab_nodes[5].parent = 4;
+        tab_nodes[5].kind = R2_NODE_TEXT;
+        tab_nodes[5].text = "12";
+        tab_nodes[5].font_family = FAKE;
+        tab_nodes[5].font_size = FAKE_SIZE;
+        tab_nodes[5].font_weight = 400;
+        tab_nodes[5].text_color = 0xFF000000u;
+        tab_doc.nodes = tab_nodes;
+        tab_doc.node_count = 6;
+        tab_doc.names = tab_names;
+        tab_doc.viewport_width = 400;
+        tab_doc.viewport_height = 60;
+        tab_doc.refs = WN_DOCUMENT_STATIC_REFS;
+        {
+            wn_core *tabs = wn_core_create(&tab_doc);
+            check("tab margin scene builds", tabs != NULL);
+            if (tabs != NULL) {
+                float tab_w;
+                wn_core_resize(tabs, 400, 60);
+                r = wn_core_rects(tabs, &count);
+                tab_w = r[2].w;
+                /* 12px padding + 24px label + one 4px margin + 16px count. */
+                check("the count margin is one 4px slot after the label",
+                      near(r[4].x - r[2].x, 40.0f));
+                check("set_text accepts a longer count",
+                      wn_core_set_text(tabs, 5, "123") == 0);
+                wn_core_relayout(tabs);
+                r = wn_core_rects(tabs, &count);
+                check("the tab grows by the text delta only",
+                      near(r[2].w - tab_w, 8.0f));
+                check("the count margin keeps its single slot",
+                      near(r[4].x - r[2].x, 40.0f));
+                wn_core_destroy(tabs);
+            }
+        }
     }
 
     if (core != NULL) {
