@@ -1,6 +1,6 @@
 # Formato `.wnui` y `wnui-dump`
 
-> **No es un contrato.** El documento `.wnui` v9 es el contrato *runtime* entre
+> **No es un contrato.** El documento `.wnui` v10 es el contrato *runtime* entre
 > el frontend y el loader. `wnui-dump` es una **proyección de debug** de ese
 > blob: su texto y su JSON pueden cambiar cuando cambia la versión del blob.
 > La invariante estable es el hash SHA-256 del blob canónico y la comparación
@@ -17,7 +17,7 @@ Cabecera de 32 bytes, little-endian:
 | Campo | Tipo | Notas |
 |---|---|---|
 | `magic` | `u32` | `0x49554E57` (`WNUI`) |
-| `version` | `u32` | `8` |
+| `version` | `u32` | `10` |
 | `section_count` | `u32` | secciones en la tabla |
 | `file_size` | `u32` | tamaño total; el loader lo exige exacto |
 | `node_count` | `u32` | nodos del árbol (máx. 65536) |
@@ -30,7 +30,7 @@ Las secciones empiezan alineadas a 8 bytes:
 
 | id | Sección | Contenido |
 |---|---|---|
-| 1 | nodos | `node_count` registros fijos de 372 bytes (`WnBlobNode`) |
+| 1 | nodos | `node_count` registros fijos de 404 bytes (`WnBlobNode`) |
 | 2 | nombres | `node_count` offsets `u32` al pool de strings |
 | 3 | strings | pool NUL-terminado; offset 0 = NULL |
 | 4 | inputs | registros `WnBlobInput` (20 bytes); ausente si no hay inputs |
@@ -38,11 +38,14 @@ Las secciones empiezan alineadas a 8 bytes:
 | 6 | text_extras | flags de texto (v6, aditivo; p. ej. ellipsis); **ausente** si no hay flags |
 | 7 | media | intención de `<video>` (v7): `WnBlobMediaRecord` de 16 bytes; **ausente** si no hay nodos `video` |
 | 8 | classes | tabla `name_offset -> class_id` ordenada por nombre (v8) |
-| 9 | rules | cabecera de 16 B + reglas de 12 B + declaraciones interpretadas de 12 B (v8) |
+| 9 | rules | cabecera de 16 B + reglas de 12 B + declaraciones interpretadas de 16 B (v8, +4 B de token en v10) |
 | 10 | tokens | `name_offset -> value_offset` de custom properties de `:root` (v8) |
+| 11 | stops | gradientes v10: `WnBlobStop` de 8 B (`pos`, `argb`); **ausente** si no hay gradientes |
 
-v9 no añade secciones: sólo cuatro cajas `min/max` al final del registro de nodo
-(ver [`blob-v9.md`](blob-v9.md)).
+v9 no añade secciones: sólo cuatro cajas `min/max` al final del registro de
+nodo. v10 añade la sección opcional 11 y un descriptor de relleno de 24 B más
+`aspect-ratio` (8 B) al final del registro; ver
+[`blob-v10.md`](blob-v10.md).
 
 El registro de nodo guarda `parent`, `kind`, dirección/justify/align/wrap,
 geometría declarada, márgenes/padding, colores ARGB resueltos, offsets de
@@ -66,8 +69,9 @@ Un nodo vídeo debe dejar `image_src`, `image_alt`, `image_width` e
 `uint32_t class_mask[14]` al final (bit `c-1` = clase `c`), y añade las
 secciones 8-10 ([`blob-v8.md`](blob-v8.md)). **v9 lo amplía a 372 bytes**: añade
 cuatro cajas `WnBlobBoxLength` de 16 bytes (`min/max-width/height`) después de
-la máscara. Un lector v9 no lee v8 ni v7; el formato exacto está en
-[`blob-v9.md`](blob-v9.md).
+la máscara. **v10 lo amplía a 404 bytes** con un `WnBlobFill` de 24 B y el par
+`aspect_ratio`/`aspect_flags` de 8 B. Un lector v10 no lee v9, v8 ni v7; el
+formato exacto está en [`blob-v10.md`](blob-v10.md).
 
 ### Sección `media` (v7)
 
@@ -397,7 +401,7 @@ stderr y sale con código distinto de cero.
 Primera línea:
 
 ```
-format=wnui/9 viewport=960x640 nodes=28 inputs=0
+format=wnui/10 viewport=960x640 nodes=28 inputs=0
 ```
 
 Una línea por nodo, con nombres simbólicos estables para `kind` (`block`,
@@ -418,8 +422,11 @@ conserva el orden top/right/bottom/left y el valor crudo (un porcentaje se ve
 como su número, con el bit de porcentaje en `inset-mask`). `z-index` se imprime
 como `auto` o como el entero explícito. `states` lista los estilos v6 como
 `hover(bg=#ff…,text=#ff…,border=#ff…)` separados por comas, o `none`. Sólo se
-imprimen los campos presentes en el blob. `initial-state` lista los bits con los
-que arranca el nodo (`disabled`, o `none`), p. ej. `initial-state=disabled`.
+imprimen los campos presentes en el blob. v10 añade `fill=<kind> stops=<n>
+flags=<n>` (y `angle` o `center-x/center-y/radius`) sólo cuando el nodo
+lleva un gradiente, y `aspect=<ratio>` cuando está declarado.
+`initial-state` lista los bits con los que arranca el nodo (`disabled`, o
+`none`), p. ej. `initial-state=disabled`.
 
 Si hay inputs se añade una línea por input:
 
@@ -439,7 +446,7 @@ Mismas claves y valores, orden fijo:
 
 ```json
 {
-  "format": "wnui/9",
+  "format": "wnui/10",
   "viewport": { "width": 960, "height": 640 },
   "node_count": 28,
   "input_count": 0,

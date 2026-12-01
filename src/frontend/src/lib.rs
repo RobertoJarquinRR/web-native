@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use parse::dom::Dom;
 
 pub use cli::subset::{check_document_pilot, print_diagnostics, Diagnostic};
-pub use emit::blob::{NODE_BACKGROUND_OFFSET, NODE_RECORD_SIZE};
+pub use emit::blob::{
+    NODE_ASPECT_OFFSET, NODE_BACKGROUND_OFFSET, NODE_FILL_OFFSET, NODE_RECORD_SIZE,
+};
 pub use emit::ui_tree::{
     ArgbOut, DataOut, ImageOut, InputOut, MediaOut, NodeOut, StyleOut, TextOut, Tree, KIND_BLOCK,
     KIND_FLEX, KIND_GRID, KIND_IMAGE, KIND_INPUT, KIND_TEXT, KIND_VIDEO,

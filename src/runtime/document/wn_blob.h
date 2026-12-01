@@ -9,11 +9,14 @@ extern "C" {
 #endif
 
 #define WN_BLOB_MAGIC 0x49554E57u /* "WNUI" */
-/* Blob v9: adds the per-node min/max box constraints. The v8 class model
- * (CLASSES, RULES, TOKENS) and the per-node class mask are unchanged. One
- * reader: a v8 document fails with WN_BLOB_ERROR_VERSION_V8 and a v7 document
- * with WN_BLOB_ERROR_VERSION_V7. */
-#define WN_BLOB_VERSION 9u
+/* Blob v10: adds the per-node fill descriptor (solid/linear/radial), the
+ * optional STOPS section, an `aspect-ratio` node field and a token reference
+ * per RULES declaration. The v8 class model and the v9 min/max boxes are
+ * unchanged. One reader: a v9 document fails with
+ * WN_BLOB_ERROR_VERSION_V9, a v8 with WN_BLOB_ERROR_VERSION_V8 and a v7 with
+ * WN_BLOB_ERROR_VERSION_V7. */
+#define WN_BLOB_VERSION 10u
+#define WN_BLOB_VERSION_V9 9u
 #define WN_BLOB_VERSION_V8 8u
 #define WN_BLOB_VERSION_V7 7u
 #define WN_BLOB_HEADER_SIZE 32u
@@ -66,7 +69,11 @@ typedef enum {
      * absent (a class-free document) but validates any that is present. */
     WN_BLOB_SECTION_CLASSES = 8,
     WN_BLOB_SECTION_RULES = 9,
-    WN_BLOB_SECTION_TOKENS = 10
+    WN_BLOB_SECTION_TOKENS = 10,
+    /* Blob v10: optional gradient stops (8 bytes each). Absent when no node
+     * carries a gradient; a gradient node whose range falls outside the
+     * section is rejected by the loader. */
+    WN_BLOB_SECTION_STOPS = 11
 } wn_blob_section_id;
 
 typedef struct {
@@ -115,6 +122,48 @@ typedef struct {
 #define WN_BLOB_BOX_UNIT_REM  2u
 #define WN_BLOB_BOX_UNIT_VH   3u
 #define WN_BLOB_BOX_UNIT_VW   4u
+
+/* Blob v10 fill descriptor (24 bytes, 4-byte aligned, no pointers):
+ *
+ *   kind         0 solid, 1 linear-gradient, 2 radial-gradient
+ *   stop_count   0 for solid; 2..WN_BLOB_MAX_STOPS for a gradient
+ *   flags        bit 0 repeating-*, bit 1 circle (radial); bits 2..7 reserved
+ *   reserved     0
+ *   p0..p3       kind-specific parameters (see docs/blob-v10.md):
+ *                linear: p0 = angle in CSS degrees (0 = to top, 90 = to right)
+ *                radial: p0,p1 = centre x,y fractions; p2 = radius fraction
+ *                        (0 = farthest corner); p3 = 0
+ *   stop_offset  first WnBlobStop record inside STOPS (0 when solid)
+ *
+ * A solid node keeps using the historical `background` ARGB field; the
+ * descriptor is then all zero. A gradient node leaves `background` at 0 unless
+ * a background-color was also declared. */
+#define WN_BLOB_MAX_STOPS 8u
+#define WN_BLOB_FILL_SOLID  0u
+#define WN_BLOB_FILL_LINEAR 1u
+#define WN_BLOB_FILL_RADIAL 2u
+#define WN_BLOB_FILL_REPEATING 0x01u
+#define WN_BLOB_FILL_CIRCLE    0x02u
+#define WN_BLOB_FILL_FLAG_ALL  0x03u
+
+typedef struct {
+    uint8_t kind;
+    uint8_t stop_count;
+    uint8_t flags;
+    uint8_t reserved;
+    float p0;
+    float p1;
+    float p2;
+    float p3;
+    uint32_t stop_offset;
+} WnBlobFill;
+
+/* Blob v10 gradient stop: position 0..=1 and ARGB. Records are ordered by
+ * position (equal positions are allowed for hard transitions). */
+typedef struct {
+    float pos;
+    uint32_t argb;
+} WnBlobStop;
 
 /* Fixed-width on-disk projection of UiNode: every string becomes a byte
  * offset into the strings section (0 means NULL). The field order and width
@@ -196,7 +245,17 @@ typedef struct {
     WnBlobBoxLength max_width;
     WnBlobBoxLength min_height;
     WnBlobBoxLength max_height;
+    /* Blob v10: background fill (solid = all zero) and `aspect-ratio`.
+     * `aspect_ratio` is width / height; it is meaningful only when
+     * `aspect_flags` has WN_BLOB_ASPECT_DECLARED. Appended at the end, so
+     * every earlier offset (including NODE_BACKGROUND_OFFSET) is unchanged. */
+    WnBlobFill fill;
+    float aspect_ratio;
+    uint8_t aspect_flags;
+    uint8_t aspect_reserved[3];
 } WnBlobNode;
+
+#define WN_BLOB_ASPECT_DECLARED 0x01u
 
 typedef struct {
     int32_t node;
@@ -293,14 +352,19 @@ typedef struct {
 typedef enum {
     WN_BLOB_ERROR_NONE = 0,
     WN_BLOB_ERROR_MAGIC,
-    WN_BLOB_ERROR_VERSION_V8,   /* a v8 document in the v9 reader */
-    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v9 reader */
+    WN_BLOB_ERROR_VERSION_V9,   /* a v9 document in the v10 reader */
+    WN_BLOB_ERROR_VERSION_V8,   /* a v8 document in the v10 reader */
+    WN_BLOB_ERROR_VERSION_V7,   /* a v7 document in the v10 reader */
     WN_BLOB_ERROR_VERSION,
     WN_BLOB_ERROR_CLASSES,
     WN_BLOB_ERROR_RULES,
     WN_BLOB_ERROR_TOKENS,
     WN_BLOB_ERROR_NODE_MASK,
-    WN_BLOB_ERROR_NODE_BOX      /* corrupt v9 min/max box */
+    WN_BLOB_ERROR_NODE_BOX,     /* corrupt v9 min/max box */
+    WN_BLOB_ERROR_NODE_FILL,    /* corrupt v10 fill descriptor */
+    WN_BLOB_ERROR_STOPS,        /* corrupt v10 STOPS section */
+    WN_BLOB_ERROR_NODE_RATIO,   /* corrupt v10 aspect-ratio field */
+    WN_BLOB_ERROR_DECL_TOKEN    /* v10 token id outside TOKENS */
 } WnBlobError;
 
 WnBlobError wn_blob_last_error(void);
@@ -339,6 +403,7 @@ typedef struct {
     uint16_t flags;
     uint32_t value_a;
     uint32_t value_b;
+    uint32_t token_id;      /* Blob v10: 1..=TOKENS count, 0 = none */
 } WnBlobRuleDecl;
 
 typedef struct {
@@ -360,7 +425,10 @@ typedef struct {
 #define WN_BLOB_DECL_NORMAL       0x0010u  /* line-height: normal */
 #define WN_BLOB_DECL_CURRENT_COLOR 0x0020u /* currentColor / unresolved */
 #define WN_BLOB_DECL_IMPORTANT    0x0040u
-#define WN_BLOB_DECL_FLAG_MASK    0x007Fu
+/* Blob v10: the declaration keeps a token reference (`token_id`). The other
+ * declarations store an already-resolved value and leave it at 0. */
+#define WN_BLOB_DECL_TOKEN        0x0080u
+#define WN_BLOB_DECL_FLAG_MASK    0x00FFu
 
 /* Property ids. Append only: the numbers are a format contract. */
 enum {

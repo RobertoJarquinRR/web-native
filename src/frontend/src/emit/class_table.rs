@@ -14,9 +14,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::parse::css::{Rule, Selector, Simple};
 use crate::parse::dom::Dom;
-use crate::style::vars::{is_custom_property, resolve_custom_properties};
+use crate::style::vars::{
+    first_var_name, has_var_function, is_custom_property, resolve_custom_properties,
+    substitute_vars,
+};
 
-use super::class_values::interpret;
+use super::class_values::{interpret, FLAG_TOKEN};
 
 /// Fixed class capacity of blob v8. Must match WN_BLOB_MAX_CLASSES.
 pub(crate) const MAX_CLASSES: usize = 448;
@@ -34,6 +37,11 @@ pub(crate) struct ClassDecl {
     pub(crate) flags: u16,
     pub(crate) value_a: u32,
     pub(crate) value_b: u32,
+    /// Blob v10: 1-based TOKENS id the declaration used, 0 = none. The value
+    /// above is still the compile-time resolution, so today's rendering does
+    /// not depend on the table; a later `wn_app_set_token` re-resolves only
+    /// the declarations that carry an id.
+    pub(crate) token_id: u32,
     pub(crate) text: String,
 }
 
@@ -132,6 +140,27 @@ pub(crate) fn build(dom: &Dom, rules: &[Rule]) -> Result<ClassTable, String> {
         classes,
         ..ClassTable::default()
     };
+    // Tokens are built first: every rule declaration may carry a token id that
+    // only exists once the (sorted) token table is known.
+    table.tokens = build_tokens(rules);
+    if table.tokens.len() > MAX_TOKENS {
+        return Err(format!(
+            "the document declares {} :root custom properties; blob v8 carries at most {}",
+            table.tokens.len(),
+            MAX_TOKENS
+        ));
+    }
+    let token_values: HashMap<String, String> = table
+        .tokens
+        .iter()
+        .map(|token| (token.name.clone(), token.value.clone()))
+        .collect();
+    let token_ids: HashMap<&str, u32> = table
+        .tokens
+        .iter()
+        .enumerate()
+        .map(|(index, token)| (token.name.as_str(), index as u32 + 1))
+        .collect();
     for rule in rules {
         let Some(name) = single_class_subject(&rule.selector) else {
             continue;
@@ -141,11 +170,15 @@ pub(crate) fn build(dom: &Dom, rules: &[Rule]) -> Result<ClassTable, String> {
             .ok_or_else(|| format!("internal: class '{name}' missing from the class table"))?;
         let start = table.decls.len();
         for declaration in &rule.declarations {
-            table.decls.extend(interpret(
-                &declaration.name,
-                &declaration.value,
-                declaration.important,
-            ));
+            let (value, token_id) =
+                resolve_declaration(&declaration.value, &token_values, &token_ids);
+            for mut interpreted in interpret(&declaration.name, &value, declaration.important) {
+                interpreted.token_id = token_id;
+                if token_id != 0 {
+                    interpreted.flags |= FLAG_TOKEN;
+                }
+                table.decls.push(interpreted);
+            }
         }
         if table.decls.len() == start {
             continue;
@@ -165,16 +198,25 @@ pub(crate) fn build(dom: &Dom, rules: &[Rule]) -> Result<ClassTable, String> {
         });
     }
     table.rules.sort_by_key(|rule| rule.class_id);
-
-    table.tokens = build_tokens(rules);
-    if table.tokens.len() > MAX_TOKENS {
-        return Err(format!(
-            "the document declares {} :root custom properties; blob v8 carries at most {}",
-            table.tokens.len(),
-            MAX_TOKENS
-        ));
-    }
     Ok(table)
+}
+
+/// Blob v10: substitutes the global `:root` tokens into a rule declaration and
+/// reports the first token it referenced. Without a `var()` the value is kept
+/// verbatim and the id is 0, so every v8 rule stays byte-identical.
+fn resolve_declaration(
+    value: &str,
+    token_values: &HashMap<String, String>,
+    token_ids: &HashMap<&str, u32>,
+) -> (String, u32) {
+    if !has_var_function(value) {
+        return (value.to_string(), 0);
+    }
+    let token_id = first_var_name(value)
+        .and_then(|name| token_ids.get(name).copied())
+        .unwrap_or(0);
+    let resolved = substitute_vars(value, token_values).unwrap_or_else(|| value.to_string());
+    (resolved, token_id)
 }
 
 /// (ids << 8) | (classes << 4) | (types), each nibble clamped to 15.

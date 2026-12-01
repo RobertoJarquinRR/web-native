@@ -1,0 +1,11 @@
+body { margin: 0; }
+#grad {
+  width: 200px;
+  height: 100px;
+  background: linear-gradient(to right, #ff0000, #00ff00 50%, #0000ff);
+}
+#ratio {
+  width: 40px;
+  background: #123456;
+  aspect-ratio: 4 / 3;
+}

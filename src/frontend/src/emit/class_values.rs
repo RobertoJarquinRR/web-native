@@ -85,6 +85,8 @@ const FLAG_AUTO: u16 = 0x0008;
 const FLAG_NORMAL: u16 = 0x0010;
 const FLAG_CURRENT: u16 = 0x0020;
 const FLAG_IMPORTANT: u16 = 0x0040;
+/// Blob v10: the declaration carries a token id (flag bit 7).
+pub(crate) const FLAG_TOKEN: u16 = 0x0080;
 
 fn decl(property: u16, flags: u16, value_a: u32, value_b: u32) -> ClassDecl {
     ClassDecl {
@@ -92,6 +94,7 @@ fn decl(property: u16, flags: u16, value_a: u32, value_b: u32) -> ClassDecl {
         flags,
         value_a,
         value_b,
+        token_id: 0,
         text: String::new(),
     }
 }

@@ -4,116 +4,16 @@
 
 #include "webnative.h"
 #include "document/wn_blob.h"
+#include "document/wn_blob_map.h"
+#include "document/wn_blob_section.h"
+#include "document/wn_blob_v10.h"
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
-
-typedef struct {
-    void *mapping;
-    void *mapping_handle;
-    const unsigned char *data;
-    size_t size;
-} WnBlobMap;
 
 _Static_assert(sizeof(WnBlobStateRecord) == 8, "WnBlobStateRecord must stay 8 bytes");
 _Static_assert(sizeof(WnBlobStateStyle) == 16, "WnBlobStateStyle must stay 16 bytes");
 _Static_assert(sizeof(WnBlobTextExtras) == 8, "WnBlobTextExtras must stay 8 bytes");
 _Static_assert(sizeof(WnBlobMediaRecord) == 16, "WnBlobMediaRecord must stay 16 bytes");
-static int blob_map_open(WnBlobMap *map, const char *path)
-{
-    memset(map, 0, sizeof(*map));
-#if defined(_WIN32)
-    {
-        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                                  FILE_ATTRIBUTE_NORMAL, NULL);
-        LARGE_INTEGER length;
-        HANDLE mapping;
-        if (file == INVALID_HANDLE_VALUE) {
-            return 1;
-        }
-        if (!GetFileSizeEx(file, &length) || length.QuadPart <= 0 ||
-            (uint64_t)length.QuadPart > (uint64_t)(size_t)-1) {
-            CloseHandle(file);
-            return 1;
-        }
-        mapping = CreateFileMappingA(file, NULL, PAGE_READONLY, 0, 0, NULL);
-        CloseHandle(file);
-        if (mapping == NULL) {
-            return 1;
-        }
-        map->data = (const unsigned char *)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-        if (map->data == NULL) {
-            CloseHandle(mapping);
-            return 1;
-        }
-        map->mapping = (void *)map->data;
-        map->mapping_handle = (void *)mapping;
-        map->size = (size_t)length.QuadPart;
-        return 0;
-    }
-#else
-    {
-        FILE *file = fopen(path, "rb");
-        long length;
-        unsigned char *buffer;
-        if (file == NULL) {
-            return 1;
-        }
-        if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) <= 0 ||
-            fseek(file, 0, SEEK_SET) != 0) {
-            fclose(file);
-            return 1;
-        }
-        buffer = (unsigned char *)malloc((size_t)length);
-        if (buffer == NULL || fread(buffer, 1, (size_t)length, file) != (size_t)length) {
-            free(buffer);
-            fclose(file);
-            return 1;
-        }
-        fclose(file);
-        map->data = buffer;
-        map->mapping = buffer;
-        map->size = (size_t)length;
-        return 0;
-    }
-#endif
-}
-
-static void blob_map_close(WnBlobMap *map)
-{
-#if defined(_WIN32)
-    if (map->mapping != NULL) {
-        UnmapViewOfFile(map->mapping);
-    }
-    if (map->mapping_handle != NULL) {
-        CloseHandle((HANDLE)map->mapping_handle);
-    }
-#else
-    free(map->mapping);
-#endif
-    memset(map, 0, sizeof(*map));
-}
-
-static const WnBlobSection *find_section(const WnBlobSection *sections, uint32_t count,
-                                         uint32_t id, uint32_t file_size, uint32_t *out_size)
-{
-    for (uint32_t i = 0; i < count; ++i) {
-        const WnBlobSection *section = &sections[i];
-        if (section->id != id) {
-            continue;
-        }
-        if (section->offset > file_size || section->size > file_size - section->offset) {
-            return NULL;
-        }
-        *out_size = section->size;
-        return section;
-    }
-    return NULL;
-}
 
 /* ABI v6: live-document registry. release() checks it before dereferencing so
  * a double release of an already-freed document is clamped instead of walking
@@ -177,7 +77,7 @@ static void document_free(wn_document *document)
         map.mapping_handle = document->mapping_handle;
         map.data = NULL;
         map.size = 0;
-        blob_map_close(&map);
+        wn_blob_map_close(&map);
     }
     free(document);
 }
@@ -275,6 +175,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
     uint32_t video_count = 0;
     const WnBlobMediaRecord *media_records = NULL;
     uint32_t state_total = 0;
+    WnBlobStops v10;
     UiStateStyle *states = NULL;
     const char *strings;
     wn_document *document;
@@ -312,33 +213,33 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
         return NULL;
     }
     sections = (const WnBlobSection *)(data + WN_BLOB_HEADER_SIZE);
-    nodes_section = find_section(sections, header->section_count, WN_BLOB_SECTION_NODES,
+    nodes_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_NODES,
                                  header->file_size, &nodes_size);
-    names_section = find_section(sections, header->section_count, WN_BLOB_SECTION_NAMES,
+    names_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_NAMES,
                                  header->file_size, &names_size);
-    strings_section = find_section(sections, header->section_count, WN_BLOB_SECTION_STRINGS,
+    strings_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_STRINGS,
                                    header->file_size, &strings_size);
     if (nodes_section == NULL || names_section == NULL || strings_section == NULL) {
         wn_set_error("wn_document_load_blob: %s: missing required section", origin);
         return NULL;
     }
-    inputs_section = find_section(sections, header->section_count, WN_BLOB_SECTION_INPUTS,
+    inputs_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_INPUTS,
                                   header->file_size, &inputs_size);
     if (inputs_section == NULL) {
         inputs_size = 0;
     }
-    states_section = find_section(sections, header->section_count, WN_BLOB_SECTION_STATES,
+    states_section = wn_blob_find_section(sections, header->section_count, WN_BLOB_SECTION_STATES,
                                   header->file_size, &states_size);
     if (states_section == NULL) {
         states_size = 0;
     }
-    text_extras_section = find_section(sections, header->section_count,
+    text_extras_section = wn_blob_find_section(sections, header->section_count,
                                        WN_BLOB_SECTION_TEXT_EXTRAS, header->file_size,
                                        &text_extras_size);
     if (text_extras_section == NULL) {
         text_extras_size = 0;
     }
-    media_section = find_section(sections, header->section_count,
+    media_section = wn_blob_find_section(sections, header->section_count,
                                  WN_BLOB_SECTION_MEDIA, header->file_size,
                                  &media_size);
     if (media_section == NULL) {
@@ -353,6 +254,9 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
 
     strings = (const char *)(data + strings_section->offset);
     blob_nodes = (const WnBlobNode *)(data + nodes_section->offset);
+    if (!wn_blob_v10_prepare(data, header, sections, blob_nodes, &v10, origin)) {
+        return NULL;
+    }
     {
         const uint32_t *name_offsets =
             (const uint32_t *)(data + names_section->offset);
@@ -675,6 +579,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
         return NULL;
     }
     document->refs = 1;
+    wn_blob_v10_attach(document, &v10);
     if (document_track(document) != 0) {
         wn_set_error("wn_document_load_blob: %s: out of memory tracking the document",
                      origin);
@@ -752,6 +657,7 @@ static wn_document *blob_parse(const unsigned char *data, size_t size,
             }
         }
         if (!wn_blob_node_boxes(src, dst, i, origin)) goto fail;
+        wn_blob_v10_node(src, dst);
         if (src->kind == WN_BLOB_NODE_VIDEO) {
             ++video_count;
             if (media_records == NULL ||
@@ -966,13 +872,13 @@ wn_document *wn_document_load_blob(const char *path)
     WnBlobMap map;
     wn_document *document;
 
-    if (path == NULL || blob_map_open(&map, path) != 0) {
+    if (path == NULL || wn_blob_map_open(&map, path) != 0) {
         wn_set_error("wn_document_load_blob: cannot open %s", path != NULL ? path : "(null)");
         return NULL;
     }
     document = blob_parse(map.data, map.size, &map, path);
     if (document == NULL) {
-        blob_map_close(&map);
+        wn_blob_map_close(&map);
     }
     return document;
 }

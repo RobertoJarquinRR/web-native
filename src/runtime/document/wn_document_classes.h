@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "document/wn_blob.h"
+#include "document/wn_blob_error.h"
 #include "document/wn_document_format.h"
 
 #if defined(__cplusplus)

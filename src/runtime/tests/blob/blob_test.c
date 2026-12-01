@@ -585,6 +585,148 @@ static unsigned char *build_v8_class_blob(size_t *out_size)
     return data;
 }
 
+
+/* Blob v10 feature fixture: two nodes, a linear gradient over three stops, a
+ * declared 4:3 aspect ratio and two class declarations that reference tokens
+ * while still carrying their compile-time values (a color and a font-family,
+ * the strict-flag path). */
+static unsigned char *build_v10_feature_blob(size_t *out_size)
+{
+    enum { POOL_BYTES = 43 };
+    const uint32_t section_count = 7u;
+    uint32_t nodes_offset = align_up8(WN_BLOB_HEADER_SIZE +
+                                      section_count * (uint32_t)sizeof(WnBlobSection));
+    uint32_t nodes_bytes = 2u * (uint32_t)sizeof(WnBlobNode);
+    uint32_t names_offset = nodes_offset + nodes_bytes;
+    uint32_t names_bytes = 2u * (uint32_t)sizeof(uint32_t);
+    uint32_t strings_offset = names_offset + names_bytes;
+    uint32_t classes_offset = align_up8(strings_offset + POOL_BYTES);
+    uint32_t classes_bytes = (uint32_t)sizeof(WnBlobClass);
+    uint32_t rules_offset = classes_offset + classes_bytes;
+    uint32_t rules_bytes = (uint32_t)sizeof(WnBlobRulesHeader) +
+                           (uint32_t)sizeof(WnBlobRule) +
+                           2u * (uint32_t)sizeof(WnBlobRuleDecl);
+    uint32_t tokens_offset = rules_offset + rules_bytes;
+    uint32_t tokens_bytes = 2u * (uint32_t)sizeof(WnBlobToken);
+    uint32_t stops_offset = tokens_offset + tokens_bytes;
+    uint32_t stops_bytes = 3u * (uint32_t)sizeof(WnBlobStop);
+    uint32_t total = align_up8(stops_offset + stops_bytes);
+    unsigned char *data = (unsigned char *)calloc(1, total);
+    WnBlobHeader *header;
+    WnBlobSection *sections;
+    WnBlobNode *nodes;
+    uint32_t *names;
+    unsigned char *pool;
+    WnBlobClass *classes;
+    WnBlobRulesHeader *rules_header;
+    WnBlobRule *rules;
+    WnBlobRuleDecl *decls;
+    WnBlobToken *tokens;
+    WnBlobStop *stops;
+
+    if (data == NULL) {
+        return NULL;
+    }
+    header = (WnBlobHeader *)data;
+    header->magic = WN_BLOB_MAGIC;
+    header->version = WN_BLOB_VERSION;
+    header->section_count = section_count;
+    header->file_size = total;
+    header->node_count = 2u;
+    header->viewport_width = 400u;
+    header->viewport_height = 300u;
+
+    sections = (WnBlobSection *)(data + WN_BLOB_HEADER_SIZE);
+    sections[0].id = WN_BLOB_SECTION_NODES;
+    sections[0].offset = nodes_offset;
+    sections[0].size = nodes_bytes;
+    sections[1].id = WN_BLOB_SECTION_NAMES;
+    sections[1].offset = names_offset;
+    sections[1].size = names_bytes;
+    sections[2].id = WN_BLOB_SECTION_STRINGS;
+    sections[2].offset = strings_offset;
+    sections[2].size = POOL_BYTES;
+    sections[3].id = WN_BLOB_SECTION_CLASSES;
+    sections[3].offset = classes_offset;
+    sections[3].size = classes_bytes;
+    sections[4].id = WN_BLOB_SECTION_RULES;
+    sections[4].offset = rules_offset;
+    sections[4].size = rules_bytes;
+    sections[5].id = WN_BLOB_SECTION_TOKENS;
+    sections[5].offset = tokens_offset;
+    sections[5].size = tokens_bytes;
+    sections[6].id = WN_BLOB_SECTION_STOPS;
+    sections[6].offset = stops_offset;
+    sections[6].size = stops_bytes;
+
+    nodes = (WnBlobNode *)(data + nodes_offset);
+    nodes[0].parent = -1;
+    nodes[0].font_size = 16.0f;
+    nodes[0].opacity = 1.0f;
+    nodes[1].parent = 0;
+    nodes[1].font_size = 16.0f;
+    nodes[1].opacity = 1.0f;
+    nodes[1].class_mask[0] = 1u;
+    nodes[1].fill.kind = WN_BLOB_FILL_LINEAR;
+    nodes[1].fill.stop_count = 3u;
+    nodes[1].fill.p0 = 90.0f;
+    nodes[1].fill.stop_offset = 0u;
+    nodes[1].aspect_ratio = 4.0f / 3.0f;
+    nodes[1].aspect_flags = WN_BLOB_ASPECT_DECLARED;
+
+    names = (uint32_t *)(data + names_offset);
+    names[0] = 21u;
+    names[1] = 24u;
+
+    pool = data + strings_offset;
+    memcpy(pool + 1, "alpha", 5);
+    memcpy(pool + 7, "--ink", 5);
+    memcpy(pool + 13, "#112233", 7);
+    memcpy(pool + 21, "n0", 2);
+    memcpy(pool + 24, "n1", 2);
+    memcpy(pool + 27, "--font", 6);
+    memcpy(pool + 34, "Segoe UI", 8);
+
+    classes = (WnBlobClass *)(data + classes_offset);
+    classes[0].name = 1u;
+    classes[0].class_id = 1u;
+
+    rules_header = (WnBlobRulesHeader *)(data + rules_offset);
+    rules_header->rule_count = 1u;
+    rules_header->decl_count = 2u;
+    rules = (WnBlobRule *)(rules_header + 1);
+    rules[0].class_id = 1u;
+    rules[0].decl_offset = 0u;
+    rules[0].decl_count = 2u;
+    rules[0].specificity = 0x010u;
+    decls = (WnBlobRuleDecl *)(rules + 1);
+    decls[0].property = (uint16_t)1; /* background */
+    decls[0].flags = WN_BLOB_DECL_TOKEN;
+    decls[0].value_a = 0xFF112233u;
+    decls[0].token_id = 2u;          /* --ink is token 2 */
+    decls[1].property = (uint16_t)46; /* font-family, strict flags */
+    decls[1].flags = WN_BLOB_DECL_TOKEN;
+    decls[1].value_a = 34u;           /* "Segoe UI" */
+    decls[1].token_id = 1u;           /* --font is token 1 */
+
+    tokens = (WnBlobToken *)(data + tokens_offset);
+    tokens[0].name = 27u;
+    tokens[0].value = 34u;
+    tokens[1].name = 7u;
+    tokens[1].value = 13u;
+
+    stops = (WnBlobStop *)(data + stops_offset);
+    stops[0].pos = 0.0f;
+    stops[0].argb = 0xFFFF0000u;
+    stops[1].pos = 0.5f;
+    stops[1].argb = 0xFF00FF00u;
+    stops[2].pos = 1.0f;
+    stops[2].argb = 0xFF0000FFu;
+
+    *out_size = total;
+    return data;
+}
+
 static unsigned char *copy_bytes(const unsigned char *source, size_t size)
 {
     unsigned char *copy = (unsigned char *)malloc(size);
@@ -646,7 +788,7 @@ static void run_v8_class_checks(void)
         unsigned char *copy = copy_bytes(blob, size);
         WnBlobHeader *header = (WnBlobHeader *)copy;
         header->version = WN_BLOB_VERSION_V8;
-        check("v8 in the v9 reader is rejected with a typed error",
+        check("v8 in the v10 reader is rejected with a typed error",
               class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V8,
                                   "version 8"));
         free(copy);
@@ -763,6 +905,164 @@ static void run_v8_class_checks(void)
           class_blob_rejected(blob, size - 1u, WN_BLOB_ERROR_NONE,
                               "inconsistent"));
 
+    free(blob);
+}
+
+/* Blob v10: the new fields load, and every corrupt new field fails the load
+ * with its typed error instead of half-applying. */
+static void run_v10_format_checks(void)
+{
+    size_t size = 0;
+    unsigned char *blob = build_v10_feature_blob(&size);
+    wn_document *document;
+
+    check("v10 feature fixture built", blob != NULL && size > 0);
+    if (blob == NULL) {
+        return;
+    }
+    document = wn_document_load_blob_memory(blob, size);
+    check("v10 fixture loads", document != NULL);
+    if (document != NULL) {
+        const UiNode *node = &document->nodes[1];
+        check("v10 fill kind is linear", node->fill.kind == WN_BLOB_FILL_LINEAR);
+        check("v10 fill stop count", node->fill.stop_count == 3u);
+        check("v10 fill angle", node->fill.p0 == 90.0f);
+        check("v10 stops are borrowed",
+              document->stop_count == 3u && document->stops != NULL &&
+                  document->stops[1].argb == 0xFF00FF00u);
+        check("v10 aspect ratio",
+              node->aspect_declared != 0u &&
+                  fabs((double)node->aspect_ratio - 4.0 / 3.0) < 1e-4);
+        check("v10 token reference",
+              document->token_count == 2 && document->class_decl_count == 2 &&
+                  document->class_decls[0].token_id == 2u &&
+                  document->class_decls[1].token_id == 1u &&
+                  document->class_decls[1].property == 46u &&
+                  (document->class_decls[1].flags & WN_BLOB_DECL_TOKEN) != 0u);
+        check("v10 solid node stays zero",
+              document->nodes[0].fill.kind == WN_BLOB_FILL_SOLID &&
+                  document->nodes[0].aspect_declared == 0u);
+        wn_document_destroy(document);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        ((WnBlobHeader *)copy)->version = WN_BLOB_VERSION_V9;
+        check("v9 in the v10 reader is rejected with a typed error",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_VERSION_V9,
+                                  "version 9"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[1].fill.kind = 9u;
+        check("unknown fill kinds are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NODE_FILL, "kind"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[1].fill.stop_count = 1u;
+        check("a gradient with one stop is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NODE_FILL, "stops"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[1].fill.stop_offset = 4u;
+        check("a stop range outside STOPS is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NODE_FILL,
+                                  "outside"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_STOPS);
+        WnBlobStop *stops = (WnBlobStop *)(copy + section->offset);
+        stops[1].pos = (float)NAN;
+        check("a non-finite stop position is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_STOPS, "position"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_STOPS);
+        WnBlobStop *stops = (WnBlobStop *)(copy + section->offset);
+        stops[1].pos = 1.5f;
+        check("a stop position above 1 is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_STOPS, "position"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_STOPS);
+        WnBlobStop *stops = (WnBlobStop *)(copy + section->offset);
+        stops[1].pos = 0.9f;
+        stops[2].pos = 0.5f;
+        check("stops below the previous position are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_STOPS, "below"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_STOPS);
+        section->size += 4u;
+        check("a mis-sized STOPS section is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_STOPS, "multiple"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[1].aspect_ratio = 0.0f;
+        check("a declared zero aspect ratio is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NODE_RATIO,
+                                  "aspect-ratio"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_NODES);
+        WnBlobNode *nodes = (WnBlobNode *)(copy + section->offset);
+        nodes[1].aspect_flags = 0u;
+        check("an undeclared aspect ratio with a value is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_NODE_RATIO,
+                                  "without the declared bit"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_RULES);
+        WnBlobRulesHeader *header = (WnBlobRulesHeader *)(copy + section->offset);
+        WnBlobRule *rules = (WnBlobRule *)(header + 1);
+        WnBlobRuleDecl *decls = (WnBlobRuleDecl *)(rules + 1);
+        decls[0].token_id = 3u;
+        check("token ids outside TOKENS are rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_DECL_TOKEN,
+                                  "references token"));
+        free(copy);
+    }
+    {
+        unsigned char *copy = copy_bytes(blob, size);
+        WnBlobSection *section = find_blob_section(copy, WN_BLOB_SECTION_RULES);
+        WnBlobRulesHeader *header = (WnBlobRulesHeader *)(copy + section->offset);
+        WnBlobRule *rules = (WnBlobRule *)(header + 1);
+        WnBlobRuleDecl *decls = (WnBlobRuleDecl *)(rules + 1);
+        decls[0].flags &= (uint16_t)(0xFFFFu ^ WN_BLOB_DECL_TOKEN);
+        check("a token id without the token flag is rejected",
+              class_blob_rejected(copy, size, WN_BLOB_ERROR_DECL_TOKEN,
+                                  "mismatch"));
+        free(copy);
+    }
+    check("truncated v10 blob is rejected without crashing",
+          class_blob_rejected(blob, size - 1u, WN_BLOB_ERROR_NONE,
+                              "inconsistent"));
     free(blob);
 }
 
@@ -1196,6 +1496,7 @@ int main(int argc, char **argv)
     }
 
     run_v8_class_checks();
+    run_v10_format_checks();
 
     wn_core_destroy(core_builtin);
     wn_core_destroy(core_blob);

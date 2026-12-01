@@ -50,36 +50,36 @@ CXX_SUFFIXES = (".cpp", ".cc", ".cxx")
 # compares the builtin and file renders, but that comparison alone is
 # tautological (both sides use the same emission).
 PINNED_BLOBS = {
-    "canonical": "ee91b8451df981adb4aa85be7988e47b0b731e20832907e51325044717d86c65",
-    "input": "3209f7aa36caf7906948e034a37720ced36a414c9823d9cf511c124894869eed",
-    "fidelity": "adb25af30cea720b53387609d553bf64cb554a0bb4dc5c5a24f8df3f9a26be2d",
-    "pilot": "2fda5002a1cf222d075e2706e933fc79112bc41ad489131314c67d9cce08ca70",
-    "dynamic": "2e3bc0aef755e9a06bec807ff465aec520ff7ea7244104ee4f5ce420a6e01da6",
-    "cache": "5d0914f4a52ca67c3cff1edacd046495833a3198559191ab7e31c179f98fe6f7",
+    "canonical": "78f58e6c7645e22afe049f2343a9910eddd089f5ea8a55cda75ca202ff7b9023",
+    "input": "fd5f19b89fea8122b37d272c49cbc82c8eda9823d58d79b947cb5df4cb3171f4",
+    "fidelity": "70deb7d940f3712a3fffc9218edaa18b80148b8aaf107bc68abf9e6d4dcd80a1",
+    "pilot": "87efc10434d23e3b05ada8867e95f7306f9f6c8d8d107dc2db18240d3195e39f",
+    "dynamic": "5f07ba911f616b88a6d35c03386a51031c369c7fce08bf28be757689b04bc0c5",
+    "cache": "e1320dc9687e8ffa04ffbbd75fdb099e883b13b113f04591682f98b1157744ce",
     # CSS suite fixtures (HTML/CSS -> blob, same pinning rule as the corpus).
-    "css_card": "6d74c7b327a9fa23e2a5957df3e546c34b59516ee89efb41f950f40d12b73921",
-    "css_control": "0b123662fc0abf15e5b254fe9e102b04b60524a747f1955d7f86b2de8df525b2",
-    "css_none": "6e7adaef0893bd6019568a7cedf50cfdc616a37fa4f2c0665b165781e8aac257",
+    "css_card": "586a3995f0ca7fef25d676ebc6725c01d690f710900b704fbb411be556d4dbac",
+    "css_control": "148db14ce0c5e2a1b06c244279b678f6f44d7672ce6ebf853f8d209e365256ca",
+    "css_none": "c0641573afcd5128ea5783dee6cda930755447ea5be597b47371e6e08846a3d1",
     # E8 native <video controls> fixture (HTML/CSS -> blob, 1280x720).
-    "media_controls": "f629227c994e42f00690102a6a6784fadf19932c40c88e255de0a6fb7ec686ab",
+    "media_controls": "f9cfeb7a780ef190100a6494b53dbb76b7226a6e23c7e81c5d2aa99a498d7a3b",
     # Group-opacity pixel fixtures (emitted by the css suite, verified there).
-    "opacity": "0c9153a91a64dd9c8906911927728c9c05860c6f7f055033e74a6ac126d2899e",
-    "opacity_deep": "fdb5adadf1292273eb08341772f9b4d3ee81ea3897e41020c3241e8f1e2a0395",
+    "opacity": "90d85e7b7ef6d01716c14ea33d35db1ef027a1866aa7a24f222e394e5f43e54c",
+    "opacity_deep": "75c78a2d2821add7d93de925fbcc82b6d919836c49f2a072d34e8c6d365dc662",
     # Position fixture (relative/absolute boxes, verified on d3d11 + wgpu).
-    "position": "87275451832bc2f1e6b7857903e84c384b086aea25e73da4c402bc96e3150d85",
+    "position": "4dc74d712450be6878888334d920b3d827e4a2709169d63f7fa96c47527bd674",
     # Fixed / sticky / static-item z-index fixtures (v4 position + v5 z-index).
-    "fixed": "16fad4526dce6a878d92bfc1ddf3e7eaa8eb94167f2237316c661e9c105da18f",
-    "sticky": "ceda87a5d3e91435e5a76f393f44c2a896dc00e80bec4604d0b20e30d3c5aa9a",
-    "zitem": "6606383fed2448d91cab62f7a0fdd766d3eb856345b38e502675276590a212d5",
+    "fixed": "c6b0125c569d63bedbdbc84c7b4989887a110a77e8d1f63331dc708da072992d",
+    "sticky": "d1b6563875749d6f194827fd8c73413b80eee79e3349be7b81fb0359639fcfc1",
+    "zitem": "e28accb18367e5fd1b731af1864fb32dde2fdd90d9ea88ade5de40604c0bbcdb",
     # z-index / stacking-context fixture (blob v5, d3d11 + wgpu).
-    "z": "59a158c8a415aa6d68c74958608292ec6c0c4350d169afcece4a37cfbc88da8c",
+    "z": "6ceca14c598ae110a16bb61347e82d0e79e7366257d201edc3f028582c8c1e6b",
     # CSS state fixture (blob v6, d3d11 + wgpu).
-    "state": "c9664c86e2b596725fbbab7c1356ade59a3d076bda8a75b4a6d95d8a9cb61b7b",
+    "state": "69b2518c5b0e35f13c27b24fc29c9c141fa15ec8889a1ae7b5bb95654382e754",
     # Extended state fixture: nth-child, focus-visible/within, state weight,
     # ellipsis (blob v6 additive, d3d11 + wgpu).
-    "state_ext": "2eae5e792adc7edd7f74c94531149a6a476757bf399a2a143a2b1715cf233272",
+    "state_ext": "42a70fbd29431b2ead1bc6b5dc3fd2400f3380f3f251701cb3c699e6e9994507",
     # Media fixture: kind 6 video nodes + the optional media section (blob v8).
-    "media": "d3c0052de802a8389032d4e232037f2e06f9188580c17f39ce6869691e38cbf1",
+    "media": "989594de83269006f53ea2b3965cb0f4754a0588a0c0fd93ff79e1300d0c19f9",
 }
 
 
@@ -2218,7 +2218,7 @@ def run_media() -> int:
              CORE_LIBS)
     dump_text = _run(dump_exe, [str(blob)], out)
     _expect(dump_text, [
-        "format=wnui/9",
+        "format=wnui/10",
         " kind=video ",
         'media node=1 src="clips/poster.mp4" poster="posters/poster.png" '
         "flags=controls,autoplay,loop,muted preload=metadata",
@@ -2297,7 +2297,7 @@ def run_dump() -> int:
 
     log_step("dump: canonical JSON projection")
     document = json.loads(_run(exe, ["--json", str(canonical)], out))
-    if document.get("format") != "wnui/9":
+    if document.get("format") != "wnui/10":
         raise CliError(f"unexpected dump format: {document.get('format')!r}")
     if document.get("viewport") != {"width": 960, "height": 640}:
         raise CliError(f"unexpected dump viewport: {document.get('viewport')!r}")
@@ -2306,10 +2306,29 @@ def run_dump() -> int:
     if document.get("input_count") != 0 or document.get("inputs") != []:
         raise CliError("canonical page must not carry inputs")
 
+    log_step("dump: v10 gradient, aspect-ratio and token projection")
+    features_blob = _emit_css_fixture("features", suite, 220, 120,
+                                      out / "fixture" / "features")
+    features_text = _run(exe, [str(features_blob)], out)
+    _expect(features_text, [
+        "format=wnui/10",
+        " fill=linear stops=3 ",
+        "angle=90.0000",
+        "aspect=1.3333",
+    ], "wnui-dump v10 projection")
+    features = json.loads(_run(exe, ["--json", str(features_blob)], out))
+    fills = [node for node in features["nodes"]
+             if node.get("fill_kind") == "linear"]
+    if len(fills) != 1 or fills[0].get("fill_stops") != 3:
+        raise CliError(f"unexpected JSON gradient projection: {features['nodes']!r}")
+    ratios = [node for node in features["nodes"] if "aspect_ratio" in node]
+    if len(ratios) != 1 or abs(ratios[0]["aspect_ratio"] - 1.3333) > 1e-3:
+        raise CliError(f"unexpected JSON aspect-ratio projection: {ratios!r}")
+
     log_step("dump: class table projection")
     classes_text = _run(exe, ["--classes", str(canonical)], out)
     _expect(classes_text, [
-        "format=wnui/9 classes=",
+        "format=wnui/10 classes=",
         "class id=1 name=",
         "declarations=",
         "sections classes=",
@@ -2385,10 +2404,12 @@ def run_layout_conformance() -> int:
         cwd=suite,
     )
     # Ratchet: the score may only go up. Raising it is a deliberate re-pin in
-    # the same commit as the layout fix; a drop fails the gate.
+    # the same commit as the fix; a drop fails the gate. Blob v10 keeps the
+    # compact row-gap/column-gap longhands, which fixes gap_row_gap_align_items_end
+    # (174 -> 175) without touching core/layout.
     _expect(
         text,
-        ["layout conformance: 174/180 passed, 1102 skipped, 6 failed"],
+        ["layout conformance: 175/180 passed, 1102 skipped, 5 failed"],
         "layout conformance score",
     )
     log_info(f"layout conformance: report written to {out / 'report.md'}")
