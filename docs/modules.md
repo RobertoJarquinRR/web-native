@@ -103,6 +103,7 @@ src/runtime/
 
   media/
     media_core.c          API media del core: consultas, eventos, transporte
+    media_snapshot.c      E5a2: un frame de un archivo local, fuera de sesión
     media_registry.c      cadena de proveedores (agnóstica del proveedor)
     media_null.c          proveedor nulo, siempre al final
     media_test.c          proveedor sintético (solo tests)
@@ -158,9 +159,11 @@ src/runtime/
   wn_clipboard.c/.h       backends de clipboard (Windows / memoria)
   wn_app.c                capa standalone sobre wn_view
   wn_app_nodes.c          setters por nodo de la ABI standalone
-  wn_app_media.c          forwards de subtítulos de la ABI standalone
+  wn_app_media.c          forwards de transporte y subtítulos de la ABI standalone
   wn_class_api.c          ABI de la cascada de clases v8
-  host_win32.c            ventana, WndProc, DPI e IME
+  host_win32.c            ventana, WndProc, DPI y bucle de frames
+  host_win32_ime.c        backend IMM32 (composición, caret y candidatos)
+  host_win32_internal.h   estado del host compartido por los dos .c
   wn_common.c             errores thread-local y utilidades
 
   text/

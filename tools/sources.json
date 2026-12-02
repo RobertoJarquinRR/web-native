@@ -57,6 +57,7 @@
       "src/runtime/media/media_core.c",
       "src/runtime/media/media_null.c",
       "src/runtime/media/media_registry.c",
+      "src/runtime/media/media_snapshot.c",
       "src/runtime/media/session/clock.c",
       "src/runtime/media/session/node_media.c",
       "src/runtime/media/session/session.c",
@@ -122,7 +123,8 @@
       "src/runtime/wn_class_api.c"
     ],
     "host": [
-      "src/runtime/host_win32.c"
+      "src/runtime/host_win32.c",
+      "src/runtime/host_win32_ime.c"
     ],
     "renderer_wgpu": [
       "src/runtime/renderer_wgpu.c"
