@@ -390,7 +390,7 @@ void wn_media_begin_open(wn_core *core, int node, WnMediaNode *m)
         wn_media_session_fail(core, node, m, status, detail);
         return;
     }
-    wn_media_apply_open_info(core, m, &info);
+    wn_media_apply_open_info(core, node, m, &info);
     s->hardware_decode = wn_media_diag_hardware();
     if (m->has_pending_start) {
         /* 3.9: the IDLE seek is the start position. Seek before decoding so

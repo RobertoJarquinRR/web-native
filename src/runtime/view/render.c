@@ -201,7 +201,12 @@ wn_status wn_view_render(wn_view *view)
          * measured display period so the presenter's lead follows 120/144 Hz
          * panels instead of assuming 60. Offscreen/no-vsync renders report ~0
          * and keep the default. */
-        if (renderer_stats.last_present_ms >= 4.0) {
+        if (renderer_stats.display_period_ms >= 4.0) {
+            /* Measured refresh from the swapchain: the honest source. */
+            view->stats.frame_period_ms = renderer_stats.display_period_ms;
+        } else if (renderer_stats.last_present_ms >= 4.0) {
+            /* Fallback when the backend has no frame statistics: a vsync
+             * Present blocks for about one refresh. */
             if (view->stats.frame_period_ms <= 0.0) {
                 view->stats.frame_period_ms = renderer_stats.last_present_ms;
             } else {

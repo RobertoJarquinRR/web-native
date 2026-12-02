@@ -487,6 +487,11 @@ int wn_core_media_threads(const wn_core *core);
  * lead between the audio clock and the frame it shows. 0 keeps 60 Hz. */
 void wn_core_set_display_period(wn_core *core, int64_t period_us);
 int64_t wn_core_display_period(const wn_core *core);
+
+/* 1 when both axes are declared (px, %, calc), so the node's box does not
+ * depend on its intrinsic size and a media intrinsic change needs no
+ * relayout. */
+int wn_core_node_size_declared(const wn_core *core, int node);
 /* Workers detached after the close budget (never freed to avoid a UAF). */
 int wn_core_media_thread_leaks(const wn_core *core);
 

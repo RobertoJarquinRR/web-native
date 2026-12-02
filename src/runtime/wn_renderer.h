@@ -42,6 +42,7 @@ typedef struct wn_renderer_stats {
     int frames;
     double last_cpu_ms;     /* acquire + encode + submit, present excluded */
     double last_present_ms;
+    double display_period_ms; /* measured refresh period (0 = unknown) */
     int image_failures;     /* images skipped because decode/cache failed */
 } wn_renderer_stats;
 

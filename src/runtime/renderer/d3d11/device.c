@@ -168,6 +168,31 @@ static int create_swapchain(WnD3D11 *gpu, void *handle, int width, int height)
                                                      &gpu->swapchain);
         if (SUCCEEDED(hr) && gpu->swapchain != NULL) {
             gpu->flip_model = 1;
+            /* The display period must come from the panel mode, not from our
+             * own presents: GetFrameStatistics measures what we submitted, so
+             * pacing the loop by it would feed back into itself. */
+            {
+                IDXGIOutput *output = NULL;
+                DXGI_OUTPUT_DESC output_desc;
+                DEVMODEW mode;
+                if (SUCCEEDED(gpu->swapchain->lpVtbl->GetContainingOutput(
+                        gpu->swapchain, &output)) &&
+                    output != NULL) {
+                    memset(&output_desc, 0, sizeof(output_desc));
+                    memset(&mode, 0, sizeof(mode));
+                    mode.dmSize = sizeof(mode);
+                    if (SUCCEEDED(output->lpVtbl->GetDesc(output,
+                                                          &output_desc)) &&
+                        EnumDisplaySettingsW(output_desc.DeviceName,
+                                             ENUM_CURRENT_SETTINGS, &mode) &&
+                        mode.dmDisplayFrequency >= 20 &&
+                        mode.dmDisplayFrequency <= 240) {
+                        gpu->display_period_ms =
+                            1000.0 / (double)mode.dmDisplayFrequency;
+                    }
+                    output->lpVtbl->Release(output);
+                }
+            }
         } else {
             gpu->swapchain = NULL;
         }

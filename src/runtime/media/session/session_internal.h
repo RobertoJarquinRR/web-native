@@ -73,7 +73,7 @@ void wn_media_clear_queue_nolock(WnMediaSession *s);
 void wn_media_clear_queue(WnMediaSession *s);
 int wn_media_frame_count(WnMediaSession *s);
 void wn_media_note_frame_bytes(WnMediaSession *s, const wn_video_frame *f);
-void wn_media_apply_open_info(wn_core *core, WnMediaNode *m,
+void wn_media_apply_open_info(wn_core *core, int node, WnMediaNode *m,
                               const wn_media_info *info);
 int wn_media_pump_decode(wn_core *core, int node, WnMediaNode *m,
                          WnMediaSession *s, int seeking);
