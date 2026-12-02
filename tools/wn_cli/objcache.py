@@ -72,8 +72,11 @@ _COFF_MACHINES = {
     b"\x64\xaa",  # ARM64EC
 }
 
-_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)')
-_DYNAMIC_INCLUDE_RE = re.compile(r'^\s*#\s*include\s+[A-Za-z_]')
+# #embed resolves its file exactly like a quoted #include, so the scanner treats
+# both as dependencies. Without this the cache would key on the header text alone
+# and serve an object built from an older blob.
+_INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|embed)\s*(?:"([^"]+)"|<([^>]+)>)')
+_DYNAMIC_INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|embed)\s+[A-Za-z_]')
 _DYNAMIC_TOKEN_RE = re.compile(r'__DATE__|__TIME__|__TIMESTAMP__')
 
 _stats = {"hits": 0, "misses": 0, "uncached": 0}
@@ -227,9 +230,9 @@ def _file_hash(path: Path) -> str:
 
 
 def _includes_of(path: Path) -> list[tuple[bool, str]] | None:
-    """Parsed #include directives of one file (quoted flag + name).
+    """Parsed #include and #embed directives of one file (quoted flag + name).
 
-    None means the file uses a macro #include, embeds __DATE__/__TIME__ or
+    None means the file uses a macro directive, expands __DATE__/__TIME__ or
     cannot be read; a TU that reaches such a file is compiled but never cached.
     """
     try:
