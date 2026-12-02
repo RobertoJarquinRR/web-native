@@ -482,6 +482,11 @@ const char *wn_core_node_media_poster(const wn_core *core, int node);
  * Win32; elsewhere it stays inline and returns 0. */
 int wn_core_set_media_threads(wn_core *core, int enabled);
 int wn_core_media_threads(const wn_core *core);
+
+/* Display period measured by the view; the media presenter uses it as the
+ * lead between the audio clock and the frame it shows. 0 keeps 60 Hz. */
+void wn_core_set_display_period(wn_core *core, int64_t period_us);
+int64_t wn_core_display_period(const wn_core *core);
 /* Workers detached after the close budget (never freed to avoid a UAF). */
 int wn_core_media_thread_leaks(const wn_core *core);
 

@@ -19,6 +19,10 @@
 
 #define WN_HOST_CLASS L"WebNativeAbiHostWindow"
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
 typedef struct {
     HWND hwnd;
     HINSTANCE instance;
@@ -31,6 +35,16 @@ typedef struct {
     int click_count;      /* 2 while a double click release is pending */
     int caret_blink;
     int tick_ms;
+    /* Absolute frame schedule: submit ~3 ms before the next vblank instead of
+     * sleeping a fixed 16.6 ms (which the 15.6 ms timer rounds to ~31 ms). */
+    HANDLE frame_timer;
+    int64_t period_us;
+    int64_t next_vblank_us;
+    int64_t last_frame_us;
+    int64_t pace_interval_us[256];
+    int64_t pace_wake_us[256];
+    int pace_count;
+    int late_frames;
     /* ABI v7 IME: the input context detached while no editable input owns the
      * focus, the last caret/candidate boxes in client px, and the composition
      * bookkeeping used to tell a commit from a cancel at ENDCOMPOSITION. */
@@ -44,6 +58,7 @@ typedef struct {
     wn_host_event_fn on_event;
     wn_host_frame_fn on_frame;
     int (*wants_frame)(void *userdata);
+    int (*frame_period_us)(void *userdata);
     void *userdata;
 } WnHostWin32;
 
@@ -620,7 +635,14 @@ static int host_create(void **context, const wn_host_config *config,
     host->on_event = on_event;
     host->on_frame = on_frame;
     host->wants_frame = config != NULL ? config->wants_frame : NULL;
+    host->frame_period_us = config != NULL ? config->frame_period_us : NULL;
     host->userdata = userdata;
+    host->period_us = 16667;
+    host->frame_timer = CreateWaitableTimerExW(
+        NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (host->frame_timer == NULL) {
+        host->frame_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    }
     host->title = wn_strdup_(config != NULL && config->title != NULL
                                  ? config->title
                                  : "webnative");
@@ -683,6 +705,67 @@ static int64_t host_now_us(void)
     return counter.QuadPart * 1000000 / frequency;
 }
 
+static void host_wait_until(WnHostWin32 *host, int64_t target_us)
+{
+    int64_t wait_us = target_us - host_now_us();
+    if (wait_us <= 0) {
+        return;
+    }
+    if (host->frame_timer != NULL) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)(wait_us * 10); /* relative, 100 ns units */
+        if (SetWaitableTimer(host->frame_timer, &due, 0, NULL, NULL, FALSE)) {
+            (void)MsgWaitForMultipleObjectsEx(1, &host->frame_timer,
+                                              INFINITE, QS_ALLINPUT, 0);
+            return;
+        }
+    }
+    (void)MsgWaitForMultipleObjects(
+        0, NULL, FALSE, (DWORD)((wait_us + 999) / 1000), QS_ALLINPUT);
+}
+
+static int host_cmp_i64(const void *a, const void *b)
+{
+    int64_t x = *(const int64_t *)a;
+    int64_t y = *(const int64_t *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static int64_t host_percentile(int64_t *values, int count, int pct)
+{
+    int index = (int)((int64_t)count * pct / 100);
+    if (index >= count) {
+        index = count - 1;
+    }
+    return values[index];
+}
+
+static void host_pace_report(WnHostWin32 *host)
+{
+    int64_t intervals[256];
+    int64_t wakes[256];
+    int n = host->pace_count;
+    int i;
+    int m = 0;
+    for (i = 0; i < n; ++i) {
+        if (host->pace_interval_us[i] > 0) {
+            intervals[m++] = host->pace_interval_us[i];
+        }
+    }
+    memcpy(wakes, host->pace_wake_us, (size_t)n * sizeof(wakes[0]));
+    qsort(wakes, (size_t)n, sizeof(wakes[0]), host_cmp_i64);
+    qsort(intervals, (size_t)m, sizeof(intervals[0]), host_cmp_i64);
+    printf("pace: frames=%d period=%.2fms interval_p50=%.2fms p99=%.2fms "
+           "wake_p50=%.2fms p99=%.2fms late=%d\n",
+           n, (double)host->period_us / 1000.0,
+           m > 0 ? (double)host_percentile(intervals, m, 50) / 1000.0 : 0.0,
+           m > 0 ? (double)host_percentile(intervals, m, 99) / 1000.0 : 0.0,
+           (double)host_percentile(wakes, n, 50) / 1000.0,
+           (double)host_percentile(wakes, n, 99) / 1000.0,
+           host->late_frames);
+    fflush(stdout);
+}
+
 static int host_run(void *context)
 {
     WnHostWin32 *host = (WnHostWin32 *)context;
@@ -696,7 +779,6 @@ static int host_run(void *context)
             MSG msg;
             BOOL got = 0;
             int force = 0;
-            int want;
             /* Drain the batch first. Mouse moves can arrive much faster than a
              * WARP frame; process the final pointer state and paint once. */
             while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -723,40 +805,86 @@ static int host_run(void *context)
              * waits with a deadline instead of blocking, the way a browser
              * drives its frame loop. Tests keep opting into continuous mode
              * through wn_app_set_max_frames(). */
-            want = host->continuous || got || first ||
-                   (host->wants_frame != NULL &&
-                    host->wants_frame(host->userdata));
-            if (want) {
-                int64_t started = host_now_us();
-                int64_t elapsed;
-                int64_t slack;
-                if (host->on_frame != NULL) {
-                    host->on_frame(host->userdata, force || first);
-                }
-                first = 0;
-                if (!got) {
-                    if (host->continuous) {
-                        Sleep(1);
+            {
+                int media = host->wants_frame != NULL &&
+                            host->wants_frame(host->userdata);
+                int want = host->continuous || first || media || got;
+                int64_t period;
+                int64_t guard;
+                if (!want) {
+                    if (host->on_frame != NULL) {
+                        WaitMessage();
                     } else {
-                        /* Pace to the display budget, not to a fixed sleep. If
-                         * the render spent most of the frame it already waited
-                         * for vsync, and any extra sleep would miss the next
-                         * vblank (half the rate); otherwise top the budget up.
-                         * Messages still wake the loop either way. */
-                        elapsed = host_now_us() - started;
-                        slack = elapsed < 8000 ? 16667 - elapsed : 0;
-                        (void)MsgWaitForMultipleObjects(
-                            0, NULL, FALSE,
-                            slack > 0 ? (DWORD)((slack + 999) / 1000) : 0,
-                            QS_ALLINPUT);
+                        Sleep(1);
+                    }
+                    continue;
+                }
+                period = host->frame_period_us != NULL
+                             ? host->frame_period_us(host->userdata)
+                             : 0;
+                if (period >= 4000 && period <= 100000) {
+                    host->period_us = period;
+                }
+                guard = host->period_us / 4;
+                if (guard > 3000) {
+                    guard = 3000;
+                }
+                if (!host->continuous && !first && media) {
+                    int64_t now = host_now_us();
+                    if (host->next_vblank_us == 0) {
+                        host->next_vblank_us = now + host->period_us;
+                    }
+                    if (now < host->next_vblank_us - guard) {
+                        /* Absolute submit deadline: wake ~3 ms before the
+                         * vblank instead of sleeping a fixed budget the 15.6 ms
+                         * timer would round to ~31 ms. Messages still wake the
+                         * loop and are drained on the next iteration. */
+                        host_wait_until(host, host->next_vblank_us - guard);
+                        continue;
                     }
                 }
-            } else if (host->on_frame != NULL) {
-                WaitMessage();
-            } else {
-                Sleep(1);
+                {
+                    int64_t started = host_now_us();
+                    if (media && host->next_vblank_us != 0 &&
+                        host->pace_count < 256) {
+                        int64_t scheduled = host->next_vblank_us - guard;
+                        host->pace_interval_us[host->pace_count] =
+                            host->last_frame_us > 0
+                                ? started - host->last_frame_us
+                                : 0;
+                        host->pace_wake_us[host->pace_count] =
+                            started - scheduled;
+                        if (started - scheduled > host->period_us / 2) {
+                            host->late_frames += 1;
+                        }
+                        host->pace_count += 1;
+                    }
+                    host->last_frame_us = started;
+                    if (host->on_frame != NULL) {
+                        host->on_frame(host->userdata, force || first);
+                    }
+                    first = 0;
+                    if (media) {
+                        if (host->next_vblank_us == 0) {
+                            host->next_vblank_us = started;
+                        }
+                        host->next_vblank_us += host->period_us;
+                        if (host->next_vblank_us <= host_now_us()) {
+                            host->next_vblank_us =
+                                host_now_us() + host->period_us;
+                        }
+                    } else {
+                        host->next_vblank_us = 0;
+                    }
+                }
+                if (host->continuous && !got) {
+                    Sleep(1);
+                }
             }
         }
+    }
+    if (getenv("WN_PACE_LOG") != NULL && host->pace_count > 0) {
+        host_pace_report(host);
     }
     return 0;
 }
@@ -873,6 +1001,10 @@ static void host_destroy(void *context)
         }
         DestroyWindow(host->hwnd);
         host->hwnd = NULL;
+    }
+    if (host->frame_timer != NULL) {
+        CloseHandle(host->frame_timer);
+        host->frame_timer = NULL;
     }
     wn_free_(host->title);
     free(host);

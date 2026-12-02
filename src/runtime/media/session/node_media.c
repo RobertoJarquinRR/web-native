@@ -396,7 +396,12 @@ int wn_core_media_present(wn_core *core)
         if (s->threaded) {
             s->worker_clock_us = clock_us;
         }
-        lead = WN_MEDIA_DEFAULT_VSYNC_US;
+        /* Display lead: the refresh period the renderer measured, so a
+         * 120/144 Hz panel does not show the frame early. 0 keeps 60 Hz. */
+        lead = wn_core_display_period(core);
+        if (lead <= 0) {
+            lead = WN_MEDIA_DEFAULT_VSYNC_US;
+        }
         if (m->frame_interval_us > 0 &&
             lead > 2 * m->frame_interval_us) {
             lead = 2 * m->frame_interval_us;

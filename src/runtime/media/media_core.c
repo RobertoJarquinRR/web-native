@@ -162,6 +162,18 @@ void wn_media_core_add_thread_leak(wn_core *core)
     }
 }
 
+void wn_core_set_display_period(wn_core *core, int64_t period_us)
+{
+    if (core != NULL && period_us > 0) {
+        core->display_period_us = period_us;
+    }
+}
+
+int64_t wn_core_display_period(const wn_core *core)
+{
+    return core != NULL ? core->display_period_us : 0;
+}
+
 void wn_media_core_dirty(wn_core *core)
 {
     if (core != NULL) {

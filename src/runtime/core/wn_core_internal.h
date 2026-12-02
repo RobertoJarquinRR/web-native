@@ -406,6 +406,9 @@ struct wn_core {
      * workers detached after the 500 ms close budget (§3.6 rule 4). */
     int media_threads;
     int media_thread_leaks;
+    /* Measured display period published by the view (0 = assume 60 Hz). The
+     * video presenter uses it as the display lead. */
+    int64_t display_period_us;
     /* Renderer video sink and injectable clock (NULL = no GPU sink / wall
      * clock). Both are installed by the view and cleared before teardown. */
     const wn_video_sink_ops *media_sink;

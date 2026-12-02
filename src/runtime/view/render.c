@@ -188,6 +188,27 @@ wn_status wn_view_render(wn_view *view)
         view->ops->get_stats(view->renderer, &renderer_stats);
         cpu_ms += renderer_stats.last_cpu_ms;
         view->stats.image_failures = renderer_stats.image_failures;
+        /* A vsync Present blocks for roughly one refresh: use it as the
+         * measured display period so the presenter's lead follows 120/144 Hz
+         * panels instead of assuming 60. Offscreen/no-vsync renders report ~0
+         * and keep the default. */
+        if (renderer_stats.last_present_ms >= 4.0) {
+            if (view->stats.frame_period_ms <= 0.0) {
+                view->stats.frame_period_ms = renderer_stats.last_present_ms;
+            } else {
+                view->stats.frame_period_ms =
+                    view->stats.frame_period_ms * 0.9 +
+                    renderer_stats.last_present_ms * 0.1;
+            }
+        }
+        if (view->core != NULL && view->stats.frame_period_ms >= 4.0) {
+            int64_t period_us = (int64_t)(view->stats.frame_period_ms * 1000.0);
+            if (period_us != view->display_period_us) {
+                /* The presenter uses the real refresh as its display lead. */
+                wn_core_set_display_period(view->core, period_us);
+                view->display_period_us = period_us;
+            }
+        }
     }
     t1 = wn_now_ms();
     if (!view->have_frame) {
@@ -222,6 +243,14 @@ int wn_view_needs_render(const wn_view *view)
         return 1;
     }
     return 0;
+}
+
+int wn_view_frame_period_us(const wn_view *view)
+{
+    if (view == NULL || view->stats.frame_period_ms < 4.0) {
+        return 0;
+    }
+    return (int)(view->stats.frame_period_ms * 1000.0);
 }
 
 int wn_view_get_stats(const wn_view *view, wn_view_stats *stats)
