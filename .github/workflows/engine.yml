@@ -8,16 +8,6 @@ jobs:
   offline-d3d11:
     runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      # Both lanes must stay green: the clang lane is the reference and the
-      # msvc lane stays as the bisect tool until docs/toolchain.md says
-      # otherwise. fail-fast off so one lane never hides the other.
-      fail-fast: false
-      matrix:
-        compiler: [msvc, clang]
-    name: offline-d3d11 (${{ matrix.compiler }})
-    env:
-      WN_COMPILER: ${{ matrix.compiler }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,7 +28,6 @@ jobs:
       # rejects every clang older than 22 with STL1000, so the lane upgrades to
       # a pinned LLVM instead of inheriting whatever the image happens to carry.
       - name: Install LLVM (pinned)
-        if: matrix.compiler == 'clang'
         shell: pwsh
         run: |
           $version = "23.1.3"
@@ -48,8 +37,8 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw "could not install LLVM $version" }
 
-      # The MSVC toolchain stays in both lanes: it provides the SDK headers,
-      # the CRT and the linker that clang-cl also uses.
+      # clang-cl is only the compiler; the SDK headers, the CRT and the linker
+      # still come from the MSVC Build Tools.
       - name: Verify the MSVC toolchain (SDK, CRT and linker)
         shell: pwsh
         run: |
@@ -58,7 +47,6 @@ jobs:
           & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 
       - name: Select clang-cl
-        if: matrix.compiler == 'clang'
         shell: pwsh
         run: |
           "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
@@ -70,7 +58,6 @@ jobs:
       # translation unit: the STL in the image static_asserts (STL1000) when
       # clang-cl is older than the compiler it was built for.
       - name: Verify clang-cl against the MSVC STL
-        if: matrix.compiler == 'clang'
         shell: pwsh
         run: |
           $clang = (Get-Command clang-cl -ErrorAction SilentlyContinue).Source

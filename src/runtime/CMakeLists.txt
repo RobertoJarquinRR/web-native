@@ -1,13 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(webnative_r2 LANGUAGES C CXX)
 
-# clang-cl parses C23 (CMake emits -clang:-std=c23 for it); MSVC's C compiler
-# stops at C17, so the standard follows the toolchain instead of being fixed.
-if(CMAKE_C_COMPILER_ID MATCHES "Clang")
-    set(CMAKE_C_STANDARD 23)
-else()
-    set(CMAKE_C_STANDARD 17)
-endif()
+# C23 is the only C standard this project builds. clang-cl gets it as
+# -clang:-std=c23, which CMake emits for CMAKE_C_STANDARD 23.
+set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

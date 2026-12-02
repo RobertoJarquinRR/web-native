@@ -98,11 +98,9 @@ llegó a ejecutarse en esa pasada.
 
 ## Construir y ejecutar el gate
 
-Requisitos: Windows 10/11 x64, Visual Studio 2022/2026 Build Tools (C++ x64:
-aportan los headers del SDK, la CRT y el linker que usan los dos carriles),
-Rust stable y Python 3.12. El compilador por defecto es MSVC; el carril con
-clang-cl, cómo elegirlo y el estado de la migración están en
-`docs/toolchain.md`.
+Requisitos: Windows 10/11 x64, LLVM 23+ (`clang-cl`), Visual Studio 2022/2026
+Build Tools (aportan los headers del SDK, la CRT y el linker) y Rust stable,
+Python 3.12. Detalles del toolchain en `docs/toolchain.md`.
 
 ```powershell
 # 1. Frontend Rust + blob builtin + runtime + DLL (D3D11)

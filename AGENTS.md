@@ -1,7 +1,7 @@
 # AGENTS.md
 
-WebNative engine repository: a C runtime (C17 on MSVC, C23 on clang-cl) plus
-the Rust frontend that compiles
+WebNative engine repository: a C23 runtime (clang-cl) plus the Rust frontend
+that compiles
 HTML/CSS into the `.wnui` blob (v10) and renders it through the D3D11
 vtable. Hosts consume `include/webnative.h`; this repository does not build,
 link or name a host application.
