@@ -22,9 +22,13 @@ typedef struct wn_view_stats {
     double last_layout_ms;
     double last_render_ms;
     int image_failures;       /* images skipped by the backend so far */
+    double frame_period_ms;   /* measured display period (Present duration) */
 } wn_view_stats;
 
 int wn_view_get_stats(const wn_view *view, wn_view_stats *stats);
+/* Measured display period in microseconds (0 until the backend blocks on
+ * vsync). The presenter uses it as its display lead instead of assuming 60 Hz. */
+int wn_view_frame_period_us(const wn_view *view);
 /* Clears the per-run counters and restarts the startup clock (wn_app_run). */
 void wn_view_reset_stats(wn_view *view);
 /* 1 when the next frame would change pixels (dirty/have no frame yet). */

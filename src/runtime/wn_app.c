@@ -91,6 +91,17 @@ static int app_host_wants_frame(void *userdata)
     return wn_view_needs_render(app->view);
 }
 
+/* The renderer measures the display period from its vsync Present; the loop
+ * uses it to schedule absolute frame deadlines instead of a fixed 16.6 ms. */
+static int app_host_frame_period(void *userdata)
+{
+    wn_app *app = (wn_app *)userdata;
+    if (app == NULL || app->view == NULL || app->closed) {
+        return 0;
+    }
+    return wn_view_frame_period_us(app->view);
+}
+
 static void app_host_frame(void *userdata, int force)
 {
     wn_app *app = (wn_app *)userdata;
@@ -185,6 +196,7 @@ wn_app *wn_app_create(const wn_config *config)
     host_config.width = app->width;
     host_config.height = app->height;
     host_config.wants_frame = app_host_wants_frame;
+    host_config.frame_period_us = app_host_frame_period;
     if (app->host_ops == NULL || app->host_ops->create == NULL ||
         app->host_ops->create(&app->host, &host_config, app_host_event,
                               app_host_frame, app) != 0) {

@@ -24,6 +24,9 @@ typedef struct wn_host_config {
      * of blocking, the way a browser drives its own frame loop; when it returns
      * 0 the loop goes back to WaitMessage(). Optional. */
     int (*wants_frame)(void *userdata);
+    /* Measured display period in microseconds (0 = unknown): the loop paces
+     * its absolute deadlines to it. Optional. */
+    int (*frame_period_us)(void *userdata);
 } wn_host_config;
 
 typedef void (*wn_host_event_fn)(void *userdata, const wn_event *event);

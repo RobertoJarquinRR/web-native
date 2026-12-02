@@ -543,7 +543,7 @@ int wn_media_thread_sync(wn_core *core, int node, WnMediaNode *m,
         int64_t start_us = 0;
         int has_start = 0;
         s->thread_opened_applied = 1;
-        wn_media_apply_open_info(core, m, &info);
+        wn_media_apply_open_info(core, node, m, &info);
         s->hardware_decode = wn_media_diag_hardware();
         if (m->has_pending_start) {
             /* 3.9: an explicit IDLE seek is the start position. The worker

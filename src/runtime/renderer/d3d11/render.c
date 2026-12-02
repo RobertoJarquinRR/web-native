@@ -257,8 +257,39 @@ int wn_d3d11_render(void *context, const wn_display_list *list)
         return 1;
     }
 
+    {
+        /* Real refresh from the swapchain, not from the Present block time:
+         * PresentCount/SyncQPCTime stay honest even when the loop skips a
+         * vblank or the compositor returns early. */
+        DXGI_FRAME_STATISTICS frame_stats;
+        if (SUCCEEDED(gpu->swapchain->lpVtbl->GetFrameStatistics(
+                gpu->swapchain, &frame_stats))) {
+            if (gpu->display_period_ms <= 0.0 && gpu->last_sync_qpc > 0 &&
+                frame_stats.PresentCount > gpu->last_present_count) {
+                uint64_t ticks = (uint64_t)frame_stats.SyncQPCTime.QuadPart -
+                                 gpu->last_sync_qpc;
+                uint32_t frames = frame_stats.PresentCount -
+                                  gpu->last_present_count;
+                LARGE_INTEGER freq;
+                QueryPerformanceFrequency(&freq);
+                if (ticks > 0 && frames > 0 && freq.QuadPart > 0) {
+                    double period_ms = (double)ticks * 1000.0 /
+                                       (double)freq.QuadPart / (double)frames;
+                    if (period_ms >= 4.0 && period_ms <= 100.0) {
+                        gpu->display_period_ms =
+                            gpu->display_period_ms > 0.0
+                                ? gpu->display_period_ms * 0.9 + period_ms * 0.1
+                                : period_ms;
+                    }
+                }
+            }
+            gpu->last_present_count = frame_stats.PresentCount;
+            gpu->last_sync_qpc = (uint64_t)frame_stats.SyncQPCTime.QuadPart;
+        }
+    }
     gpu->stats.frames += 1;
     gpu->stats.last_cpu_ms = cpu_ms;
     gpu->stats.last_present_ms = present_ms;
+    gpu->stats.display_period_ms = gpu->display_period_ms;
     return 0;
 }

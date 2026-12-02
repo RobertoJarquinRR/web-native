@@ -313,6 +313,7 @@ struct wn_core {
     WnClassRuleOrder *class_order;
     int class_order_capacity;
     int layout_passes;
+    int display_builds;          /* wn_core_build_display_list() calls */
 
     /* Blob v10 runtime tokens. The loader already validated the ids; this
      * layer keeps the declarations grouped by token for a change and the
@@ -387,6 +388,11 @@ struct wn_core {
     const WnPaintItem *paint_item;
 
     int dirty;
+    /* A playing video asks for a frame every tick, but the frame only changes
+     * the batch texture id, not the geometry. `media_dirty` carries that
+     * "present the current frame" request separately so the view can retarget
+     * the video batch instead of rebuilding and re-uploading the whole list. */
+    int media_dirty;
     int needs_layout;
     /* Blob v9: nonzero while flex measures an item's content base. Min/max
      * clamping is suspended so the flex base size is the content size, not
@@ -406,6 +412,9 @@ struct wn_core {
      * workers detached after the 500 ms close budget (§3.6 rule 4). */
     int media_threads;
     int media_thread_leaks;
+    /* Measured display period published by the view (0 = assume 60 Hz). The
+     * video presenter uses it as the display lead. */
+    int64_t display_period_us;
     /* Renderer video sink and injectable clock (NULL = no GPU sink / wall
      * clock). Both are installed by the view and cleared before teardown. */
     const wn_video_sink_ops *media_sink;
@@ -421,6 +430,14 @@ struct wn_core {
  * build_hierarchy() is only the initial O(n) pass over the compiled document. */
 void build_hierarchy(wn_core *c);
 void layout_page(wn_core *c, float viewport_w, float viewport_h);
+/* "A video wants its current frame presented": a repaint of the frame batch,
+ * not a model change. Kept apart from `dirty` so the view can skip the build. */
+int wn_core_media_dirty(const wn_core *c);
+/* paint.c: rewrites the video batch texture ids in place when every <video>
+ * with a frame already owns its batch. Returns 1 when the list is current and
+ * 0 when the change needs wn_core_build_display_list() (poster/placeholder
+ * transition, a merged batch, or a native-controls bar due for a repaint). */
+int wn_core_media_retarget(wn_core *c);
 
 /* Blob v9 min/max constraints. The min helpers return -1 when the property
  * is not declared; the max helpers do the same. Percentages resolve against

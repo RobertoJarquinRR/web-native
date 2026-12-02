@@ -488,3 +488,14 @@ void wn_core_relayout(wn_core *core)
     core->last_layout_ms = wn_now_ms() - t0;
     core->needs_layout = 0;
 }
+
+int wn_core_node_size_declared(const wn_core *c, int node)
+{
+    const UiNode *n;
+    if (c == NULL || node < 0 || node >= c->node_count) {
+        return 0;
+    }
+    n = &c->nodes[node];
+    return (n->width >= 0.0f || n->width_pct > 0.0f) &&
+           (n->height >= 0.0f || n->height_pct > 0.0f);
+}

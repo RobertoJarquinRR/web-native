@@ -84,7 +84,7 @@ void wn_media_clear_queue(WnMediaSession *s)
     wn_media_unlock(s);
 }
 
-void wn_media_apply_open_info(wn_core *core, WnMediaNode *m,
+void wn_media_apply_open_info(wn_core *core, int node, WnMediaNode *m,
                               const wn_media_info *info)
 {
     float iw, ih;
@@ -107,7 +107,9 @@ void wn_media_apply_open_info(wn_core *core, WnMediaNode *m,
         m->intrinsic_w = iw;
         m->intrinsic_h = ih;
         /* Intrinsic size is layout input: dirty once per new value (§4.1). */
-        wn_media_core_need_layout(core);
+        if (!wn_core_node_size_declared(core, node)) {
+            wn_media_core_need_layout(core);
+        }
         wn_media_core_dirty(core);
     }
 }
@@ -396,7 +398,12 @@ int wn_core_media_present(wn_core *core)
         if (s->threaded) {
             s->worker_clock_us = clock_us;
         }
-        lead = WN_MEDIA_DEFAULT_VSYNC_US;
+        /* Display lead: the refresh period the renderer measured, so a
+         * 120/144 Hz panel does not show the frame early. 0 keeps 60 Hz. */
+        lead = wn_core_display_period(core);
+        if (lead <= 0) {
+            lead = WN_MEDIA_DEFAULT_VSYNC_US;
+        }
         if (m->frame_interval_us > 0 &&
             lead > 2 * m->frame_interval_us) {
             lead = 2 * m->frame_interval_us;
@@ -606,7 +613,7 @@ int wn_core_media_present(wn_core *core)
                    s->hardware_decode);
             fflush(stdout);
         }
-        wn_media_core_dirty(core);
+        wn_media_core_want_frame(core);
     }
     return uploaded;
 }

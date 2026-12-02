@@ -51,6 +51,7 @@ struct wn_view {
     int geometry_dirty;
     int upload_dirty;
     int have_frame;
+    int64_t display_period_us;  /* last period published to the core */
     double created_ms;
     double first_frame_ms;
     char *html;

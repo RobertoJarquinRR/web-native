@@ -9,6 +9,7 @@
 
 #include <string.h>
 
+#include "core/wn_core_internal.h"
 #include "view_internal.h"
 
 
@@ -167,6 +168,14 @@ wn_status wn_view_render(wn_view *view)
         wn_core_build_display_list(view->core);
         view->geometry_dirty = 0;
         view->upload_dirty = 1;
+    } else if (wn_core_media_dirty(view->core)) {
+        /* A playing video asked for its current frame. The quad already in the
+         * list is the same, so retarget the batch by texture id; the builder
+         * and the upload only run when something else changed. */
+        if (!wn_core_media_retarget(view->core)) {
+            wn_core_build_display_list(view->core);
+            view->upload_dirty = 1;
+        }
     }
     list = wn_core_display_list(view->core);
     t_upload = wn_now_ms();
@@ -188,6 +197,32 @@ wn_status wn_view_render(wn_view *view)
         view->ops->get_stats(view->renderer, &renderer_stats);
         cpu_ms += renderer_stats.last_cpu_ms;
         view->stats.image_failures = renderer_stats.image_failures;
+        /* A vsync Present blocks for roughly one refresh: use it as the
+         * measured display period so the presenter's lead follows 120/144 Hz
+         * panels instead of assuming 60. Offscreen/no-vsync renders report ~0
+         * and keep the default. */
+        if (renderer_stats.display_period_ms >= 4.0) {
+            /* Measured refresh from the swapchain: the honest source. */
+            view->stats.frame_period_ms = renderer_stats.display_period_ms;
+        } else if (renderer_stats.last_present_ms >= 4.0) {
+            /* Fallback when the backend has no frame statistics: a vsync
+             * Present blocks for about one refresh. */
+            if (view->stats.frame_period_ms <= 0.0) {
+                view->stats.frame_period_ms = renderer_stats.last_present_ms;
+            } else {
+                view->stats.frame_period_ms =
+                    view->stats.frame_period_ms * 0.9 +
+                    renderer_stats.last_present_ms * 0.1;
+            }
+        }
+        if (view->core != NULL && view->stats.frame_period_ms >= 4.0) {
+            int64_t period_us = (int64_t)(view->stats.frame_period_ms * 1000.0);
+            if (period_us != view->display_period_us) {
+                /* The presenter uses the real refresh as its display lead. */
+                wn_core_set_display_period(view->core, period_us);
+                view->display_period_us = period_us;
+            }
+        }
     }
     t1 = wn_now_ms();
     if (!view->have_frame) {
@@ -215,13 +250,22 @@ int wn_view_needs_render(const wn_view *view)
     if (!view->have_frame || view->geometry_dirty || view->upload_dirty) {
         return 1;
     }
-    if (wn_core_needs_layout(view->core) || wn_core_dirty(view->core)) {
+    if (wn_core_needs_layout(view->core) || wn_core_dirty(view->core) ||
+        wn_core_media_dirty(view->core)) {
         return 1;
     }
     if (wn_core_media_active(view->core)) {
         return 1;
     }
     return 0;
+}
+
+int wn_view_frame_period_us(const wn_view *view)
+{
+    if (view == NULL || view->stats.frame_period_ms < 4.0) {
+        return 0;
+    }
+    return (int)(view->stats.frame_period_ms * 1000.0);
 }
 
 int wn_view_get_stats(const wn_view *view, wn_view_stats *stats)

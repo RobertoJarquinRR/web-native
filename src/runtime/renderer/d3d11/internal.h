@@ -209,6 +209,11 @@ typedef struct {
 
     wn_renderer_info info;
     wn_renderer_stats stats;
+    /* Display refresh measured from DXGI frame statistics (PresentCount vs
+     * SyncQPCTime), not from how long Present blocked. */
+    uint32_t last_present_count;
+    uint64_t last_sync_qpc;
+    double display_period_ms;
     char error[512];
 } WnD3D11;
 

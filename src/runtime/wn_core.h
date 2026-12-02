@@ -482,6 +482,16 @@ const char *wn_core_node_media_poster(const wn_core *core, int node);
  * Win32; elsewhere it stays inline and returns 0. */
 int wn_core_set_media_threads(wn_core *core, int enabled);
 int wn_core_media_threads(const wn_core *core);
+
+/* Display period measured by the view; the media presenter uses it as the
+ * lead between the audio clock and the frame it shows. 0 keeps 60 Hz. */
+void wn_core_set_display_period(wn_core *core, int64_t period_us);
+int64_t wn_core_display_period(const wn_core *core);
+
+/* 1 when both axes are declared (px, %, calc), so the node's box does not
+ * depend on its intrinsic size and a media intrinsic change needs no
+ * relayout. */
+int wn_core_node_size_declared(const wn_core *core, int node);
 /* Workers detached after the close budget (never freed to avoid a UAF). */
 int wn_core_media_thread_leaks(const wn_core *core);
 
@@ -609,6 +619,9 @@ void wn_core_clear_dirty(wn_core *core);
 /* Layout passes run by the display-list builder and the hit-test ensure path
  * since core creation. A paint-only class toggle leaves this unchanged. */
 int wn_core_layout_passes(const wn_core *core);
+/* Display-list builds since core creation. A video frame that only swaps its
+ * texture id retargets the batch in place and leaves this unchanged. */
+int wn_core_display_builds(const wn_core *core);
 
 /* Virtual key codes used by the text-input editor (Win32 VK values; the ABI
  * documents `wn_event.key` as a virtual key). */
