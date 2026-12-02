@@ -65,8 +65,37 @@ versions before the build starts. Bump the pin here, in the workflow and in
 - 17 clang-only warnings fixed, and 69 implicit conversions fixed under
   `-Wconversion`, which the gate now enforces on every C translation unit.
 - Instrumented run (`-fsanitize=address,undefined -fno-sanitize-recover=all`)
-  over the `blob` and `media` suites: 0 findings. One-off verification, not a
-  CI lane: the gate does not run sanitizers.
+  over the `blob` and `media` suites: 0 findings.
+
+## Sanitizers
+
+The `sanitizers` CI job runs the two suites that matter most under
+AddressSanitizer and UBSan on every push and pull request. It is not a separate
+build of the product: it is a diagnostic run. The concurrency group is keyed by
+commit, so both events share one live run.
+
+| suite | why |
+|---|---|
+| `blob` | parses bytes it does not own, so an out-of-range offset is a security bug |
+| `media` | shares frame lifetime across threads, where a use-after-free is invisible otherwise |
+
+Locally:
+
+```powershell
+$env:PATH = "C:\Program Files\LLVM\bin;C:\Program Files\LLVM\lib\clang\23\lib\windows;" + $env:PATH
+$env:WN_SANITIZE = "address,undefined"
+python tools\cli.py test suite blob
+python tools\cli.py test suite media
+```
+
+`test all` and `test perf` refuse to run with `WN_SANITIZE` set: the first would
+re-run the whole gate instrumented, and the second would measure the sanitizer
+instead of the code.
+
+The lane needs `/MD` (ASan has no static-CRT support) and `/Zi` plus `/DEBUG`
+(without symbols a report says `exe+0x1400020fb`, not `wn_blob.c:214`). Leaks
+are out of scope: ASan on Windows does not report them, and the module live
+counters plus the `bench` RSS already cover that.
 
 ## Why there is no second compiler
 

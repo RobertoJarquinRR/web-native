@@ -82,6 +82,76 @@ jobs:
       - name: Pilot media library (D3D11 only)
         run: python tools/cli.py bench pilot
 
+  sanitizers:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # Activity, never a clock. Push and pull_request both fire for the same
+    # commit when a PR exists, so the group is keyed by commit: one live run
+    # per commit, and a burst of pushes cancels the previous one.
+    concurrency:
+      group: sanitizers-${{ github.event.pull_request.head.sha || github.sha }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Python dependencies
+        run: python -m pip install --upgrade pip tinycss2 pillow
+
+      - name: Install LLVM (pinned)
+        shell: pwsh
+        run: |
+          $version = "23.1.3"
+          choco upgrade llvm --version=$version -y --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            choco install llvm --version=$version -y --no-progress --force
+          }
+          if ($LASTEXITCODE -ne 0) { throw "could not install LLVM $version" }
+
+      - name: Verify the MSVC toolchain (SDK, CRT and linker)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw "vswhere.exe missing from the runner image" }
+          & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+
+      - name: Select clang-cl
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "CC=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CXX=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WN_CC=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The instrumented binary loads clang_rt.asan_dynamic-x86_64.dll; it
+      # lives with the clang runtime, not on the image PATH.
+      - name: Add the sanitizer runtime to PATH
+        shell: pwsh
+        run: |
+          $lib = Get-ChildItem "${env:ProgramFiles}\LLVM\lib\clang\*\lib\windows" -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name | Select-Object -Last 1
+          if (!$lib) { throw "no clang runtime directory under LLVM" }
+          "sanitizer runtime: $($lib.FullName)"
+          $lib.FullName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build (emit + runtime)
+        run: python tools/cli.py build --emit
+
+      - name: Instrumented suites (blob, media)
+        env:
+          WN_SANITIZE: address,undefined
+        run: |
+          python tools/cli.py test suite blob
+          python tools/cli.py test suite media
+
   quality:
     runs-on: windows-latest
     timeout-minutes: 10
