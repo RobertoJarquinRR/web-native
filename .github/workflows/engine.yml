@@ -8,6 +8,16 @@ jobs:
   offline-d3d11:
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      # Both lanes must stay green: the clang lane is the reference and the
+      # msvc lane stays as the bisect tool until docs/toolchain.md says
+      # otherwise. fail-fast off so one lane never hides the other.
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang]
+    name: offline-d3d11 (${{ matrix.compiler }})
+    env:
+      WN_COMPILER: ${{ matrix.compiler }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,12 +33,27 @@ jobs:
       - name: Python dependencies
         run: python -m pip install --upgrade pip tinycss2 pillow
 
-      - name: Verify MSVC toolchain
+      - name: Install LLVM
+        if: matrix.compiler == 'clang'
+        run: choco install llvm --no-progress -y
+
+      # The MSVC toolchain stays in both lanes: it provides the SDK headers,
+      # the CRT and the linker that clang-cl also uses.
+      - name: Verify the MSVC toolchain (SDK, CRT and linker)
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (!(Test-Path $vswhere)) { throw "vswhere.exe missing from the runner image" }
           & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+
+      - name: Select clang-cl
+        if: matrix.compiler == 'clang'
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "CC=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CXX=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WN_CC=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Offline gate: no wgpu-native download and no wgpu_native.dll in artifacts.
       - name: Build (emit + runtime, D3D11 only)

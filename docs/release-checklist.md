@@ -36,7 +36,8 @@ Plataforma soportada: **Windows 10/11 x64**. No hay release ARM64 ni x86.
 | Requisito  | Versión / nota                                                                                                                           |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Windows    | 10 1809+ o 11, x64                                                                                                                       |
-| MSVC       | Visual Studio 2022/2026 Build Tools, workload **Desktop development with C++**, MSVC x64 + Windows 10/11 SDK; `vcvars64.bat` localizable |
+| MSVC       | Visual Studio 2022/2026 Build Tools, workload **Desktop development with C++**, MSVC x64 + Windows 10/11 SDK; `vcvars64.bat` localizable. Aporta además el SDK, la CRT y el linker que usa el carril clang |
+| LLVM       | opcional, **21+**: aporta `clang-cl` para el carril C23 (`docs/toolchain.md`)                                                                 |
 | Rust       | stable (`rustc`/`cargo`); el frontend canónico se compila en release                                                                     |
 | .NET SDK   | **10.0.x** solo para el host C#/benchmarks; no es requisito del engine                                                                   |
 | Python     | **3.12** + venv para tooling y tests (`requirements.txt`)                                                                                 |

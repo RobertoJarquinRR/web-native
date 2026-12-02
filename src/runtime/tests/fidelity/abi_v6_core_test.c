@@ -51,7 +51,7 @@ static int rect_inside_node(const wn_rect *child, const wn_rect *container,
 int main(void)
 {
     const wn_document *builtin = wn_document_builtin();
-    int scroll, scrollcontent, deep, search, image;
+    int scroll, deep, search, image;
     int before_offset;
     int after_offset;
     wn_rect sc;
@@ -73,7 +73,7 @@ int main(void)
           "retain/release on the builtin document is a no-op");
 
     scroll = find("body.root/div#scroll.scrollbox");
-    scrollcontent = find("body.root/div#scroll.scrollbox/div#scrollcontent.scrollcontent");
+    (void)find("body.root/div#scroll.scrollbox/div#scrollcontent.scrollcontent");
     deep = find("body.root/div#scroll.scrollbox/div#scrollcontent.scrollcontent/div#deep.deep");
     search = find("body.root/input#search.field");
     image = find("body.root/img#ratio.ratio");

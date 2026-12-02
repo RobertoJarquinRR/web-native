@@ -165,10 +165,6 @@ static const wn_media_provider_ops kFakeOps = {
 };
 
 static int g_events = 0;
-static wn_node_id g_event_node = WN_NODE_INVALID;
-static int g_event_type = -1;
-static int g_event_state = -1;
-static int g_event_error = -1;
 static char g_event_detail[256];
 static wn_node_id g_first_error_node = WN_NODE_INVALID;
 static int g_first_error_state = -1;
@@ -179,10 +175,6 @@ static void on_media_event(void *userdata, const wn_media_event *event)
 {
     (void)userdata;
     g_events += 1;
-    g_event_node = event->node;
-    g_event_type = (int)event->type;
-    g_event_state = event->state;
-    g_event_error = event->error;
     if (event->detail != NULL) {
         snprintf(g_event_detail, sizeof(g_event_detail), "%s", event->detail);
     } else {
@@ -279,8 +271,6 @@ int main(void)
     check("event callback registers",
           wn_view_on_media_event(view, on_media_event, NULL) == WN_OK);
     g_events = 0;
-    g_event_node = WN_NODE_INVALID;
-    g_event_type = -1;
     g_first_error_node = WN_NODE_INVALID;
     check("video open is accepted", wn_view_media_open(view, video) == WN_OK);
     check("open queues an event until tick", g_events == 0);
