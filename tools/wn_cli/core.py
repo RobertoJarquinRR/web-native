@@ -8,6 +8,10 @@ import subprocess
 import sys
 
 
+# /showIncludes report line, identical in cl.exe and clang-cl.
+SHOW_INCLUDES_PREFIX = "Note: including file:"
+
+
 class CliError(Exception):
     """Controlled CLI error with user-facing message."""
 
@@ -137,3 +141,36 @@ def run_cmd(
     argv = [str(item) for item in cmd]
     log_info(f"$ {' '.join(argv)}")
     subprocess.run(argv, cwd=cwd, env=merged_env, check=True)
+
+
+def run_cmd_capture(
+    cmd: Sequence[str | Path],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    use_build_env: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Run a command and return its captured output.
+
+    A compiler that reports its includes on stderr cannot use the streaming
+    run_cmd(), so this variant captures both streams. The command line is
+    logged the same way and a non-zero exit still raises CliError, with the
+    output tail attached so a failed compile stays diagnosable.
+    """
+    merged_env = get_build_env().copy() if use_build_env else os.environ.copy()
+    if env:
+        merged_env.update(env)
+
+    argv = [str(item) for item in cmd]
+    log_info(f"$ {' '.join(argv)}")
+    completed = subprocess.run(argv, cwd=cwd, env=merged_env, text=True,
+                               capture_output=True)
+    for line in completed.stderr.splitlines():
+        if line.strip() and not line.lstrip().startswith(SHOW_INCLUDES_PREFIX):
+            log_info(line.rstrip())
+    if completed.returncode != 0:
+        tail = (completed.stdout + completed.stderr).strip().splitlines()[-12:]
+        raise CliError(
+            f"command failed ({completed.returncode}): {' '.join(argv)}\n"
+            + "\n".join(tail)
+        )
+    return completed

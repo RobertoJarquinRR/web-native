@@ -59,9 +59,10 @@ from pathlib import Path
 from typing import Sequence
 
 from . import testout
-from .core import CliError, get_build_env, get_paths, log_warn, run_cmd
+from .core import (SHOW_INCLUDES_PREFIX, CliError, get_build_env, get_paths,
+                   log_warn, run_cmd, run_cmd_capture)
 
-CACHE_VERSION = "wn-obj-cache/1"
+CACHE_VERSION = "wn-obj-cache/2"
 CACHE_DIR = "obj-cache"
 
 _COFF_MACHINES = {
@@ -80,6 +81,16 @@ _stats = {"hits": 0, "misses": 0, "uncached": 0}
 _context: "_Context | None" = None
 _hash_memo: dict[tuple[str, int, int], str] = {}
 _includes_memo: dict[tuple[str, int, int], list[tuple[bool, str]] | None] = {}
+
+
+def _compiler_family(cl: str) -> str:
+    """Driver family: 'clang' for clang-cl, 'msvc' for cl.exe.
+
+    The two drivers answer different questions: cl.exe writes a JSON dependency
+    report with /sourceDependencies, clang-cl has no such option and reports the
+    same include list on stderr through /showIncludes.
+    """
+    return "clang" if "clang" in Path(cl).name.lower() else "msvc"
 
 
 @dataclass
@@ -101,13 +112,19 @@ class _Context:
         self.include_env = _include_env(self.env)
         self.cache_dir = get_paths().root / "build" / CACHE_DIR
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.family = _compiler_family(self.cl)
         self.compiler_id = self._compiler_id()
 
     def _compiler_id(self) -> str:
-        parts = [CACHE_VERSION, self.cl]
-        for name, path in (("cl", Path(self.cl)),
-                           ("c1.dll", Path(self.cl).with_name("c1.dll")),
-                           ("c2.dll", Path(self.cl).with_name("c2.dll"))):
+        parts = [CACHE_VERSION, self.cl, self.family]
+        # cl.exe keeps its front end and back end in c1.dll/c2.dll; clang-cl
+        # carries both in the driver, so the driver stat plus its banner is the
+        # whole identity.
+        binaries = [("driver", Path(self.cl))]
+        if self.family == "msvc":
+            binaries += [("c1.dll", Path(self.cl).with_name("c1.dll")),
+                         ("c2.dll", Path(self.cl).with_name("c2.dll"))]
+        for name, path in binaries:
             try:
                 stat = path.stat()
             except OSError:
@@ -123,7 +140,8 @@ class _Context:
             lines = (probe.stdout + probe.stderr).splitlines()
         except OSError:
             lines = []
-        parts.append(next((line for line in lines if "Compiler Version" in line), ""))
+        banner = "clang version" if self.family == "clang" else "Compiler Version"
+        parts.append(next((line for line in lines if banner in line), ""))
         parts.append("INCLUDE=" + ";".join(str(path) for path in self.include_env))
         parts.append("CL=" + self.env.get("CL", ""))
         parts.append("_CL_=" + self.env.get("_CL_", ""))
@@ -380,6 +398,33 @@ def _reported_includes(dep_json: Path) -> set[str] | None:
     return result
 
 
+def _reported_includes_show_includes(stderr: str, cwd: Path) -> set[str] | None:
+    """Include list from a /showIncludes report.
+
+    clang-cl prints one line per header on stdout, indented by depth and in the
+    same wording cl.exe uses. None means the compiler printed no report at all,
+    so the caller must not cache an object it cannot validate.
+    """
+    result: set[str] = set()
+    found = False
+    for line in stderr.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith(SHOW_INCLUDES_PREFIX):
+            continue
+        found = True
+        raw = stripped[len(SHOW_INCLUDES_PREFIX):].strip()
+        if not raw:
+            continue
+        path = Path(raw)
+        if not path.is_absolute():
+            path = cwd / path
+        try:
+            result.add(os.path.normcase(str(path.resolve())))
+        except OSError:
+            continue
+    return result if found else None
+
+
 def _compile_uncached(context: _Context, source: Path, flags: Sequence[str],
                       include_dirs: Sequence[Path]) -> Path:
     """Compile a TU whose includes cannot be resolved statically."""
@@ -414,16 +459,23 @@ def object_file(cl: str, source: Path, cflags: Sequence[str],
     _stats["misses"] += 1
     temp_obj = _temp_object(context.cache_dir)
     dep_json = context.cache_dir / f"tmp-{os.getpid():08x}-{uuid.uuid4().hex[:8]}.json"
+    use_deps_json = context.family == "msvc"
     command = [context.cl, *cflags,
                *[f"/I{directory}" for directory in include_dirs],
-               "/c", "/sourceDependencies", str(dep_json),
-               f"/Fo{temp_obj}", str(source)]
+               "/c"]
+    command += (["/sourceDependencies", str(dep_json)] if use_deps_json
+                else ["/showIncludes"])
+    command += [f"/Fo{temp_obj}", str(source)]
     keep_temp = False
     try:
-        run_cmd(command, cwd=context.cache_dir, use_build_env=True)
-        reported_paths = _reported_includes(dep_json)
+        completed = run_cmd_capture(command, cwd=context.cache_dir,
+                                    use_build_env=True)
+        reported_paths = (_reported_includes(dep_json) if use_deps_json
+                          else _reported_includes_show_includes(
+                              completed.stdout + completed.stderr,
+                              context.cache_dir))
         if reported_paths is None:
-            log_warn(f"obj-cache: no dependency file for {source.name}; "
+            log_warn(f"obj-cache: no include report for {source.name}; "
                      "object is not cached")
             keep_temp = True
             return temp_obj
