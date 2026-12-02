@@ -382,7 +382,7 @@ static void test_selected(wn_core *core)
 static void test_disabled_pointer(wn_core *core)
 {
     int hit;
-    int before;
+    unsigned before;
     ensure_layout_for_hit(core);
     hit = wn_core_hit_test(core, 40.0f, 15.0f);
     check("enabled button is interactive", hit == 1, "hit test returns the button");

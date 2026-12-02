@@ -495,7 +495,7 @@ static wn_media_status mf_open_reader(const wn_media_open_desc *desc,
     HRESULT hr;
     wn_media_status status;
     int bit10 = 0;
-    int allowed;
+    uint32_t allowed;
     MfOutput want = MF_OUT_BGRA;
 
     *out_status = 0;
@@ -595,7 +595,7 @@ static wn_media_status mf_open_reader(const wn_media_open_desc *desc,
     state->stride = mf_row_bytes(MF_OUT_BGRA, state->width);
     state->rotation = (int)state->info.video.rotation_deg;
 
-    allowed = (int)desc->allowed_formats;
+    allowed = desc->allowed_formats;
     if (allowed == 0 || (allowed & (WN_MEDIA_BIT(WN_PIXEL_NV12) |
                                     WN_MEDIA_BIT(WN_PIXEL_P010))) != 0) {
         if (bit10 && (allowed == 0 ||

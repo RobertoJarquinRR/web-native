@@ -356,7 +356,7 @@ int wn_core_selected(const wn_core *core);
 
 /* Per-node state bits (WN_STATE_*). wn_core_set_state applies one bit;
  * wn_core_node_state reports the live mask (0 for a dead node). */
-int wn_core_node_state(const wn_core *core, int node);
+unsigned wn_core_node_state(const wn_core *core, int node);
 
 /* 1 when `node` or any ancestor carries WN_STATE_DISABLED. */
 int wn_core_node_disabled(const wn_core *core, int node);

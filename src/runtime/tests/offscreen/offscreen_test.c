@@ -426,7 +426,7 @@ static int test_pointer_events(void)
                           "left up targets nav");
             POINTER_CHECK(g_last_event.button == 1, "left up carries button 1");
             {
-                int nav_state = wn_core_node_state(
+                unsigned nav_state = wn_core_node_state(
                     core, wn_view_resolve_handle(view, nav));
                 POINTER_CHECK((nav_state & (WN_STATE_SELECTED | WN_STATE_PRESS)) ==
                                   WN_STATE_SELECTED,

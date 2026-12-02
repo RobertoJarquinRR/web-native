@@ -108,13 +108,13 @@ def _assert_pinned_blob(name: str, blob: Path) -> None:
 
 
 def _compiler_name() -> str:
-    """C compiler for the suite lane: cl.exe unless WN_CC names another one.
+    """C compiler for the suite lane: clang-cl unless WN_CC names another.
 
-    The library targets take their compiler from CMake, so this is the only
-    place the suite lane decides. clang-cl keeps the MSVC ABI, the same headers
-    and the same link libraries, so a switch costs no other configuration.
+    clang-cl keeps the MSVC ABI, the same headers and the same link libraries,
+    so it needs no other configuration. WN_CC stays as an escape hatch for a
+    later compiler, not as a supported lane.
     """
-    return os.environ.get("WN_CC", "cl")
+    return os.environ.get("WN_CC", "clang-cl")
 
 
 def _compiler_path() -> str:
@@ -126,18 +126,26 @@ def _compiler_path() -> str:
     return path
 
 
-def _language_flags(source: Path, compiler: str) -> list[str]:
+def _language_flags(source: Path) -> list[str]:
     """Language mode for one translation unit.
 
-    clang-cl parses C23; CMake spells the same mode as -clang:-std=c23 for the
-    library targets, so both lanes agree. MSVC's C compiler stops at C17, which
-    keeps the fallback lane usable. C++ stays C++17 on both.
+    C23 is the only C standard this project builds. CMake spells the same mode
+    as -clang:-std=c23 for the library targets, so the two agree. C++ stays
+    C++17.
     """
     if source.suffix.lower() in CXX_SUFFIXES:
         return ["/std:c++17"]
-    if "clang" in Path(compiler).name.lower():
-        return ["/std:clatest", "/TC"]
-    return ["/std:c17", "/TC"]
+    return ["/std:clatest", "/TC"]
+
+
+def _warning_flags() -> list[str]:
+    """Warnings the gate takes beyond /W4.
+
+    -Wconversion reports every implicit conversion that can change a value --
+    the sign changes and narrowings that /W4 alone does not name. The tree is
+    clean, so it stays as a regression guard instead of a cleanup task.
+    """
+    return ["-Wconversion"]
 
 
 def _suite_dir(name: str) -> Path:
@@ -190,14 +198,14 @@ def _compile(
     exe.parent.mkdir(parents=True, exist_ok=True)
     cl = _compiler_path()
 
-    cflags = list(CFLAGS)
+    cflags = [*CFLAGS, *_warning_flags()]
     cflags.extend(f"/D{define}" for define in defines)
     # Objects are shared by every suite: a content-addressed cache (objcache.py)
     # compiles each TU once per effective input set instead of once per suite.
     objects = [
         str(objcache.object_file(
             cl, Path(source),
-            [*cflags, *_language_flags(Path(source), cl)], includes))
+            [*cflags, *_language_flags(Path(source))], includes))
         for source in sources
     ]
 

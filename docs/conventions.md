@@ -23,7 +23,7 @@
    (`src/ir/schema.json`, `archive/benchmarks-r1/SPEC.md`).
 4. La entrada canónica de build/run/test/bench es `python tools/cli.py`
    (`wn-cli`); no se añaden orquestadores `.ps1` nuevos. Las compilaciones
-   sueltas de `cl.exe`/`clang-cl` (probes, harnesses) deben escribir objetos y
+   sueltas de `clang-cl` (probes, harnesses) deben escribir objetos y
    binarios en
    `%TEMP%` con `/Fo` y `/Fe`; la raíz del repo no es un directorio de build.
 5. Los resultados de benchmarks se guardan en `results/` con fecha y versión.

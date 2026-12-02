@@ -1,5 +1,5 @@
 /* Header-only C check: include/webnative.h and include/webnative_media.h must
- * compile as C17 and as C23. */
+ * compile as C23. */
 #include "webnative.h"
 #include "webnative_media.h"
 

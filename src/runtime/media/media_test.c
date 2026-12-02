@@ -465,7 +465,7 @@ static wn_media_status test_receive_video(void *context,
         int y_stride = is10 ? WN_MEDIA_TEST_WIDTH * 2 : WN_MEDIA_TEST_WIDTH;
         int uv_stride = is10 ? pw * 4 : pw * 2;
         size_t y_size = (size_t)y_stride * WN_MEDIA_TEST_HEIGHT;
-        size_t uv_size = (size_t)uv_stride * ph;
+        size_t uv_size = (size_t)uv_stride * (size_t)ph;
         pixels = (unsigned char *)calloc(1, y_size + uv_size);
         if (pixels == NULL) {
             return WN_MEDIA_OOM;
@@ -475,10 +475,11 @@ static wn_media_status test_receive_video(void *context,
                 int yc, uc, vc;
                 test_encode(state->pending, x, y, &yc, &uc, &vc);
                 if (is10) {
-                    ((uint16_t *)(pixels + (size_t)y * y_stride))[x] =
+                    ((uint16_t *)(pixels + (size_t)y * (size_t)y_stride))[x] =
                         (uint16_t)(yc << 6);
                 } else {
-                    pixels[(size_t)y * y_stride + x] = (unsigned char)yc;
+                    pixels[(size_t)y * (size_t)y_stride + (size_t)x] =
+                        (unsigned char)yc;
                 }
             }
         }
@@ -490,12 +491,12 @@ static wn_media_status test_receive_video(void *context,
                 test_encode(state->pending, x * 2, y * 2, &yc, &uc, &vc);
                 if (is10) {
                     uint16_t *row =
-                        (uint16_t *)(pixels + y_size + (size_t)y * uv_stride);
+                        (uint16_t *)(pixels + y_size + (size_t)y * (size_t)uv_stride);
                     row[x * 2] = (uint16_t)(uc << 6);
                     row[x * 2 + 1] = (uint16_t)(vc << 6);
                 } else {
                     unsigned char *row = pixels + y_size +
-                                         (size_t)y * uv_stride;
+                                         (size_t)y * (size_t)uv_stride;
                     row[x * 2] = (unsigned char)uc;
                     row[x * 2 + 1] = (unsigned char)vc;
                 }

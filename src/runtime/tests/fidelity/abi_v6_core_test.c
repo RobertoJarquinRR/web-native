@@ -56,8 +56,8 @@ int main(void)
     int after_offset;
     wn_rect sc;
     wn_rect child;
-    int state0;
-    int state1;
+    unsigned state0;
+    unsigned state1;
 
     g_core = wn_core_create(builtin);
     if (g_core == NULL) {

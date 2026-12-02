@@ -175,8 +175,8 @@ wn_text_atlas *wn_text_atlas_create(const unsigned char *seed, int seed_width, i
     if (seed != NULL && seed_width > 0 && seed_height > 0 && seed_width <= WN_ATLAS_SIDE &&
         seed_height <= WN_ATLAS_SIDE) {
         for (int row = 0; row < seed_height; ++row) {
-            memcpy(atlas->pixels + (size_t)row * atlas->width,
-                   seed + (size_t)row * seed_width, (size_t)seed_width);
+            memcpy(atlas->pixels + (size_t)row * (size_t)atlas->width,
+                   seed + (size_t)row * (size_t)seed_width, (size_t)seed_width);
         }
         atlas->shelf_y = seed_height;
     }
@@ -284,8 +284,10 @@ const wn_atlas_glyph *wn_text_atlas_glyph(wn_text_atlas *atlas, const char *fami
             return NULL;
         }
         for (int row = 0; row < bitmap.height; ++row) {
-            memcpy(atlas->pixels + (size_t)(y + row) * atlas->width + x,
-                   bitmap.pixels + (size_t)row * bitmap.width, (size_t)bitmap.width);
+            memcpy(atlas->pixels + (size_t)(y + row) * (size_t)atlas->width +
+                       (size_t)x,
+                   bitmap.pixels + (size_t)row * (size_t)bitmap.width,
+                   (size_t)bitmap.width);
         }
         set_uv(atlas, &metrics, x, y, bitmap.width, bitmap.height);
         atlas->serial += 1;

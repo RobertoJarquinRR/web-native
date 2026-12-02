@@ -180,7 +180,7 @@ int wn_core_selected(const wn_core *core)
     return -1;
 }
 
-int wn_core_node_state(const wn_core *core, int node)
+unsigned wn_core_node_state(const wn_core *core, int node)
 {
     if (!wn_core_node_is_alive(core, node) || core->state == NULL) {
         return 0;
