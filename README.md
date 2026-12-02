@@ -99,7 +99,8 @@ llegó a ejecutarse en esa pasada.
 ## Construir y ejecutar el gate
 
 Requisitos: Windows 10/11 x64, MSVC (VS 2022/2026 Build Tools, C++ x64),
-Rust stable y Python 3.12.
+Rust stable y Python 3.12. El carril opcional con clang-cl y el estado de la
+migración están en `docs/toolchain.md`.
 
 ```powershell
 # 1. Dependencia nativa opcional de wgpu (solo si se compila con wgpu)
