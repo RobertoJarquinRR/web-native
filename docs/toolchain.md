@@ -57,19 +57,21 @@ Measured with clang-cl 23.1.6 against MSVC 14.51 on the same host and commit:
 
 ## Open work to drop cl.exe
 
-- [ ] CI: install LLVM in both jobs of `.github/workflows/engine.yml`. Keep
-      the `vswhere` step: it provisions the SDK and the CRT, which `clang-cl`
-      still uses. Rename it so it no longer claims to verify the compiler.
-- [ ] Docs: `README.md` requirements, `AGENTS.md` ("a C17 runtime"),
-      `docs/release-checklist.md` toolchain table, `docs/conventions.md`
-      `cl.exe` wording, and the `/W4 /WX` mentions in `docs/media-roadmap.md`,
-      `docs/support.md` and `src/runtime/README.md`.
+- [x] CI: `offline-d3d11` runs both lanes as a matrix (`msvc`, `clang`). The
+      `vswhere` step stays in both because it provisions the SDK and the CRT,
+      which `clang-cl` also uses; it no longer claims to verify the compiler.
+      The `wgpu` job still runs msvc only.
+- [x] Docs: `README.md` requirements, `AGENTS.md`, `docs/release-checklist.md`
+      toolchain table and `docs/conventions.md`. The `/W4 /WX` mentions in
+      `docs/media-roadmap.md`, `docs/support.md` and `src/runtime/README.md`
+      are left alone on purpose: the claim is true on both lanes.
 - [ ] Keep the msvc lane for two or three waves as a bisect tool: a failure
       that only appears on one lane is a codegen or header question, not a
       logic one. Remove it in its own commit once the clang lane has run
       green for that long.
-- [ ] Optional, separate from the compiler switch: `-Wextra`, sanitizers,
-      `#embed` for the generated blob header.
+- [ ] Optional, separate from the compiler switch: `-Wextra` (measured: 0
+      warnings on the engine today, so it is free), sanitizers, `#embed` for
+      the generated blob header.
 
 ## Not needed
 
