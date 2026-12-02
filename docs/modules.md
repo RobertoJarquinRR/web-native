@@ -277,9 +277,7 @@ encima del cap duro** (`renderer_wgpu.c`).
 | `src/runtime/core/wn_core.c` | 940 | 940 | builtin, ciclo de vida y overrides |
 | `src/runtime/text/text_runtime.c` | 907 | 907 | runtime de texto |
 | `src/runtime/document/wn_blob.c` | 898 | 898 | loader/validator del contrato |
-| `src/runtime/host_win32.c` | 861 | 861 | host Win32 |
 | `src/runtime/text/text_directwrite.cpp` | 846 | 846 | backend DirectWrite |
-| `src/runtime/wn_app.c` | 825 | 825 | capa standalone |
 
 Los módulos nacidos de las olas M1-M6 están por debajo del cap blando; el
 mayor no exceptuado es `core/layout/flex.c` (797). Un archivo que crezca se
