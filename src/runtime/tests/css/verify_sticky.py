@@ -136,7 +136,7 @@ def main() -> int:
     parser.add_argument("--report", required=True)
     parser.add_argument("--blob", required=True)
     parser.add_argument("--dump", required=True)
-    parser.add_argument("--backend", choices=("wgpu", "d3d11"), default="d3d11")
+    parser.add_argument("--backend", choices=("d3d11",), default="d3d11")
     args = parser.parse_args()
 
     ok = dump_checks(Path(args.dump), Path(args.blob))

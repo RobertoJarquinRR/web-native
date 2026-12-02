@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Compare a D3D11 window capture with a wgpu-native offscreen reference.
+"""Compare two renders of the same display list, pixel by pixel.
 
-Both renderers consume the same wn_display_list, so the screenshots must be
-close modulo rasterizer/antialiasing differences. The check also rejects a
-blank capture (a clear-only frame would compare equal to a blank reference).
+Both sides consume the same wn_display_list, so the images must be close
+modulo rasterizer/antialiasing differences. The check also rejects a blank
+capture (a clear-only frame would compare equal to a blank reference).
 
 Usage:
-    python verify_d3d11.py --capture out/d3d11.png --reference out/wgpu.png \
-        --report out/d3d11_compare.json [--max-diff 8] [--max-bad-fraction 0.005]
+    python verify_d3d11.py --capture out/render.png --reference out/reference.png \
+        --report out/compare.json [--max-diff 8] [--max-bad-fraction 0.005]
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def main() -> int:
     parser.add_argument("--capture", required=True)
     parser.add_argument("--reference", required=True)
     parser.add_argument("--report", required=True)
-    parser.add_argument("--label", default="d3d11-vs-wgpu")
+    parser.add_argument("--label", default="compare")
     parser.add_argument("--max-diff", type=int, default=8,
                         help="largest per-channel difference allowed (0..255)")
     parser.add_argument("--max-bad-fraction", type=float, default=0.005,

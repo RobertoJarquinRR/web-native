@@ -75,7 +75,6 @@ def cmd_pilot(args: argparse.Namespace) -> int:
                 config=args.config,
                 clean=False,
                 generated_dir=None,
-                no_wgpu=args.no_wgpu,
             )
         )
 
@@ -106,7 +105,6 @@ def cmd_pilot(args: argparse.Namespace) -> int:
                 config=args.config,
                 clean=False,
                 generated_dir=None,
-                no_wgpu=args.no_wgpu,
             )
         )
     log_info("pilot benchmark passed")
@@ -126,6 +124,4 @@ def register_subcommands(subparsers: argparse._SubParsersAction) -> None:
     p_pilot.add_argument("--skip-emit", action="store_true", help="Skip UI emission step")
     p_pilot.add_argument("--skip-build", action="store_true", help="Skip CMake build step")
     p_pilot.add_argument("--skip-rust", action="store_true", help="Reuse existing frontend-rust binary")
-    p_pilot.add_argument("--no-wgpu", action="store_true",
-                         help="Build the runtime with -DWN_WGPU=OFF (D3D11 only)")
     p_pilot.set_defaults(func=cmd_pilot)

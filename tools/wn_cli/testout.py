@@ -23,7 +23,7 @@ run, and `WN_TEST_OUT` pins the base when a person wants to keep artifacts in
 a known place:
 
     $env:WN_TEST_OUT = "$env:TEMP\\wn-artifacts"
-    python tools/cli.py test all --no-wgpu
+    python tools/cli.py test all
 
 Suite fixtures that live in the repository are staged into the run directory
 before a generator writes next to them (`suites._stage_page`), so the checkout

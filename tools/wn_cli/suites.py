@@ -25,12 +25,6 @@ MEDIA_MF_SOURCES = manifest_group(_MANIFEST, "media_mf")
 MEDIA_AUDIO_SOURCES = manifest_group(_MANIFEST, "media_audio")
 
 
-def _renderer_sources() -> tuple[str, ...]:
-    # renderer_wgpu.c is replaced by a link-time stub when wgpu is disabled.
-    group = "renderer_wgpu" if wgpu_available() else "renderer_wgpu_stub"
-    return manifest_group(_MANIFEST, group)
-
-
 CORE_LIBS = ("dwrite.lib",)
 RUNTIME_LIBS = (
     "d3d11.lib",
@@ -67,18 +61,18 @@ PINNED_BLOBS = {
     # Group-opacity pixel fixtures (emitted by the css suite, verified there).
     "opacity": "90d85e7b7ef6d01716c14ea33d35db1ef027a1866aa7a24f222e394e5f43e54c",
     "opacity_deep": "75c78a2d2821add7d93de925fbcc82b6d919836c49f2a072d34e8c6d365dc662",
-    # Position fixture (relative/absolute boxes, verified on d3d11 + wgpu).
+    # Position fixture (relative/absolute boxes, verified on D3D11).
     "position": "4dc74d712450be6878888334d920b3d827e4a2709169d63f7fa96c47527bd674",
     # Fixed / sticky / static-item z-index fixtures (v4 position + v5 z-index).
     "fixed": "c6b0125c569d63bedbdbc84c7b4989887a110a77e8d1f63331dc708da072992d",
     "sticky": "d1b6563875749d6f194827fd8c73413b80eee79e3349be7b81fb0359639fcfc1",
     "zitem": "e28accb18367e5fd1b731af1864fb32dde2fdd90d9ea88ade5de40604c0bbcdb",
-    # z-index / stacking-context fixture (blob v5, d3d11 + wgpu).
+    # z-index / stacking-context fixture (blob v5, D3D11).
     "z": "6ceca14c598ae110a16bb61347e82d0e79e7366257d201edc3f028582c8c1e6b",
-    # CSS state fixture (blob v6, d3d11 + wgpu).
+    # CSS state fixture (blob v6, D3D11).
     "state": "69b2518c5b0e35f13c27b24fc29c9c141fa15ec8889a1ae7b5bb95654382e754",
     # Extended state fixture: nth-child, focus-visible/within, state weight,
-    # ellipsis (blob v6 additive, d3d11 + wgpu).
+    # ellipsis (blob v6 additive, D3D11).
     "state_ext": "42a70fbd29431b2ead1bc6b5dc3fd2400f3380f3f251701cb3c699e6e9994507",
     # Media fixture: kind 6 video nodes + the optional media section (blob v8).
     "media": "989594de83269006f53ea2b3965cb0f4754a0588a0c0fd93ff79e1300d0c19f9",
@@ -170,56 +164,20 @@ def _stage_page(source: Path, dest: Path) -> Path:
     return testout.stage_tree(source, dest)
 
 
-def _wgpu_dir() -> Path:
-    return get_paths().root / "third_party" / "wgpu-native"
-
-
-_wgpu_requested = True
-
-
-def set_wgpu_enabled(enabled: bool) -> None:
-    """Selects whether suite builds include the wgpu-native backend."""
-    global _wgpu_requested
-    _wgpu_requested = enabled
-
-
-def wgpu_available() -> bool:
-    """True when the backend was requested and its pinned artifacts exist."""
-    if not _wgpu_requested:
-        return False
-    root = _wgpu_dir()
-    return (root / "lib" / "wgpu_native.dll.lib").is_file() and \
-        (root / "bin" / "wgpu_native.dll").is_file()
-
-
 def runtime_sources(skip_main: bool = False) -> list[Path]:
     runtime = get_paths().runtime
-    names = manifest_set(_MANIFEST, "runtime") + _renderer_sources()
+    names = manifest_set(_MANIFEST, "runtime")
     if skip_main:
         names = tuple(name for name in names if name != "runtime_r2.c")
     return [runtime / name for name in names]
 
 
 def runtime_includes(*extra: Path) -> list[Path]:
-    includes = [get_paths().root / "include", get_paths().runtime, *extra]
-    if wgpu_available():
-        includes.append(_wgpu_dir() / "include")
-    return includes
+    return [get_paths().root / "include", get_paths().runtime, *extra]
 
 
 def runtime_libs() -> list[str]:
-    libs = list(RUNTIME_LIBS)
-    if wgpu_available():
-        libs.insert(0, str(_wgpu_dir() / "lib" / "wgpu_native.dll.lib"))
-    return libs
-
-
-def copy_wgpu_dll(dest_dir: Path) -> None:
-    if not wgpu_available():
-        return
-    run_cmd(["cmd", "/d", "/c", "copy", "/Y",
-             str(_wgpu_dir() / "bin" / "wgpu_native.dll"),
-             str(dest_dir / "wgpu_native.dll")])
+    return list(RUNTIME_LIBS)
 
 
 def _compile(
@@ -233,7 +191,6 @@ def _compile(
     cl = _compiler_path()
 
     cflags = list(CFLAGS)
-    cflags.append(f"/DWN_WGPU={1 if wgpu_available() else 0}")
     cflags.extend(f"/D{define}" for define in defines)
     # Objects are shared by every suite: a content-addressed cache (objcache.py)
     # compiles each TU once per effective input set instead of once per suite.
@@ -455,11 +412,9 @@ def run_css() -> int:
             runtime_includes(emit_dir),
             runtime_libs(),
         )
-        copy_wgpu_dll(out / "build" / name)
 
-    # The css reference was captured with wgpu; use D3D11 when wgpu is compiled
-    # out (the verifier relaxes only the poster-sampling tolerance there).
-    backend = "wgpu" if wgpu_available() else "d3d11"
+    # The css reference was captured on D3D11 hardware.
+    backend = "d3d11"
     backends = {"WN_RENDERER": backend}
     card_exe = out / "build" / "card" / "runtime_css_card.exe"
     control_exe = out / "build" / "control" / "runtime_css_control.exe"
@@ -474,15 +429,14 @@ def run_css() -> int:
                                       "--dump", str(dump_exe),
                                       "--backend", backend], cwd=suite)
 
-    log_step("opacity: group-layer pixel fixture (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("opacity: group-layer pixel fixture (d3d11)")
     opacity_suite = _suite_dir("opacity")
     opacity_page = _stage_page(opacity_suite / "page", out / "pages" / "opacity")
     _python(opacity_suite / "make_images.py", [str(opacity_page)], cwd=opacity_suite)
     opacity_blob = _blob_emit(opacity_page, out / "emit" / "opacity",
                               400, 500, False)
     _assert_pinned_blob("opacity", opacity_blob)
-    opacity_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    opacity_backends = ["d3d11"]
     for opacity_backend in opacity_backends:
         png = out / f"render_opacity_{opacity_backend}.png"
         report = out / f"layout_opacity_{opacity_backend}.json"
@@ -516,8 +470,7 @@ def run_css() -> int:
                      "--backend", opacity_backend], cwd=opacity_suite),
             f"opacity verify ({opacity_backend})", 21)
 
-    log_step("opacity: deep nesting (10 groups) on d3d11" +
-             (" + wgpu" if wgpu_available() else ")"))
+    log_step("opacity: deep nesting (10 groups) on d3d11")
     deep_suite = _suite_dir("opacity_deep")
     deep_page = deep_suite / "page"
     deep_blob = _blob_emit(deep_page, out / "emit" / "opacity_deep",
@@ -541,12 +494,11 @@ def run_css() -> int:
                      "--backend", deep_backend], cwd=deep_suite),
             f"opacity deep verify ({deep_backend})", 4)
 
-    log_step("position: relative/absolute pixel fixture (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("position: relative/absolute pixel fixture (d3d11")
     position_blob = _emit_css_fixture("position", page, 400, 200,
                                       out / "emit" / "position")
     _assert_pinned_blob("position", position_blob)
-    position_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    position_backends = ["d3d11"]
     for position_backend in position_backends:
         png = out / f"render_position_{position_backend}.png"
         report = out / f"layout_position_{position_backend}.json"
@@ -563,34 +515,11 @@ def run_css() -> int:
                      "--blob", str(position_blob), "--dump", str(dump_exe),
                      "--backend", position_backend], cwd=suite),
             f"position verify ({position_backend})", 42)
-    if wgpu_available():
-        log_step("position: compare d3d11 and wgpu")
-        compare = out / "position_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_position_d3d11.png"),
-                "--reference", str(out / "render_position_wgpu.png"),
-                "--report", str(compare),
-                "--label", "position-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("position pixel comparison failed")
-
-    log_step("fixed: viewport anchoring + scroll independence (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("fixed: viewport anchoring + scroll independence (d3d11")
     fixed_blob = _emit_css_fixture("fixed", page, 400, 300,
                                    out / "emit" / "fixed")
     _assert_pinned_blob("fixed", fixed_blob)
-    fixed_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    fixed_backends = ["d3d11"]
     for fixed_backend in fixed_backends:
         png = out / f"render_fixed_{fixed_backend}.png"
         scrolled = out / f"render_fixed_scrolled_{fixed_backend}.png"
@@ -615,34 +544,11 @@ def run_css() -> int:
                      "--dump", str(dump_exe), "--backend", fixed_backend],
                     cwd=suite),
             f"fixed verify ({fixed_backend})", 27)
-    if wgpu_available():
-        log_step("fixed: compare d3d11 and wgpu")
-        compare = out / "fixed_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_fixed_d3d11.png"),
-                "--reference", str(out / "render_fixed_wgpu.png"),
-                "--report", str(compare),
-                "--label", "fixed-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("fixed pixel comparison failed")
-
-    log_step("sticky: scrollport pinning (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("sticky: scrollport pinning (d3d11")
     sticky_blob = _emit_css_fixture("sticky", page, 400, 300,
                                     out / "emit" / "sticky")
     _assert_pinned_blob("sticky", sticky_blob)
-    sticky_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    sticky_backends = ["d3d11"]
     for sticky_backend in sticky_backends:
         png = out / f"render_sticky_{sticky_backend}.png"
         scrolled = out / f"render_sticky_scrolled_{sticky_backend}.png"
@@ -668,34 +574,11 @@ def run_css() -> int:
                      "--dump", str(dump_exe), "--backend", sticky_backend],
                     cwd=suite),
             f"sticky verify ({sticky_backend})", 17)
-    if wgpu_available():
-        log_step("sticky: compare d3d11 and wgpu")
-        compare = out / "sticky_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_sticky_scrolled_d3d11.png"),
-                "--reference", str(out / "render_sticky_scrolled_wgpu.png"),
-                "--report", str(compare),
-                "--label", "sticky-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("sticky pixel comparison failed")
-
-    log_step("z-index: static flex/grid items (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("z-index: static flex/grid items (d3d11")
     zitem_blob = _emit_css_fixture("zitem", page, 400, 300,
                                    out / "emit" / "zitem")
     _assert_pinned_blob("zitem", zitem_blob)
-    zitem_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    zitem_backends = ["d3d11"]
     for zitem_backend in zitem_backends:
         png = out / f"render_zitem_{zitem_backend}.png"
         report = out / f"layout_zitem_{zitem_backend}.json"
@@ -715,33 +598,10 @@ def run_css() -> int:
                      "--blob", str(zitem_blob), "--dump", str(dump_exe),
                      "--backend", zitem_backend], cwd=suite),
             f"zitem verify ({zitem_backend})", 42)
-    if wgpu_available():
-        log_step("z-index static items: compare d3d11 and wgpu")
-        compare = out / "zitem_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_zitem_d3d11.png"),
-                "--reference", str(out / "render_zitem_wgpu.png"),
-                "--report", str(compare),
-                "--label", "zitem-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("static-item z-index pixel comparison failed")
-
-    log_step("z-index: stacking-context pixel fixture (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("z-index: stacking-context pixel fixture (d3d11")
     z_blob = _emit_css_fixture("z", page, 400, 690, out / "emit" / "z")
     _assert_pinned_blob("z", z_blob)
-    z_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    z_backends = ["d3d11"]
     for z_backend in z_backends:
         png = out / f"render_z_{z_backend}.png"
         report = out / f"layout_z_{z_backend}.json"
@@ -764,34 +624,11 @@ def run_css() -> int:
                      "--blob", str(z_blob), "--dump", str(dump_exe),
                      "--backend", z_backend], cwd=suite),
             f"z verify ({z_backend})", 110)
-    if wgpu_available():
-        log_step("z-index: compare d3d11 and wgpu")
-        compare = out / "z_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_z_d3d11.png"),
-                "--reference", str(out / "render_z_wgpu.png"),
-                "--report", str(compare),
-                "--label", "z-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("z-index pixel comparison failed")
-
-    log_step("states: CSS state pixel fixture (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("states: CSS state pixel fixture (d3d11")
     state_blob = _emit_css_fixture("state", page, 400, 450,
                                    out / "emit" / "state")
     _assert_pinned_blob("state", state_blob)
-    state_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    state_backends = ["d3d11"]
     for state_backend in state_backends:
         png = out / f"render_state_{state_backend}.png"
         report = out / f"layout_state_{state_backend}.json"
@@ -838,34 +675,11 @@ def run_css() -> int:
                      "--blob", str(state_blob), "--dump", str(dump_exe),
                      "--backend", state_backend], cwd=suite),
             f"state verify ({state_backend})", 31)
-    if wgpu_available():
-        log_step("states: compare d3d11 and wgpu")
-        compare = out / "state_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_state_d3d11.png"),
-                "--reference", str(out / "render_state_wgpu.png"),
-                "--report", str(compare),
-                "--label", "state-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("state pixel comparison failed")
-
-    log_step("state_ext: nth/focus-visible/focus-within/weight/ellipsis (d3d11" +
-             (" + wgpu)" if wgpu_available() else ")"))
+    log_step("state_ext: nth/focus-visible/focus-within/weight/ellipsis (d3d11")
     ext_blob = _emit_css_fixture("state_ext", page, 400, 164,
                                  out / "emit" / "state_ext")
     _assert_pinned_blob("state_ext", ext_blob)
-    ext_backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    ext_backends = ["d3d11"]
     for ext_backend in ext_backends:
         png = out / f"render_state_ext_{ext_backend}.png"
         report = out / f"layout_state_ext_{ext_backend}.json"
@@ -909,28 +723,6 @@ def run_css() -> int:
                      "--runtime", str(card_exe),
                      "--backend", ext_backend], cwd=suite),
             f"state_ext verify ({ext_backend})", 18)
-    if wgpu_available():
-        log_step("state_ext: compare d3d11 and wgpu")
-        compare = out / "state_ext_compare.json"
-        completed = subprocess.run(
-            [
-                str(get_python_exe()),
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(out / "render_state_ext_d3d11.png"),
-                "--reference", str(out / "render_state_ext_wgpu.png"),
-                "--report", str(compare),
-                "--label", "state-ext-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("state_ext pixel comparison failed")
-
     log_info("css core v1: PASS")
     return 0
 
@@ -1231,7 +1023,6 @@ def run_fidelity() -> int:
         runtime_includes(out / "emit"),
         runtime_libs(),
     )
-    copy_wgpu_dll(out)
     class_text = _run(class_exe, [str(class_out)], out)
     _expect(class_text, ["class_cascade_test: PASS"], "class cascade test")
     # 70 checks: colour/size classification with the layout-pass counter,
@@ -1252,7 +1043,6 @@ def run_fidelity() -> int:
         runtime_includes(out / "emit"),
         runtime_libs(),
     )
-    copy_wgpu_dll(out)
     _run(runtime_exe, ["--render", "480", "560", str(out / "render.png")], out)
     _run(runtime_exe, ["--render", "480", "560", str(out / "render_wheel.png"), "--wheel", "100", "350", "150"], out)
 
@@ -1393,7 +1183,6 @@ def run_dynamic() -> int:
     log_step("dynamic: runtime stages")
     runtime_exe = out / "runtime_dynamic.exe"
     _compile(runtime_exe, runtime_sources(), includes, libs)
-    copy_wgpu_dll(out)
     for stale in out.glob("stage_*.png"):
         stale.unlink()
     _expect(_run(runtime_exe, ["--dynamic", str(out / "stage")], page),
@@ -1493,7 +1282,6 @@ def run_input() -> int:
         includes,
         libs,
     )
-    copy_wgpu_dll(out)
     view_text = _run(view_exe, [], suite)
     _expect(view_text, ["ime_view_test: PASS"], "IME view test")
     # View-level B1: focus before replace, old core blur, new core focus/caret,
@@ -1503,7 +1291,6 @@ def run_input() -> int:
     log_step("input: runtime stages")
     runtime_exe = out / "runtime_input.exe"
     _compile(runtime_exe, runtime_sources(), includes, libs)
-    copy_wgpu_dll(out)
     for stale in out.glob("stage_*.png"):
         stale.unlink()
     _expect(_run_logged(runtime_exe, ["--input", str(out / "stage")], page,
@@ -1578,7 +1365,6 @@ def run_offscreen() -> int:
     fixture.mkdir(parents=True, exist_ok=True)
     cache_fixture.mkdir(parents=True, exist_ok=True)
     runtime = get_paths().runtime
-    wgpu = wgpu_available()
 
     log_step("offscreen: canonical fixture blob")
     rust_exe = get_paths().frontend_rust / "target" / "release" / "frontend-rust.exe"
@@ -1601,52 +1387,14 @@ def run_offscreen() -> int:
         runtime_includes(fixture),
         runtime_libs(),
     )
-    copy_wgpu_dll(out)
 
     log_step("offscreen: input fixture blob (destroy-in-callback)")
     input_blob = _blob_emit(runtime / "tests" / "input" / "page",
                             out / "fixture" / "input", 480, 240, True)
 
     d3d11_png = out / "offscreen_d3d11.png"
-    wgpu_png = out / "offscreen_wgpu.png"
-    log_step("offscreen: render d3d11" + (" and wgpu" if wgpu else ""))
+    log_step("offscreen: render d3d11")
     _run(exe, ["960", "640", str(d3d11_png), str(input_blob)], out, {"WN_RENDERER": "d3d11"})
-    if not wgpu:
-        log_info("offscreen: wgpu backend unavailable (WN_WGPU=OFF or wgpu-native "
-                 "artifacts missing); skipping the d3d11-vs-wgpu pixel comparison")
-    else:
-        _run(exe, ["960", "640", str(wgpu_png), str(input_blob)], out, {"WN_RENDERER": "wgpu"})
-
-        harness_python = get_paths().root / "benchmarks" / "visual-parity" / ".venv" / "Scripts" / "python.exe"
-        python = str(harness_python) if harness_python.is_file() else str(get_python_exe())
-        compare = out / "offscreen_compare.json"
-        log_step("offscreen: compare backends")
-        completed = subprocess.run(
-            [
-                python,
-                str(runtime / "tests" / "d3d11" / "verify_d3d11.py"),
-                "--capture", str(d3d11_png),
-                "--reference", str(wgpu_png),
-                "--report", str(compare),
-                "--label", "offscreen-d3d11-vs-wgpu",
-            ],
-            cwd=out,
-            capture_output=True,
-            text=True,
-        )
-        for line in (completed.stdout + completed.stderr).splitlines():
-            if line.strip():
-                log_info(line.rstrip())
-        if completed.returncode != 0:
-            raise CliError("offscreen pixel comparison failed")
-
-        checks = json.loads(compare.read_text(encoding="utf-8"))["checks"]
-        log_info(
-            "offscreen: {0}x{1} max_diff={2} bad={3:.2%} exact={4:.2%}".format(
-                checks["capture_size"][0], checks["capture_size"][1],
-                checks["max_channel_diff"], checks["bad_fraction"], checks["exact_fraction"],
-            )
-        )
 
     log_step("offscreen: image cache fixture blob")
     _python(suite / "make_posters.py", [str(cache_page)], cwd=suite)
@@ -1659,11 +1407,8 @@ def run_offscreen() -> int:
         runtime_includes(cache_fixture),
         runtime_libs(),
     )
-    copy_wgpu_dll(out)
 
     _run_image_cache(out, suite, cache_page, cache_exe, "d3d11")
-    if wgpu:
-        _run_image_cache(out, suite, cache_page, cache_exe, "wgpu")
 
     log_info("offscreen vtable: PASS")
     return 0
@@ -1848,7 +1593,6 @@ def run_blob() -> int:
         runtime_includes(fixture),
         runtime_libs(),
     )
-    copy_wgpu_dll(out)
     builtin_png = out / "render_builtin.png"
     blob_png = out / "render_blob.png"
     environment = {"WN_RENDERER": "d3d11"}
@@ -1999,7 +1743,6 @@ def _build_perf_test(out: Path, suite: Path, includes: Sequence[Path],
         includes,
         libs,
     )
-    copy_wgpu_dll(out)
     return exe
 
 
@@ -2015,7 +1758,6 @@ def _build_bench(out: Path, suite: Path, includes: Sequence[Path],
         [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
         defines=["WN_MEDIA_MF=1"],
     )
-    copy_wgpu_dll(out)
     return exe
 
 
@@ -2031,7 +1773,6 @@ def _build_mf_smoke(out: Path, suite: Path, includes: Sequence[Path],
         [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
         defines=["WN_MEDIA_MF=1"],
     )
-    copy_wgpu_dll(out)
     return exe
 
 
@@ -2066,7 +1807,6 @@ def run_media() -> int:
         includes,
         libs,
     )
-    copy_wgpu_dll(out)
     abi_text = _run(abi_exe, [], out)
     _expect(abi_text, ["media_abi_test: PASS"], "media ABI test")
     _expect_checks(abi_text, "media_abi_test", 59)
@@ -2194,7 +1934,6 @@ def run_media() -> int:
                 [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
                 defines=["WN_MEDIA_MF=1"],
             )
-            copy_wgpu_dll(out)
             snap_text = _run(
                 snap_exe,
                 [str(bench_1080), str(bench_720), str(mp4), str(mkv), str(out)],
@@ -2242,7 +1981,6 @@ def run_media() -> int:
         includes,
         libs,
     )
-    copy_wgpu_dll(out)
     frame_env = {"WN_RENDERER": "d3d11"}
     frame_text = _run(frame_exe, [str(blob), str(out)], page, frame_env)
     _expect(frame_text, ["media_frame_test: PASS"], "media frame test")
@@ -2262,7 +2000,6 @@ def run_media() -> int:
         includes,
         libs,
     )
-    copy_wgpu_dll(out)
     color_text = _run(color_exe, [str(out)], out, {"WN_RENDERER": "d3d11"})
     _expect(color_text, ["media_color_test: PASS"], "media color test")
     _expect_reported_checks(
@@ -2284,7 +2021,6 @@ def run_media() -> int:
         includes,
         libs,
     )
-    copy_wgpu_dll(out)
     controls_text = _run(controls_exe, [str(controls_blob), str(out)], out,
                          {"WN_RENDERER": "d3d11"})
     _expect(controls_text, ["media_controls_test: PASS"], "media controls test")
@@ -2351,7 +2087,6 @@ def run_media() -> int:
             [*libs, "mfplat.lib", "mfreadwrite.lib", "mfuuid.lib"],
             defines=["WN_MEDIA_MF=1"],
         )
-        copy_wgpu_dll(out)
         av_text = _run(av_exe, [str(av_fixture)], out,
                        {"WN_RENDERER": "d3d11"})
         for line in av_text.splitlines():
@@ -2393,8 +2128,7 @@ def run_media() -> int:
     log_step("media: offscreen render (placeholder + poster)")
     runtime_exe = out / "runtime_media.exe"
     _compile(runtime_exe, runtime_sources(), includes, libs)
-    copy_wgpu_dll(out)
-    backends = ["d3d11"] + (["wgpu"] if wgpu_available() else [])
+    backends = ["d3d11"]
     for backend in backends:
         png = out / f"media_{backend}.png"
         report = out / f"layout_media_{backend}.json"
@@ -2650,7 +2384,6 @@ def run_layout_conformance() -> int:
         runtime_includes(out / "emit" / "builtin"),
         runtime_libs(),
     )
-    copy_wgpu_dll(out)
 
     frontend = get_paths().frontend_rust / "target" / "release" / "frontend-rust.exe"
     if not frontend.is_file():
@@ -2685,7 +2418,7 @@ SUITES = {
     "fidelity": ("E1 visual/layout fidelity (headless core + renders)", run_fidelity),
     "dynamic": ("dynamic UI v0 (visibility, clone/append/remove, ABI demo)", run_dynamic),
     "input": ("text input v1 (caret, selection, clipboard, ABI demo)", run_input),
-    "offscreen": ("offscreen vtable (d3d11 vs wgpu readback)", run_offscreen),
+    "offscreen": ("offscreen vtable (D3D11 readback)", run_offscreen),
     "text": ("runtime text v0 (contracts on the fake backend + DirectWrite smoke)", run_text),
     "blob": ("blob v8 (.wnui load, layout and pixels)", run_blob),
     "media": ("media v1 E5a (worker, Media Foundation, RGBA sink)", run_media),

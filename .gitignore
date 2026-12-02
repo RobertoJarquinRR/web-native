@@ -23,7 +23,6 @@
 build_cmake/
 build_debug/
 generated/
-# wgpu-native binaries are fetched by tools/fetch-wgpu.ps1 (not committed)
 
 # Generated artifacts
 **/scene_data.h

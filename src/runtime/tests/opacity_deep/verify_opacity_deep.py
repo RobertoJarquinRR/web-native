@@ -3,7 +3,7 @@
 
 Ten nested groups with `opacity: 0.9` and an opaque fill at the bottom. The
 renderer allocates one full-viewport layer per nesting depth, so this drives
-the per-depth target pool through its growth/realloc path on both backends.
+the per-depth target pool through its growth/realloc path.
 
 Before the B2 fix, wgpu held a pointer into `layer_targets` across the
 recursive call that reallocs it and crashed (0xC0000005) around this depth;

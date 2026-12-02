@@ -9,7 +9,7 @@ red case is data for a later wave, not a failure of this harness.
 ## Run
 
 ```
-python tools/cli.py test suite layout_conformance --no-wgpu
+python tools/cli.py test suite layout_conformance
 ```
 
 The run compiles one runtime, translates the vendored corpus, writes

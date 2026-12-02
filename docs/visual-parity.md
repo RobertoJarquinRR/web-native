@@ -46,7 +46,7 @@ Reglas del flujo:
    capturadores lo respetan y fallan si la imagen no mide exactamente eso.
 2. **PNG sin pérdida, sin escalado.** Nada de reescalar para “que cuadre”.
 3. **Un backend nativo por corrida, registrado.** Se reporta
-   `wgpu/D3D12/WARP` o `D3D11/hardware`; no se mezclan en la misma comparación.
+   `D3D11/hardware` o `D3D11/WARP`; no se mezclan en la misma comparación.
 4. **Nada de capturas de ventana** para el gate: solo offscreen. La captura de
    ventana del stream del renderer sirve para validar ese backend, no para
    paridad visual, porque incluye composición del OS.
@@ -92,8 +92,7 @@ python tools\cli.py runtime run -- --render 1280 800 out.png
 
 > R1 quedó archivado (`archive/r1-static/`); el harness ya no compila escenas
 > horneadas. La ruta offscreen usa la vtable `wn_renderer` con
-> `WN_SURFACE_OFFSCREEN`: **D3D11 hardware** por defecto, wgpu con
-> `WN_RENDERER=wgpu`.
+> `WN_SURFACE_OFFSCREEN`: **D3D11 hardware** por defecto.
 
 - R1 y R2 deben producir la misma imagen para fixtures sin texto ni estados
   dinámicos; si divergen, se reporta como hallazgo, no se promedia.
@@ -250,7 +249,7 @@ diseño para cuando madure:
   cambios en `src/runtime/**`, `src/frontend/**`,
   `benchmarks/visual-parity/**` y `docs/visual-parity.md`.
 - Descarga de `chrome-headless-shell` con SHA verificado y caché por versión.
-- `python tools\cli.py setup wgpu` + build R2 → capturas → `compare.py --gate`.
+- Build R2 → capturas → `compare.py --gate`.
 - Se publican `report.md` y `diff/` como artifact; el job falla solo en
   fixtures con `"gate": true`.
 - Sin GPU: todo software (Chromium `--disable-gpu`, nativo WARP/D3D11 WARP).

@@ -30,16 +30,16 @@ playback controls are in place.
 
 The supported target is **Windows + Direct3D 11** for now:
 
-- Renderer: **D3D11/DXGI only**. wgpu is parked; no Vulkan/macOS/Linux claim
-  and no cross-backend parity gate in the MVP.
+- Renderer: **D3D11/DXGI only**. No Vulkan/macOS/Linux claim and no
+  cross-backend parity gate in the MVP.
 - Decoder: **Media Foundation** first, using D3D11VA where available.
 - Audio: **WASAPI** shared mode.
 - FFmpeg remains an optional software provider, not a hard dependency; it does
   not change the renderer choice.
-- E8 is reduced to optional HDR/tonemap on D3D11. The wgpu lane returns only if
-  cross-platform becomes a product requirement.
+- E8 is reduced to optional HDR/tonemap on D3D11. Cross-platform stays out of
+  scope; reviving it is a new backend decision, not a parked lane.
 
-Consequences: one renderer path to test, no wgpu goldens, and a smaller surface
+Consequences: one renderer path to test, a single golden set, and a smaller surface
 for driver bugs. The trade-off is Windows-only playback.
 
 ## 2. Wave sequence
@@ -60,10 +60,10 @@ they are not promises.
 | **E7a** | SRT/VTT parser, cue index, signed delay, seek lookup | E5b | 0.5 d | **DONE** — deterministic parse of SRT/VTT, offsets and seek lookups gated by the `media` suite; no overlay |
 | **E7b** | Host-added SRT/VTT tracks, selection/delay, engine text overlay | E7a | 1–2 d | **DONE** — active cue follows the master clock (audio or virtual), wraps in a UA box, never takes the pointer; ASS/PGS remain in phase D |
 | **E8a** | Native `<video controls>`: layout, hit regions, overlay paint, seek/volume drag, Space | E4/E5a | 1–2 d | **DONE** — engine bar at 1280×720 and 160×90, real seek/volume, disabled/error states, no DOM fall-through |
-| **E8b** | optional HDR/tonemap on D3D11 (wgpu parked) | E5c | 1–2 d | HDR reference frame, or explicitly deferred |
+| **E8b** | optional HDR/tonemap on D3D11 | E5c | 1–2 d | HDR reference frame, or explicitly deferred |
 
 **MVP:** E5a + A11 + E5b → **4–6 calendar days** for a real player with audio.
-**Full (D3D11, no wgpu):** E5a–E8b → **3–4 weeks**; add E6 if FFmpeg is wanted.
+**Full (D3D11):** E5a–E8b → **3–4 weeks**; add E6 if FFmpeg is wanted.
 
 Parallelism is limited by shared hotspots: one agent owns `media_core.c` and
 the renderer at a time; the app can work in parallel because it is another
@@ -353,7 +353,7 @@ quantisation. `media_mf_smoke` now also decodes the AAC track of
 - `object-fit`, rotation metadata, 10-bit, color range.
 - D3D11VA `device()` + `import_native` through `ID3D11VideoProcessor`;
   automatic software NV12 fallback with an `imports` counter.
-- wgpu is out of scope for the current target; no fake hardware path.
+- No second backend is built; there is no fake hardware path.
 
 ## 7. E6 — optional FFmpeg provider
 
@@ -498,9 +498,7 @@ inside the `media` suite:
 - PNGs: `controls_playing.png`, `controls_paused.png` (1280×720, real frame +
   bar), `controls_disabled.png`, `controls_error.png` and the 160×90
   `controls_narrow.png` crop.
-- The fixture blob is pinned (`media_controls`) and the bar is D3D11 only for
-  this wave; wgpu replays the overlay pass over the poster/placeholder but still
-  has no video sink.
+- The fixture blob is pinned (`media_controls`) and the bar is D3D11 only.
 
 ### Limits
 
@@ -509,13 +507,12 @@ inside the `media` suite:
 - The bar is not a DOM node: no accessibility tree entry beyond the `video`
   element and no text selection.
 
-## 9.1 E8b — HDR on D3D11 (wgpu parked)
+## 9.1 E8b — HDR on D3D11
 
-- wgpu is not part of the current target; the stub remains and no parity claim
-  is made.
+- D3D11 is the only backend; no cross-backend parity claim is made.
 - Optional HDR swapchain/tonemap and 10-bit reference frames on D3D11.
-- If cross-platform becomes a requirement, reopen the wgpu lane with its own
-  gates; the session/provider ABI does not need to change.
+- If cross-platform becomes a requirement it needs its own backend decision
+  and gates; the session/provider ABI does not need to change.
 
 ## 10. Risks and decisions
 
@@ -526,7 +523,7 @@ inside the `media` suite:
 | FFmpeg licensing and DLL size | Separate optional provider, notices, allowlist |
 | A/V drift | Audio master clock, measured gate |
 | GPU/driver variance | D3D11 only for now; fixed backend for goldens, tolerance, layout/text asserts |
-| Windows-only renderer | Explicit product decision; wgpu can return later behind the same sink contract |
+| Windows-only renderer | Explicit product decision; a future backend would plug in behind the same sink contract |
 | Agent overconfidence | Evidence per wave: PNG, log, tests, review |
 | App/engine contract drift | ABI 8 frozen during E5; additive only with review |
 
@@ -534,7 +531,7 @@ Open decisions for the owner:
 1. Ship Media Foundation only, or FFmpeg as the default optional provider?
 2. Subtitles in the engine overlay or app overlay for SRT first?
 3. Minimum Windows version and HEVC policy.
-4. Whether wgpu is a supported playback backend or a fallback renderer.
+4. Whether any second backend will exist at all.
 
 ## 11. Definition of done for the media milestone
 

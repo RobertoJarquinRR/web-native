@@ -61,10 +61,10 @@ def rect_of(nodes: list[dict], suffix: str) -> tuple[int, int, int, int]:
     raise KeyError(suffix)
 
 
+# The reference PNGs in expected/ were captured on the retired wgpu backend.
 # D3D11's linear filtering of the 2x2 fixture poster lands a few units away
-# from the wgpu reference. The exact reference comparison uses the same
-# tolerance; wgpu keeps the strict one.
-RASTER_BACKEND = "wgpu"
+# from them, so the raster comparison uses the relaxed tolerance.
+RASTER_BACKEND = "d3d11"
 
 
 def check_color(actual: tuple[int, int, int], expected: tuple[int, int, int],
@@ -395,7 +395,7 @@ def main() -> int:
     parser.add_argument("--expected", default=str(HERE / "expected"))
     parser.add_argument("--dump", default=str(HERE / "out" / "wnui-dump.exe"),
                         help="wnui-dump binary built by the suite")
-    parser.add_argument("--backend", choices=("wgpu", "d3d11"), default="wgpu")
+    parser.add_argument("--backend", choices=("d3d11",), default="d3d11")
     args = parser.parse_args()
     global RASTER_BACKEND
     RASTER_BACKEND = args.backend

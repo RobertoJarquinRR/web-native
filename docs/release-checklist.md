@@ -42,8 +42,8 @@ Plataforma soportada: **Windows 10/11 x64**. No hay release ARM64 ni x86.
 | .NET SDK   | **10.0.x** solo para el host C#/benchmarks; no es requisito del engine                                                                   |
 | Python     | **3.12** + venv para tooling y tests (`requirements.txt`)                                                                                 |
 | PowerShell | 5.1 opcional; los orquestadores viven en `archive/ps1-legacy` y el flujo actual es `python tools/cli.py`                                 |
-| GPU        | D3D11 o D3D12; WARP como fallback software (más lento, RSS alto)                                                                         |
-| Red        | solo en build (`python tools\cli.py setup wgpu`); **ninguna** en runtime                                                                 |
+| GPU        | D3D11 (feature level 10.0+); WARP como fallback software (más lento, RSS alto)                                                            |
+| Red        | **ninguna**: el build no descarga dependencias y el runtime no hace red                                                                   |
 
 - [ ] Compilar en una máquina limpia (o runner limpio) con esas versiones.
 - [ ] Registrar versiones exactas (`rustc -V`, `cl`, `dotnet --version`,
@@ -51,17 +51,14 @@ Plataforma soportada: **Windows 10/11 x64**. No hay release ARM64 ni x86.
 - [ ] Verificar que no se requiere Python, Rust ni .NET para **ejecutar** un
       `.exe` ya construido.
 
-## 3. Dependencias nativas: wgpu-native
+## 3. Dependencias nativas: ninguna
 
-- [ ] Ejecutar `python tools\cli.py setup wgpu`; versión fijada **v29.0.1.1**.
-- [ ] Verificar el SHA-256 que imprime el script antes de compilar.
-- [ ] Confirmar que `wgpu_native.dll` **no** está commiteada (solo headers en
-      `third_party/wgpu-native/`).
-- [ ] Para el paquete de release, incluir `wgpu_native.dll` junto al `.exe` o
-      documentar que se descarga aparte; nunca mezclar versiones.
 - [ ] Confirmar que el backend **D3D11** se enlaza dentro del binario
-      (`d3d11.lib`, `dxgi.lib`, `d3dcompiler.lib`) y **no** añade DLL; el
-      fallback wgpu sigue necesitando `wgpu_native.dll`.
+      (`d3d11.lib`, `dxgi.lib`, `d3dcompiler.lib`) y **no** añade DLL.
+- [ ] Confirmar que `third_party/` no contiene binarios y que el paquete no
+      redistribuye ninguna DLL de GPU.
+- [ ] Si alguna vez vuelve a haber un backend opcional, fijar su versión y su
+      SHA-256 y documentar si viaja en el paquete o se instala aparte.
 
 ## 4. Artefactos
 
@@ -69,7 +66,6 @@ Construir y conservar (nombres reales del repo):
 
 | Artefacto                                 | Origen                           | Qué es                                          |
 | ----------------------------------------- | -------------------------------- | ----------------------------------------------- |
-| `build/release/wgpu_native.dll`           | `python tools\cli.py setup wgpu` | Runtime GPU opcional (`--no-wgpu` no lo necesita) |
 | `build/release/runtime_r2.exe`            | `python tools\cli.py build`      | Layout runtime, eventos, `--render`, `--frames` |
 | `build/release/standalone.exe`            | `python tools\cli.py build`      | Demo standalone (ABI v8)                        |
 | `build/release/embedded.exe`              | `python tools\cli.py build`      | Demo embedded (ABI v8)                          |
@@ -126,9 +122,8 @@ python tools\cli.py bench pilot
       de paridad de `benchmarks/frontend-parity` es histórico y no tiene runner.
 - [ ] Paridad visual: `docs/visual-parity.md` en modo informativo; se adjunta
       `report.md` si el harness ya existe.
-- [ ] D3D11: si el stream del renderer está cerrado, su test de paridad contra
-      wgpu debe estar verde y reportar `backend=D3D11`; si el equipo no tiene
-      GPU y cae a WARP, se declara en las notas.
+- [ ] D3D11: el render offscreen debe reportar `backend=D3D11`; si el equipo
+      no tiene GPU y cae a WARP, se declara en las notas.
 - [ ] Métricas de `docs/metrics.md`: install ≤ 15 MB, startup ≤ 150 ms, CPU
       frame ≤ 2 ms. RSS se reporta; en WARP es informativo, no gate.
 
@@ -139,16 +134,14 @@ Un smoke en rojo bloquea la release. Un FAIL conocido se documenta en
 
 - [ ] `LICENSE` (MIT) incluido en el paquete.
 - [ ] `THIRD_PARTY_NOTICES.md` actualizado:
-  - **wgpu-native v29.0.1.1** — MIT OR Apache-2.0; DLL no commiteada; textos en
-    `third_party/wgpu-native/LICENSE.MIT` y `LICENSE.APACHE`.
   - **Gumbo 0.10.1** — Apache-2.0; solo en el frontend C++ de benchmark.
   - **Fuentes** — no se redistribuyen; se usan las del sistema.
   - **Crates Rust / paquetes .NET** — declarados en `Cargo.lock` y `*.csproj`.
 - [ ] Verificar que no se ha añadido una dependencia nueva sin aviso.
 - [ ] Confirmar que el paquete no incluye Chromium, Skia, WebView2 ni runtimes
       de Python/Node.
-- [ ] Revisar que las notas no atribuyen el proyecto a wgpu-native/Gumbo
-      (trademarks: solo se usan para identificar).
+- [ ] Revisar que las notas no atribuyen el proyecto a Gumbo
+      (trademarks: solo se usa para identificar).
 
 ## 7. Capturas y demo
 
@@ -179,7 +172,7 @@ Estado real según `docs/support.md`; no prometer lo que no hay:
 | CSS           | `position: relative/absolute/fixed/sticky` (blob v4, enum extendido) con insets px/%/auto (incluido el shorthand `inset`) y `z-index` + stacking contexts (blob v5, también ítems flex/grid static) + estados CSS (blob v6, ABI 8); sin `transform`, `transition`, `animation`, `float`; borders/radius uniformes; una sombra no-inset |
 | Layout        | Sin virtualización/culling; grids con `repeat(auto-fill, px)` pilot                                                       |
 | Host          | Una ventana por app; sin tray, diálogos, notificaciones ni drag & drop                                                    |
-| Renderer      | wgpu/D3D12 por defecto; D3D11 en curso; WARP lento y con RSS alto                                                         |
+| Renderer      | D3D11 hardware; WARP lento y con RSS alto                                                                                |
 | Tooling       | Python/Rust/.NET solo en build; el `.exe` no los necesita                                                                 |
 
 - [ ] Cada limitación tiene dueño/fase en `docs/roadmap.md`.
@@ -191,7 +184,7 @@ Estado real según `docs/support.md`; no prometer lo que no hay:
 - [ ] Release en GitHub con tag `vX.Y.Z`, título corto y notas:
       qué es, novedades, contratos (ABI/subset/schema), requisitos, artefactos,
       SHA-256, limitaciones conocidas, cómo reportar bugs.
-- [ ] Adjuntar zip portable (`.exe` + `wgpu_native.dll` + `LICENSE` +
+- [ ] Adjuntar zip portable (`.exe` + `LICENSE` +
       `THIRD_PARTY_NOTICES.md` + `include/webnative.h` si es SDK) y
       `SHA256SUMS.txt`.
 - [ ] Enlazar capturas/demo y `benchmarks/.../results/README.md` del commit.

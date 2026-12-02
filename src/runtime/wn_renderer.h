@@ -63,12 +63,10 @@ typedef struct wn_renderer_ops {
     /* Optional diagnostics: decoded bytes held by the image cache. -1 if unknown. */
     long long (*image_cache_bytes)(void *context);
     /* Optional video sink (docs/media-v1.md §3.3). NULL when the backend does
-     * not upload RGBA frames yet (E4b: wgpu); the core then presents no video
-     * batch and the node keeps painting its poster/placeholder. */
+     * not upload RGBA frames; the core then presents no video batch and the
+     * node keeps painting its poster/placeholder. */
     const wn_video_sink_ops *(*video_sink)(void *context);
 } wn_renderer_ops;
-
-const wn_renderer_ops *wn_renderer_wgpu(void);
 
 #if defined(_WIN32)
 /* Native D3D11 backend: hardware first, WARP only as an explicit fallback. */

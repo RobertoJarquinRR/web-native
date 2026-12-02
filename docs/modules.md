@@ -186,9 +186,6 @@ src/runtime/
       draw.c              scissor, ranges y replay por capas
       render.c            frame: clear, pasadas y present
       readback.c          captura BGRA y PNG vía WIC
-  renderer_wgpu.c         backend wgpu-native (parkeado, deuda de tamaño)
-  renderer_wgpu_shaders.h WGSL de los shaders del backend wgpu
-  renderer_wgpu_stub.c    stub cuando `WN_WGPU=OFF`
   wn_renderer.h           vtable de renderer
   wn_media.h              API media interna del core
   wn_media_session.h      registros de sesión compartidos con el core
@@ -251,8 +248,7 @@ en `src/runtime/tests/layout_conformance/`.
 | `subtitles` | `subtitles` |
 | `dump` | `tool_dump` |
 
-`standalone_groups` (los elige el consumidor): `renderer_wgpu`,
-`renderer_wgpu_stub`, `media_mf` y `media_test`.
+`standalone_groups` (los elige el consumidor): `media_mf` y `media_test`.
 
 Detalle que confunde al leer el árbol: el grupo `core` incluye unidades que
 viven bajo `media/` (`media_core.c`, `media/controls/*`,
@@ -265,12 +261,11 @@ core y usan su superficie privada; `media/audio/audio_wasapi*.c` forma el grupo
 ## Ratchet de tamaño
 
 Cap blando 800 líneas, cap duro objetivo 1500. El techo solo baja. Estado de
-`tools/quality/file-size-exceptions.txt`: **10 excepciones** y **un archivo por
-encima del cap duro** (`renderer_wgpu.c`).
+`tools/quality/file-size-exceptions.txt`: **7 excepciones** y **ningún archivo
+por encima del cap duro**.
 
 | Archivo | Líneas | Techo | Motivo declarado |
 |---|---:|---:|---|
-| `src/runtime/renderer_wgpu.c` | 2483 | 2483 | espejo wgpu del D3D11; partir en M6 |
 | `src/frontend/src/style/color.rs` | 1349 | 1349 | parser de color; partir tras las olas del runtime |
 | `src/frontend/src/cli/subset.rs` | 1239 | 1239 | scanner del subset; ídem |
 | `src/frontend/src/parse/css.rs` | 987 | 987 | parser CSS; ídem |
@@ -350,7 +345,5 @@ explica el árbol actual.
 | blob v10 | gradientes (`paint/gradient.c`), tokens (`core/model/token*.c`), `aspect-ratio` y `calc()` |
 | E5b/E7b | audio WASAPI (`media/audio/`) y subtítulos del host (`view/subtitles.c`, overlay) |
 
-`renderer_wgpu.c` sigue sin partir: es la única deuda por encima del cap duro y
-está parkeado hasta que se retome el backend wgpu. Los gradientes solo están
-conectados en D3D11; el WGSL existe en `renderer_wgpu_shaders.h` pero el
-pipeline no los usa.
+Ningún archivo supera el cap duro: con el backend wgpu se retiró también su
+espejo de shaders. Los gradientes se pintan en D3D11, el único backend.

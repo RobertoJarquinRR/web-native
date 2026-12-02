@@ -21,13 +21,13 @@ from `WN_CC`. Leaving both unset selects MSVC.
 # clang lane
 $env:CC = "clang-cl"; $env:CXX = "clang-cl"   # CMake targets
 $env:WN_CC = "clang-cl"                        # suites
-python tools\cli.py build --emit --no-wgpu --clean
-python tools\cli.py test all --no-wgpu
+python tools\cli.py build --emit --clean
+python tools\cli.py test all
 
 # msvc lane (default)
 Remove-Item Env:CC, Env:CXX, Env:WN_CC
-python tools\cli.py build --emit --no-wgpu --clean
-python tools\cli.py test all --no-wgpu
+python tools\cli.py build --emit --clean
+python tools\cli.py test all
 ```
 
 `--clean` is required whenever the compiler changes: CMake caches the
@@ -71,7 +71,7 @@ before the build starts. Bump the pin here, in the workflow and in
 Measured with clang-cl 23.1.6 against MSVC 14.51 on the same host and commit:
 
 - 229/229 CMake targets, 0 warnings at `/W3`, 0 at `/W4 /WX` for D3D11.
-- `test all --no-wgpu` green in C17 and C23, and green on the MSVC lane.
+- `test all` green in C17 and C23, and green on the MSVC lane.
 - Pixels: no drift; `-ffp-contract` needed no override.
 - Perf: 12/12 wall-clock budgets, no measurable regression (fps, dropped
   frames, seek, UI frame).
@@ -89,7 +89,7 @@ Measured with clang-cl 23.1.6 against MSVC 14.51 on the same host and commit:
       which `clang-cl` also uses; it no longer claims to verify the compiler.
       The clang lane pins LLVM itself (see **Version floor**) and refuses to
       build below 22 instead of inheriting the image's LLVM 20.
-      The `wgpu` job still runs msvc only.
+      There is no second backend job.
 - [x] Docs: `README.md` requirements, `AGENTS.md`, `docs/release-checklist.md`
       toolchain table and `docs/conventions.md`. The `/W4 /WX` mentions in
       `docs/media-roadmap.md`, `docs/support.md` and `src/runtime/README.md`

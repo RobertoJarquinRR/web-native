@@ -10,7 +10,7 @@
 #include <string.h>
 
 #define WINDOW_CLASS L"WebNativeR2Window"
-#define WINDOW_TITLE L"webnative R2 core - runtime layout + wgpu-native"
+#define WINDOW_TITLE L"webnative R2 core - runtime layout"
 
 static volatile LONG g_running = 1;
 static int g_need_layout = 1;

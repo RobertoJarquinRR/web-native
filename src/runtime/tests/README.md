@@ -4,7 +4,6 @@ Los gates vivos se ejecutan con `wn-cli`:
 
 ```powershell
 python tools\cli.py test all
-python tools\cli.py test all --no-wgpu
 python tools\cli.py test suite <nombre>
 ```
 
@@ -20,7 +19,7 @@ El CLI imprime el directorio al final de la corrida. Para fijar la ubicación:
 
 ```powershell
 $env:WN_TEST_OUT = "$env:TEMP\wn-artifacts"   # o: --out-dir <directorio>
-python tools\cli.py test all --no-wgpu
+python tools\cli.py test all
 ```
 
 Cada corrida crea un subdirectorio `run-<pid>-<n>` exclusivo dentro de la base
@@ -50,7 +49,7 @@ comprobación cambia.
 | `fidelity` | `fidelity/` | E1: font-weight, `text-align`, `line-height`, `margin:auto`, flex; overrides de layout/estilo v7 |
 | `dynamic` | `dynamic/` | `set_visible`, clone/append/remove, demo ABI |
 | `input` | `input/` | caret, selección, clipboard, demo ABI |
-| `offscreen` | `offscreen/` | readback, caché de imágenes, D3D11 vs wgpu |
+| `offscreen` | `offscreen/` | readback y caché de imágenes, D3D11 |
 | `text` | `text/` | contrato de texto (backend falso), medición DirectWrite, atlas, wrapping, documento |
 | `blob` | `blob/` | loader `.wnui`, builtin vs archivo, píxeles (`max=0`) |
 | `media` | `media/` | blob v7 `<video>` (`src=0` incluido), layout/paint, `media_null`, ABI v8, sesión inline + worker, `media_test`, sink RGBA D3D11, smoke real de Media Foundation y parser SRT/WebVTT E7a |

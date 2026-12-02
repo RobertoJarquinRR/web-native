@@ -2,9 +2,8 @@
 """Pixel acceptance for CSS group opacity (blob v3).
 
 The page is emitted by `frontend-rust --emit-blob` and rendered offscreen by
-the runtime with `--document`. The same script runs against D3D11 and wgpu:
-the composited values are deterministic because every probe is an axis-aligned
-interior pixel.
+the runtime with `--document`. The script runs against D3D11: the composited
+values are deterministic because every probe is an axis-aligned interior pixel.
 
 What it proves:
 

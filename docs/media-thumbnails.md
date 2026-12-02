@@ -63,8 +63,7 @@ rules and `wn_status` mapping) on top of `wn_media_mf_snapshot_file()` in
   `WN_MEDIA_UNSUPPORTED_CODEC`, `WN_MEDIA_CORRUPT`), because the public return
   type is `wn_status`. Negative `position_us` clamps to 0; negative boxes are
   `WN_ERR_INVALID_ARGUMENT`.
-- No audio, subtitles, session, clock, PNG encoder, FFmpeg, NV12/YUV, HDR or
-  wgpu. One call pays `MFStartup`/`MFShutdown` and COM init/uninit on the
+- No audio, subtitles, session, clock, PNG encoder, FFmpeg, NV12/YUV or HDR. One call pays `MFStartup`/`MFShutdown` and COM init/uninit on the
   caller's thread, so it is safe on a background thumbnail worker.
 
 ### Media Foundation path

@@ -59,11 +59,6 @@ index in the free `half_width` slot; `draw_solid_span` splits plain, shape
 and gradient runs and draws each gradient quad as six vertices after one
 constant-buffer update. A page without gradients issues exactly the old calls.
 
-The wgpu backend is parked: `renderer_wgpu_shaders.h` carries the WGSL twin
-of the shader (same uniform layout), but the pipeline and the per-quad uniform
-are not wired yet. A wgpu build still compiles and treats gradient vertices as
-shape quads.
-
 ## Loader note
 
 The v10 loader used to require non-decreasing stop positions across the whole

@@ -3,7 +3,7 @@
  *
  * Retains the compiled document (it may outlive the caller's reference),
  * owns runtime layout, per-node hover/press/selected state, hit testing and
- * the display list. It knows nothing about Win32, wgpu or the standalone or
+ * the display list. It knows nothing about Win32, D3D11 or the standalone or
  * embedded mode.
  *
  * One core instance per UI thread. The document tables are immutable and

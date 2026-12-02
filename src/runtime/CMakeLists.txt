@@ -13,10 +13,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 get_filename_component(WN_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-get_filename_component(WN_WGPU_DIR "${WN_REPO_ROOT}/third_party/wgpu-native" ABSOLUTE)
 set(WN_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated" CACHE PATH "directory with builtin_blob.h")
-
-option(WN_WGPU "Build the wgpu-native renderer backend" ON)
 
 # E5a: the product path runs one media thread per session. Direct suite builds
 # (tools/wn_cli/suites.py) leave this undefined, which keeps the deterministic
@@ -36,12 +33,6 @@ if(WN_MEDIA_THREADS)
     set(WN_MEDIA_THREADS_DEFINE WN_MEDIA_THREADS=1)
 else()
     set(WN_MEDIA_THREADS_DEFINE WN_MEDIA_THREADS=0)
-endif()
-
-if(WN_WGPU)
-    set(WN_WGPU_DEFINE WN_WGPU=1)
-else()
-    set(WN_WGPU_DEFINE WN_WGPU=0)
 endif()
 
 # Single source manifest shared with tools/wn_cli/suites.py. Groups are
@@ -94,12 +85,7 @@ function(wn_manifest_set out_var set_name)
 endfunction()
 
 wn_manifest_set(WN_ENGINE_SOURCES "engine")
-if(WN_WGPU)
-    wn_manifest_group(WN_WGPU_SOURCES "renderer_wgpu")
-else()
-    wn_manifest_group(WN_WGPU_SOURCES "renderer_wgpu_stub")
-endif()
-set(WN_RUNTIME_SOURCES ${WN_ENGINE_SOURCES} ${WN_WGPU_SOURCES})
+set(WN_RUNTIME_SOURCES ${WN_ENGINE_SOURCES})
 
 if(WN_MEDIA_MF)
     wn_manifest_group(WN_MEDIA_MF_SOURCES "media_mf")
@@ -117,13 +103,8 @@ target_include_directories(wn_runtime_obj PUBLIC
     "${WN_GENERATED_DIR}"
 )
 
-if(WN_WGPU)
-    target_include_directories(wn_runtime_obj PUBLIC "${WN_WGPU_DIR}/include")
-endif()
-
 target_compile_definitions(wn_runtime_obj PUBLIC
     WN_STATIC
-    ${WN_WGPU_DEFINE}
     ${WN_MEDIA_THREADS_DEFINE}
     ${WN_MEDIA_MF_DEFINE}
     $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_WARNINGS>
@@ -155,10 +136,6 @@ if(WN_MEDIA_MF)
     list(APPEND WN_LINK_LIBS mfplat mfreadwrite mfuuid)
 endif()
 
-if(WN_WGPU)
-    list(APPEND WN_LINK_LIBS "${WN_WGPU_DIR}/lib/wgpu_native.dll.lib")
-endif()
-
 add_library(webnative SHARED ${WN_RUNTIME_SOURCES})
 
 target_include_directories(webnative PRIVATE
@@ -167,13 +144,8 @@ target_include_directories(webnative PRIVATE
     "${WN_GENERATED_DIR}"
 )
 
-if(WN_WGPU)
-    target_include_directories(webnative PRIVATE "${WN_WGPU_DIR}/include")
-endif()
-
 target_compile_definitions(webnative PRIVATE
     WN_BUILD_DLL
-    ${WN_WGPU_DEFINE}
     ${WN_MEDIA_THREADS_DEFINE}
     ${WN_MEDIA_MF_DEFINE}
     $<$<BOOL:${MSVC}>:_CRT_SECURE_NO_WARNINGS>
@@ -270,30 +242,6 @@ if(MSVC)
     target_compile_options(wnui-dump PRIVATE /W4 /WX)
 endif()
 
-
-if(WN_WGPU)
-    add_custom_target(copy_wgpu_dll ALL
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${WN_WGPU_DIR}/bin/wgpu_native.dll"
-            "${CMAKE_CURRENT_BINARY_DIR}/wgpu_native.dll"
-        COMMENT "copying wgpu_native.dll to build directory"
-    )
-
-    foreach(target_name IN ITEMS runtime_r2 abi_smoke standalone embedded webnative wnui-dump)
-        add_dependencies(${target_name} copy_wgpu_dll)
-    endforeach()
-else()
-    # Switching an existing build dir from ON to OFF must drop the copied DLL.
-    add_custom_target(remove_wgpu_dll ALL
-        COMMAND ${CMAKE_COMMAND} -E rm -f
-            "${CMAKE_CURRENT_BINARY_DIR}/wgpu_native.dll"
-        COMMENT "removing wgpu_native.dll (WN_WGPU=OFF)"
-    )
-
-    foreach(target_name IN ITEMS runtime_r2 abi_smoke standalone embedded webnative wnui-dump)
-        add_dependencies(${target_name} remove_wgpu_dll)
-    endforeach()
-endif()
 
 enable_testing()
 add_test(NAME abi_header_check_c COMMAND abi_header_check_c)

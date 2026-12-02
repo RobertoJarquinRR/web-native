@@ -1,9 +1,8 @@
 # Runtime C (R2)
 
 Motor de UI nativa de WebNative. Carga un documento `.wnui`, calcula layout,
-estado y pintado en runtime y lo presenta con D3D11 (producto) o wgpu-native
-(parkeado). No contiene parser HTML/CSS: el documento compilado es la única
-entrada.
+estado y pintado en runtime y lo presenta con D3D11. No contiene parser
+HTML/CSS: el documento compilado es la única entrada.
 
 ## Documento
 
@@ -57,8 +56,6 @@ src/runtime/
   renderer/d3d11/     backend D3D11: internal.h, renderer.c, device.c,
                       pipelines.c, images.c, text.c, video.c, video_import.c,
                       layers.c, draw.c, render.c, readback.c
-  renderer_wgpu.c     backend wgpu-native (parkeado)
-  renderer_wgpu_stub.c stub cuando se compila con WN_WGPU=OFF
   wn_renderer.h       vtable de renderer
   wn_ime.h            vtable de IME (focus/blur/cancel, caret y candidatos)
   wn_media.h          registro de proveedores, prioridades y media_null
@@ -110,7 +107,7 @@ documento .wnui
   → core (nodos mutables, estado, clases)
   → layout (mide texto, resuelve flex/grid/scroll/imágenes)
   → display list (paint)
-  → renderer (D3D11 o wgpu) → surface
+  → renderer (D3D11) → surface
 ```
 
 Los cambios de estado (`set_visible`, `set_text`, `set_image`, clones, input)
@@ -135,7 +132,7 @@ selección/caret de un input, texto o imagen sobre fondo).
   orden de stacking para contener el subárbol completo en cada capa; es el
   orden más cercano a CSS. Un grupo con clip vacío no reserva textura.
 - **Límites:** `WN_MAX_PAINT_LAYER_DEPTH` (512, igual que la profundidad del
-  documento) y `WN_MAX_PAINT_LAYERS` (65536). El pool wgpu/D3D11 se indexa por
+  documento) y `WN_MAX_PAINT_LAYERS` (65536). El pool de capas se indexa por
   profundidad, no por cantidad de grupos hermanos.
 
 ### Video (blob v10, ABI 8)
@@ -327,10 +324,9 @@ una familia CJK instalada (`"Yu Gothic UI"`, `"Microsoft YaHei"`,
 
 ## Renderers y host
 
-`wn_renderer` es una vtable. En Windows el backend por defecto es **D3D11
-hardware**; **wgpu-native** es la alternativa/fallback. `WN_RENDERER=d3d11` o
-`WN_RENDERER=wgpu` fuerza uno para A/B. `WN_WGPU=OFF` compila sin wgpu (D3D11
-solo) y enlaza el stub.
+`wn_renderer` es una vtable. En Windows el backend es **D3D11**: hardware
+primero y WARP solo como fallback explícito. `WN_RENDERER=d3d11` lo fija para
+una prueba; cualquier otro valor se ignora con un aviso.
 
 Dos modos, un core:
 
@@ -348,8 +344,7 @@ El detalle está en [`docs/abi.md`](../../docs/abi.md).
 ## Tests
 
 ```powershell
-python tools\cli.py test all                 # wgpu + D3D11
-python tools\cli.py test all --no-wgpu       # solo D3D11
+python tools\cli.py test all                 # gate completo
 python tools\cli.py test suite blob          # .wnui load, layout, píxeles
 python tools\cli.py test suite dump          # golden de wnui-dump
 python tools\cli.py test suite fidelity      # E1 layout + renders
@@ -364,7 +359,7 @@ Suites de `tools/wn_cli/suites.py`:
 | `fidelity` | E1: font-weight, text-align, line-height, margin auto, flex; overrides de layout y estilo v7 |
 | `dynamic` | visibilidad, clone/append/remove, demo ABI |
 | `input` | caret, selección, clipboard, IME core y view-level (backend falso), demo ABI |
-| `offscreen` | readback y caché de imágenes, D3D11 vs wgpu |
+| `offscreen` | readback y caché de imágenes, D3D11 |
 | `text` | medición DirectWrite, atlas, wrapping, documento |
 | `blob` | loader, builtin vs archivo, píxeles; invariante `max=0` |
 | `media` | MF, sesión, audio, subtítulos, controles, color y snapshot |
@@ -379,7 +374,7 @@ contrato.
 ## Reglas
 
 1. El core no conoce el modo (standalone/embedded) ni el backend GPU.
-2. La ABI no expone wgpu ni Win32 (solo handles opacos).
+2. La ABI no expone D3D11 ni Win32 (solo handles opacos).
 3. Una instancia por hilo de UI; sin locks internos.
 4. Sin JS, red, iframes ni parser HTML/CSS en runtime.
 5. Subset cerrado (`docs/subset-v1.md`); fuera del subset = diagnóstico en

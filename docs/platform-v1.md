@@ -46,7 +46,8 @@ función).
 ## Cross-platform
 
 La frontera ya existe: **`wn_host`** (ventana, input, superficie, tiempo) y
-**`wn_renderer`** (D3D11 en Windows, wgpu en el resto). El core C no debe ganar
+**`wn_renderer`** (D3D11 en Windows; otra plataforma entra por la misma
+vtable). El core C no debe ganar
 `#ifdef` de plataforma.
 
 | Portable (core C) | Adaptador `wn_host` por OS | Fuera del engine |
@@ -57,8 +58,9 @@ La frontera ya existe: **`wn_host`** (ventana, input, superficie, tiempo) y
 | texto (pre-shape en build; HarfBuzz después) | a11y bridge, HC, reduced motion | code signing, notarización |
 
 - **Windows:** seguir con Win32. Es la mejor ruta para IME/UIA; no migrar a SDL.
-- **macOS/Linux:** host en Rust con **winit + wgpu-native** (una pila para
-  ventana y GPU; el core C entra por FFI). SDL3 es aceptable si se exige host C,
+- **macOS/Linux:** host en Rust con **winit** y un backend gráfico propio
+  (Metal/Vulkan) detrás de `wn_renderer`; el core C entra por FFI. SDL3 es
+  aceptable si se exige host C,
   pero la accesibilidad sigue siendo nativa (Cocoa / AT-SPI).
 - **Orden:** macOS primero (Metal), Linux después (Vulkan/X11-Wayland). El
   windowing es ~20 % del trabajo; IME, a11y, packaging y signing son el 80 %.

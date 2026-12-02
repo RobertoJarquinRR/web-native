@@ -126,12 +126,6 @@
       "src/runtime/host_win32.c",
       "src/runtime/host_win32_ime.c"
     ],
-    "renderer_wgpu": [
-      "src/runtime/renderer_wgpu.c"
-    ],
-    "renderer_wgpu_stub": [
-      "src/runtime/renderer_wgpu_stub.c"
-    ],
     "media_mf": [
       "src/runtime/media/mf/audio.c",
       "src/runtime/media/mf/decoder.c",
@@ -184,8 +178,6 @@
     ]
   },
   "standalone_groups": [
-    "renderer_wgpu",
-    "renderer_wgpu_stub",
     "media_mf",
     "media_test"
   ]

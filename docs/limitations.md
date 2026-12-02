@@ -75,8 +75,6 @@ ser cierto, se borra la línea; no se añaden intenciones.
   accesibilidad.
 - Reproducción real solo en Windows (Media Foundation + WASAPI); en otras
   plataformas la cadena termina en `media_null`.
-- wgpu no tiene sink de vídeo: pinta póster o placeholder, nunca un frame
-  decodificado.
 
 ## Plataforma y motor
 
@@ -96,9 +94,6 @@ ser cierto, se borra la línea; no se añaden intenciones.
   se renderiza.
 - IME: una composición IMM32 por input; sin TSF, segmentos ni multilínea, y el
   smoke manual con un IME real sigue pendiente.
-- wgpu-native está parkeado: `renderer_wgpu.c` es la única deuda por encima
-  del cap duro (2.483 líneas, techo 2.483) y los gradientes solo están
-  conectados en D3D11.
 - Medición: la paridad visual contra Chromium no tiene runner (el orquestador
   está archivado) y el snapshot de paridad de frontends es histórico, sin
   runner. Sus números no son gate.

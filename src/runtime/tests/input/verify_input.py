@@ -1,6 +1,6 @@
 """Acceptance checks for the single-line text input (`tests/input`).
 
-Reads out/stage_report.json + out/stage_00.png .. stage_09.png (offscreen wgpu
+Reads out/stage_report.json + out/stage_00.png .. stage_09.png (offscreen
 renders from `runtime_input.exe --input`) and the ABI/core logs, then asserts:
 
   1. values/cursor/anchor/focus per stage (typing, click caret, Backspace,

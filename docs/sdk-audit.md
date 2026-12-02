@@ -10,6 +10,11 @@
 > (`wn_view.c`, `renderer_d3d11.c`, `media_controls.c`, `core/input.c`,
 > `paint.c`) y los recuentos de suites son del momento del audit. El árbol
 > vigente está en [`modules.md`](modules.md).
+>
+> **Actualización 2026-12-02:** el backend wgpu se retiró del enlace
+> (B8, C1 y D4/D5/D13 quedan cerrados por desaparición). Las menciones a
+> `renderer_wgpu.c`, `WN_WGPU` y al job de CI de wgpu en este documento son
+> históricas.
 
 Inventario de deudas heredadas y límites que hoy bloquean madurar el motor.
 No es una spec: es la lista de trabajo, ordenada por riesgo. Cada fila dice el
