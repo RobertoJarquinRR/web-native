@@ -181,6 +181,16 @@ void wn_media_core_dirty(wn_core *core)
     }
 }
 
+/* The frame path: a new frame is available or the sink still needs its current
+ * one. The display list only has to swap the batch texture id, so this never
+ * invalidates the geometry. */
+void wn_media_core_want_frame(wn_core *core)
+{
+    if (core != NULL) {
+        core->media_dirty = 1;
+    }
+}
+
 void wn_media_core_need_layout(wn_core *core)
 {
     if (core != NULL) {

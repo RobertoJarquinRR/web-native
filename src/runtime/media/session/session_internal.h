@@ -52,6 +52,7 @@ void wn_media_core_set_threads(wn_core *core, int enabled);
 int wn_media_core_thread_leaks(const wn_core *core);
 void wn_media_core_add_thread_leak(wn_core *core);
 void wn_media_core_dirty(wn_core *core);
+void wn_media_core_want_frame(wn_core *core);
 void wn_media_core_need_layout(wn_core *core);
 void wn_media_core_clock(const wn_core *core, int64_t (**now_us)(void *),
                          void **context);

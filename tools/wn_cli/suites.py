@@ -2262,7 +2262,7 @@ def run_media() -> int:
     controls_text = _run(controls_exe, [str(controls_blob), str(out)], out,
                          {"WN_RENDERER": "d3d11"})
     _expect(controls_text, ["media_controls_test: PASS"], "media controls test")
-    _expect_checks(controls_text, "media_controls_test", 93)
+    _expect_checks(controls_text, "media_controls_test", 94)
     _expect_reported_checks(
         _python(suite / "verify_media_controls.py", ["--dir", str(out)],
                 cwd=suite),

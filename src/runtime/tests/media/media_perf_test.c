@@ -175,6 +175,7 @@ int main(int argc, char **argv)
     wn_media_upload_stats sink;
     int i;
     int presented_before;
+    int builds_before;
 
     if (argc < 2) {
         fprintf(stderr, "usage: media_perf_test <out-dir>\n");
@@ -231,10 +232,18 @@ int main(int argc, char **argv)
     check("the first upload created the 4-slot ring",
           sink.textures_created == 4 && sink.ring_slots == 4);
 
+    builds_before = wn_core_display_builds(core);
     for (i = 0; i < 90; ++i) {
         g_now_us += 16667;
         render(view);
     }
+    check("a playing video retargets its batch instead of rebuilding the list",
+          wn_core_display_builds(core) == builds_before);
+    check("the video batch follows the current frame texture",
+          wn_core_display_list(core)->video_batch_count == 1 &&
+              wn_core_display_list(core)->video_batches[0].texture != 0 &&
+              wn_core_display_list(core)->video_batches[0].texture ==
+                  core->media[index].frame_texture);
     memset(&sink, 0, sizeof(sink));
     sink.struct_size = (uint32_t)sizeof(sink);
     core->media_sink->stats(core->media_sink_context, &sink);
