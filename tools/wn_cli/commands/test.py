@@ -1,12 +1,28 @@
 from __future__ import annotations
 import argparse
+import os
 
 from wn_cli import objcache, suites, testout
 from wn_cli.commands import frontend, runtime
-from wn_cli.core import log_info, log_step
+from wn_cli.core import CliError, log_info, log_step
+
+
+def _refuse_sanitized_lane(mode: str) -> None:
+    """The full gate and the perf budgets run uninstrumented.
+
+    Sanitizers make the binary 2-3x slower, so a perf verdict taken with them
+    measures the sanitizer and not the code. The instrumented lane runs one
+    suite at a time on purpose; point the caller there instead.
+    """
+    if os.environ.get("WN_SANITIZE", "").strip():
+        raise CliError(
+            f"WN_SANITIZE is set; {mode} runs uninstrumented.\n"
+            "  instrumented: python tools/cli.py test suite blob"
+        )
 
 
 def cmd_all(args: argparse.Namespace) -> int:
+    _refuse_sanitized_lane("test all")
     testout.configure(getattr(args, "out_dir", None))
     try:
         return _run_all_suites(args)
@@ -74,6 +90,7 @@ def cmd_suite(args: argparse.Namespace) -> int:
 
 
 def cmd_perf(args: argparse.Namespace) -> int:
+    _refuse_sanitized_lane("test perf")
     testout.configure(getattr(args, "out_dir", None))
     try:
         return suites.run_perf()

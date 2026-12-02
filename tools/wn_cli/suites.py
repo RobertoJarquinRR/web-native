@@ -148,6 +148,28 @@ def _warning_flags() -> list[str]:
     return ["-Wconversion"]
 
 
+def _sanitize_value() -> str:
+    """Instrumentation mode for this run, empty when the lane is not sanitized.
+
+    WN_SANITIZE=address,undefined turns on AddressSanitizer and UBSan. UBSan
+    keeps running after a finding by default and the report disappears in a
+    long log, so -fno-sanitize-recover=all is what makes it fatal. /MD is
+    required: ASan does not support the static CRT. /Zi plus /DEBUG at link
+    time is what turns a report address into a file and line.
+    """
+    return os.environ.get("WN_SANITIZE", "").strip()
+
+
+def _sanitizer_flags(compiler: str) -> list[str]:
+    """Compiler flags for the instrumented lane."""
+    value = _sanitize_value()
+    if not value:
+        return []
+    if "clang" not in Path(compiler).name.lower():
+        raise CliError("WN_SANITIZE needs clang-cl: MSVC has no ASan/UBSan here")
+    return [f"-fsanitize={value}", "-fno-sanitize-recover=all", "/MD", "/Zi"]
+
+
 def _suite_dir(name: str) -> Path:
     """Read-only fixture directory shipped with the repository."""
     return get_paths().runtime / "tests" / name
@@ -198,7 +220,7 @@ def _compile(
     exe.parent.mkdir(parents=True, exist_ok=True)
     cl = _compiler_path()
 
-    cflags = [*CFLAGS, *_warning_flags()]
+    cflags = [*CFLAGS, *_warning_flags(), *_sanitizer_flags(cl)]
     cflags.extend(f"/D{define}" for define in defines)
     # Objects are shared by every suite: a content-addressed cache (objcache.py)
     # compiles each TU once per effective input set instead of once per suite.
@@ -210,6 +232,9 @@ def _compile(
     ]
 
     command = [cl, *cflags, *objects, f"/Fe{exe}"]
+    if _sanitize_value():
+        # Symbols for the report only; the compile side carries /Zi.
+        command.append("/DEBUG")
     if libs:
         command += ["/link", *libs]
     run_cmd(command, cwd=exe.parent, use_build_env=True)
