@@ -113,9 +113,36 @@ def _assert_pinned_blob(name: str, blob: Path) -> None:
     log_info(f"blob hash {name}: {actual}")
 
 
-def _language_flags(source: Path) -> list[str]:
+def _compiler_name() -> str:
+    """C compiler for the suite lane: cl.exe unless WN_CC names another one.
+
+    The library targets take their compiler from CMake, so this is the only
+    place the suite lane decides. clang-cl keeps the MSVC ABI, the same headers
+    and the same link libraries, so a switch costs no other configuration.
+    """
+    return os.environ.get("WN_CC", "cl")
+
+
+def _compiler_path() -> str:
+    """Absolute path of the suite compiler, or a CliError naming the fix."""
+    name = _compiler_name()
+    path = check_binary(name, get_build_env())
+    if not path:
+        raise CliError(f"{name} not found; run wn-cli setup to provision the toolchain")
+    return path
+
+
+def _language_flags(source: Path, compiler: str) -> list[str]:
+    """Language mode for one translation unit.
+
+    clang-cl parses C23; CMake spells the same mode as -clang:-std=c23 for the
+    library targets, so both lanes agree. MSVC's C compiler stops at C17, which
+    keeps the fallback lane usable. C++ stays C++17 on both.
+    """
     if source.suffix.lower() in CXX_SUFFIXES:
         return ["/std:c++17"]
+    if "clang" in Path(compiler).name.lower():
+        return ["/std:clatest", "/TC"]
     return ["/std:c17", "/TC"]
 
 
@@ -203,9 +230,7 @@ def _compile(
     defines: Sequence[str] = (),
 ) -> None:
     exe.parent.mkdir(parents=True, exist_ok=True)
-    cl = check_binary("cl", get_build_env())
-    if not cl:
-        raise CliError("cl.exe not found; run wn-cli setup to provision the MSVC toolchain")
+    cl = _compiler_path()
 
     cflags = list(CFLAGS)
     cflags.append(f"/DWN_WGPU={1 if wgpu_available() else 0}")
@@ -214,7 +239,8 @@ def _compile(
     # compiles each TU once per effective input set instead of once per suite.
     objects = [
         str(objcache.object_file(
-            cl, Path(source), [*cflags, *_language_flags(Path(source))], includes))
+            cl, Path(source),
+            [*cflags, *_language_flags(Path(source), cl)], includes))
         for source in sources
     ]
 
