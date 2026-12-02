@@ -14,8 +14,8 @@
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
 
-_Static_assert(sizeof(WnBlobFill) == 24, "WnBlobFill must stay 24 bytes");
-_Static_assert(sizeof(WnBlobStop) == 8, "WnBlobStop must stay 8 bytes");
+static_assert(sizeof(WnBlobFill) == 24, "WnBlobFill must stay 24 bytes");
+static_assert(sizeof(WnBlobStop) == 8, "WnBlobStop must stay 8 bytes");
 
 const WnBlobSection *wn_blob_find_section(const WnBlobSection *sections,
                                           uint32_t count, uint32_t id,

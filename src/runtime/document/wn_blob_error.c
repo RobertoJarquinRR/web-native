@@ -11,13 +11,9 @@
 #include "document/wn_document_classes.h"
 #include "wn_internal.h"
 
-#if defined(_MSC_VER)
-#  define WN_THREAD_LOCAL __declspec(thread)
-#else
-#  define WN_THREAD_LOCAL _Thread_local
-#endif
-
-static WN_THREAD_LOCAL WnBlobError g_blob_error;
+/* thread_local is a keyword in C23; this is the parse diagnostic cache, read on
+ * the thread that loaded the document. */
+static thread_local WnBlobError g_blob_error;
 
 WnBlobError wn_blob_last_error(void)
 {
