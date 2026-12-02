@@ -47,7 +47,7 @@ const wn_document *wn_document_builtin(void)
     }
     if (g_builtin_document == NULL) {
         wn_document *document = wn_document_load_blob_memory(
-            kBuiltinBlob, (size_t)kBuiltinBlobSize);
+            kBuiltinBlob, sizeof(kBuiltinBlob));
         if (document == NULL) {
             /* wn_last_error() names the failing header/section; keep a copy so
              * later reports survive wn_clear_error(). */

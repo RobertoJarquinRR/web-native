@@ -64,6 +64,9 @@ versions before the build starts. Bump the pin here, in the workflow and in
   msvc lane (fps, dropped frames, seek, UI frame).
 - 17 clang-only warnings fixed, and 69 implicit conversions fixed under
   `-Wconversion`, which the gate now enforces on every C translation unit.
+- The builtin document is embedded with `#embed`: the generated header is 11
+  lines instead of 1219, and `objcache` treats the directive as a dependency, so
+  a new blob invalidates the objects that read it.
 - Instrumented run (`-fsanitize=address,undefined -fno-sanitize-recover=all`)
   over the `blob` and `media` suites: 0 findings.
 
@@ -130,6 +133,4 @@ Do not reintroduce a second compiler and a C17 constraint to get the A/B back.
 
 ## Open work
 
-- [ ] Optional: `-Wextra` (measured at 0 warnings on the engine, so it is free)
-      and `#embed` for the generated blob header, now that C23 is the only
-      mode. Neither is needed for the toolchain switch.
+- [ ] Optional: `-Wextra` (measured at 0 warnings on the engine, so it is free).
