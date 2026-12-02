@@ -19,17 +19,17 @@
 #include "document/wn_document_internal.h"
 #include "wn_internal.h"
 
-_Static_assert(sizeof(WnBlobClass) == 8, "WnBlobClass must stay 8 bytes");
-_Static_assert(sizeof(WnBlobRule) == 12, "WnBlobRule must stay 12 bytes");
-_Static_assert(sizeof(WnBlobRuleDecl) == 16, "WnBlobRuleDecl must stay 16 bytes");
-_Static_assert(sizeof(WnBlobRulesHeader) == 16, "WnBlobRulesHeader must stay 16 bytes");
-_Static_assert(sizeof(WnBlobToken) == 8, "WnBlobToken must stay 8 bytes");
-_Static_assert(sizeof(WnBlobBoxLength) == 16, "WnBlobBoxLength must stay 16 bytes");
-_Static_assert(WN_BLOB_CLASS_MASK_WORDS * 32u == WN_BLOB_MAX_CLASSES,
+static_assert(sizeof(WnBlobClass) == 8, "WnBlobClass must stay 8 bytes");
+static_assert(sizeof(WnBlobRule) == 12, "WnBlobRule must stay 12 bytes");
+static_assert(sizeof(WnBlobRuleDecl) == 16, "WnBlobRuleDecl must stay 16 bytes");
+static_assert(sizeof(WnBlobRulesHeader) == 16, "WnBlobRulesHeader must stay 16 bytes");
+static_assert(sizeof(WnBlobToken) == 8, "WnBlobToken must stay 8 bytes");
+static_assert(sizeof(WnBlobBoxLength) == 16, "WnBlobBoxLength must stay 16 bytes");
+static_assert(WN_BLOB_CLASS_MASK_WORDS * 32u == WN_BLOB_MAX_CLASSES,
                "class mask words must cover exactly the class cap");
-_Static_assert(WN_MAX_DOC_CLASSES == WN_BLOB_MAX_CLASSES,
+static_assert(WN_MAX_DOC_CLASSES == WN_BLOB_MAX_CLASSES,
                "runtime and blob class caps must agree");
-_Static_assert(WN_MAX_DOC_CLASS_WORDS == WN_BLOB_CLASS_MASK_WORDS,
+static_assert(WN_MAX_DOC_CLASS_WORDS == WN_BLOB_CLASS_MASK_WORDS,
                "UiNode mask and on-disk mask must have the same capacity");
 
 /* Cap on the global token table. Tokens are document-wide custom properties;

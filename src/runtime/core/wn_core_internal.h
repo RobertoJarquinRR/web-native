@@ -22,7 +22,7 @@
 /* Blob v8 appends the per-node class mask (14 * 4 = 56 bytes); blob v9 appends
  * four 16-byte min/max boxes; blob v10 appends a 24-byte fill descriptor and
  * the 8-byte aspect-ratio field: 252 + 56 + 64 + 24 + 8 = 404. */
-_Static_assert(sizeof(WnBlobNode) == 404, "WnBlobNode must stay 404 bytes (v10)");
+static_assert(sizeof(WnBlobNode) == 404, "WnBlobNode must stay 404 bytes (v10)");
 
 #define WN_MAX_CLASSES 8
 

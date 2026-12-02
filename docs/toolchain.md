@@ -120,6 +120,29 @@ Contingency if a codegen bug is ever suspected: build the same translation unit
 at `-O0` and `-O2`, run it under ASan, and compare against the pinned artefacts.
 Do not reintroduce a second compiler and a C17 constraint to get the A/B back.
 
+## C23 in this tree
+
+In use:
+
+- `#embed` for the builtin document, so the header is a directive.
+- `static_assert` instead of `_Static_assert`. The size contracts on the blob
+  records are the reason it is everywhere.
+- `thread_local` instead of `__declspec(thread)` for the last-error buffer and
+  the blob diagnostic cache.
+
+Considered and not adopted, with the reason:
+
+- `nullptr`: the tree uses `NULL` consistently. Mixing both is worse than
+  either, and a mechanical swap prevents no failure.
+- `[[nodiscard]]` on `wn_status`: several call sites ignore the status of a
+  cleanup call on purpose. The attribute needs an audit of every one of them
+  before it stops being noise.
+- `constexpr`: the remaining `#define`s are public ABI macros or live in
+  preprocessor contexts, where an object cannot go.
+- `enum : type` for the internal masks: the casts in `geom.c` stay, because
+  integer promotion turns a small unsigned enum back into `int` for `~`, so a
+  fixed underlying type would not remove them.
+
 ## Not needed
 
 - `include/webnative.h` keeps its `_MSC_VER` check: `clang-cl` defines it, so

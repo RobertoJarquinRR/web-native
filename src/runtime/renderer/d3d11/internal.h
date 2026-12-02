@@ -32,12 +32,12 @@
 #include "wn_renderer.h"
 #include "wn_internal.h"
 
-_Static_assert(sizeof(wn_vertex) == 44, "wn_vertex must stay 44 bytes");
-_Static_assert(offsetof(wn_vertex, rect) == 12, "shape rect offset");
-_Static_assert(offsetof(wn_vertex, radius) == 28, "shape params offset");
-_Static_assert(offsetof(wn_vertex, mode) == 40, "shape mode offset");
-_Static_assert(sizeof(wn_glyph_vertex) == 20, "wn_glyph_vertex must stay 20 bytes");
-_Static_assert(sizeof(wn_image_vertex) == 20, "wn_image_vertex must stay 20 bytes");
+static_assert(sizeof(wn_vertex) == 44, "wn_vertex must stay 44 bytes");
+static_assert(offsetof(wn_vertex, rect) == 12, "shape rect offset");
+static_assert(offsetof(wn_vertex, radius) == 28, "shape params offset");
+static_assert(offsetof(wn_vertex, mode) == 40, "shape mode offset");
+static_assert(sizeof(wn_glyph_vertex) == 20, "wn_glyph_vertex must stay 20 bytes");
+static_assert(sizeof(wn_image_vertex) == 20, "wn_image_vertex must stay 20 bytes");
 
 /* Decoded local image cached by path (PNG/JPEG via WIC -> RGBA8). */
 typedef struct {

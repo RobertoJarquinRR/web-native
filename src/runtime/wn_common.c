@@ -14,14 +14,11 @@
 #  include <windows.h>
 #endif
 
-#if defined(_MSC_VER)
-#  define WN_THREAD_LOCAL __declspec(thread)
-#else
-#  define WN_THREAD_LOCAL _Thread_local
-#endif
-
-static WN_THREAD_LOCAL char g_error[WN_ERROR_CAP];
-static WN_THREAD_LOCAL int g_has_error;
+/* thread_local is a keyword in C23, so the driver no longer needs a macro. The
+ * last error is per thread: the public contract is that a host reads it on the
+ * thread that made the call. */
+static thread_local char g_error[WN_ERROR_CAP];
+static thread_local int g_has_error;
 
 const char *wn_version(void)
 {
