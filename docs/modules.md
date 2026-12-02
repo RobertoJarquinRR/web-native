@@ -103,6 +103,7 @@ src/runtime/
 
   media/
     media_core.c          API media del core: consultas, eventos, transporte
+    media_snapshot.c      E5a2: un frame de un archivo local, fuera de sesión
     media_registry.c      cadena de proveedores (agnóstica del proveedor)
     media_null.c          proveedor nulo, siempre al final
     media_test.c          proveedor sintético (solo tests)
@@ -158,9 +159,11 @@ src/runtime/
   wn_clipboard.c/.h       backends de clipboard (Windows / memoria)
   wn_app.c                capa standalone sobre wn_view
   wn_app_nodes.c          setters por nodo de la ABI standalone
-  wn_app_media.c          forwards de subtítulos de la ABI standalone
+  wn_app_media.c          forwards de transporte y subtítulos de la ABI standalone
   wn_class_api.c          ABI de la cascada de clases v8
-  host_win32.c            ventana, WndProc, DPI e IME
+  host_win32.c            ventana, WndProc, DPI y bucle de frames
+  host_win32_ime.c        backend IMM32 (composición, caret y candidatos)
+  host_win32_internal.h   estado del host compartido por los dos .c
   wn_common.c             errores thread-local y utilidades
 
   text/
@@ -274,9 +277,7 @@ encima del cap duro** (`renderer_wgpu.c`).
 | `src/runtime/core/wn_core.c` | 940 | 940 | builtin, ciclo de vida y overrides |
 | `src/runtime/text/text_runtime.c` | 907 | 907 | runtime de texto |
 | `src/runtime/document/wn_blob.c` | 898 | 898 | loader/validator del contrato |
-| `src/runtime/host_win32.c` | 861 | 861 | host Win32 |
 | `src/runtime/text/text_directwrite.cpp` | 846 | 846 | backend DirectWrite |
-| `src/runtime/wn_app.c` | 825 | 825 | capa standalone |
 
 Los módulos nacidos de las olas M1-M6 están por debajo del cap blando; el
 mayor no exceptuado es `core/layout/flex.c` (797). Un archivo que crezca se
