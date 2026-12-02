@@ -3,7 +3,7 @@
  *
  * Creates a window-less view, uses the embedded fixture blob, renders one
  * frame and writes it to a PNG through the backend readback. Run with
- * WN_RENDERER=d3d11 and WN_RENDERER=wgpu to compare both backends.
+ * WN_RENDERER=d3d11 (the only backend).
  */
 #include "document/wn_blob.h"
 #include "document/wn_document_format.h"

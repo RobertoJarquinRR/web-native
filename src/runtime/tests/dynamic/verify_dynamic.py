@@ -3,7 +3,7 @@
 
 Reads:
   out/core_events.jsonl  - dynamic_core_test.exe (headless core)
-  out/stage_report.json  - runtime_dynamic.exe --dynamic (core + wgpu)
+  out/stage_report.json  - runtime_dynamic.exe --dynamic (core + D3D11)
   out/stage_NN.png       - one offscreen frame per stage
 
 Writes out/dynamic_verify_report.json and exits 0 on PASS.

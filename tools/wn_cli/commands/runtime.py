@@ -120,7 +120,6 @@ def cmd_build(args: argparse.Namespace) -> int:
         shutil.rmtree(build_dir)
 
     log_step(f"configuring CMake ({args.config})")
-    wgpu_flag = "OFF" if getattr(args, "no_wgpu", False) else "ON"
     run_cmd(
         [
             "cmake",
@@ -132,7 +131,6 @@ def cmd_build(args: argparse.Namespace) -> int:
             "Ninja",
             f"-DCMAKE_BUILD_TYPE={args.config}",
             f"-DWN_GENERATED_DIR={generated_dir}",
-            f"-DWN_WGPU={wgpu_flag}",
             # The product decodes on the media worker. A stale cache that
             # says OFF would silently put Media Foundation on the UI thread
             # and halve the video to ~12 fps; always state it explicitly.
@@ -144,10 +142,6 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     log_step(f"building runtime targets ({args.config})")
     run_cmd(["cmake", "--build", build_dir], cwd=paths.root, use_build_env=True)
-
-    if wgpu_flag == "OFF":
-        # A previous ON build leaves this copied DLL behind; OFF must not ship it.
-        (build_dir / "wgpu_native.dll").unlink(missing_ok=True)
     return 0
 
 
@@ -291,8 +285,6 @@ def register_subcommands(subparsers: argparse._SubParsersAction) -> None:
     p_build.add_argument("--config", choices=["Release", "Debug"], default="Release")
     p_build.add_argument("--clean", action="store_true", help="Remove build directory before configuring")
     p_build.add_argument("--generated-dir", type=str, default=None, help="Directory containing builtin_blob.h (from runtime emit)")
-    p_build.add_argument("--no-wgpu", action="store_true",
-                         help="Configure with -DWN_WGPU=OFF (D3D11 only, no wgpu-native link)")
     p_build.set_defaults(func=cmd_build)
 
     p_run = rt_sub.add_parser("run", help="Execute runtime_r2 binary")

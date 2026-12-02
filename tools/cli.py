@@ -7,7 +7,7 @@ import sys
 from wn_cli.commands import bench, frontend, runtime, setup, test
 from wn_cli.core import CliError, exe_name, get_paths, log_info, log_step, run_cmd
 
-def _stage_master_outputs(config: str, no_wgpu: bool = False) -> None:
+def _stage_master_outputs(config: str) -> None:
     paths = get_paths()
     is_debug = config == "Debug"
     out_dir = paths.out_debug if is_debug else paths.out_release
@@ -16,9 +16,6 @@ def _stage_master_outputs(config: str, no_wgpu: bool = False) -> None:
     rust_bin = paths.frontend_rust / "target" / rust_profile / exe_name("frontend-rust")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    if no_wgpu:
-        # Never keep a stale wgpu payload in the staged output after an OFF build.
-        (out_dir / "wgpu_native.dll").unlink(missing_ok=True)
 
     if rust_bin.is_file():
         shutil.copy2(rust_bin, out_dir / rust_bin.name)
@@ -28,13 +25,10 @@ def _stage_master_outputs(config: str, no_wgpu: bool = False) -> None:
         exe_name("standalone"),
         exe_name("embedded"),
         exe_name("wnui-dump"),
-        "wgpu_native.dll" if sys.platform == "win32" else "libwgpu_native.so",
         "webnative.dll" if sys.platform == "win32" else "libwebnative.so",
         "webnative.lib",
     ]
     for name in runtime_artifacts:
-        if no_wgpu and name in ("wgpu_native.dll", "libwgpu_native.so"):
-            continue
         src_file = rt_build / name
         if src_file.is_file():
             shutil.copy2(src_file, out_dir / name)
@@ -81,11 +75,10 @@ def cmd_root_build(args: argparse.Namespace) -> int:
             config=args.config,
             clean=args.clean,
             generated_dir=None,
-            no_wgpu=args.no_wgpu,
         )
     )
 
-    _stage_master_outputs(args.config, args.no_wgpu)
+    _stage_master_outputs(args.config)
     out_dir = paths.out_debug if is_debug else paths.out_release
     log_info(f"staged clean binaries in {out_dir}")
     return 0
@@ -122,8 +115,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--clean", action="store_true", help="Clean CMake cache before building runtime")
     p_build.add_argument("--emit", action="store_true", help="Re-emit UI data header before building runtime")
     p_build.add_argument("--pilot", action="store_true", help="Emit canonical pilot fixture when --emit is set")
-    p_build.add_argument("--no-wgpu", action="store_true",
-                         help="Configure the runtime with -DWN_WGPU=OFF (D3D11 only)")
     p_build.set_defaults(func=cmd_root_build)
 
     p_run = subparsers.add_parser("run", help="Run staged runtime_r2 from build/<config>")

@@ -18,7 +18,7 @@
 │    tree · styles · layout · state · hit test · display list  │
 ├──────────────────────────────────────────────────────────────┤
 │ 5. Renderer backend (vtable)                                 │
-│    D3D11 (Windows) · wgpu-native (D3D12/Vulkan/Metal/GL)     │
+│    D3D11 (Windows)                                         │
 ├──────────────────────────────────────────────────────────────┤
 │ 6. Platform host                                             │
 │    Win32 standalone · host-provided embedded (HWND)          │
@@ -47,7 +47,7 @@
 | HTML/CSS → UI tree | en memoria | frontend | blob writer |
 | UI tree → documento | `app.wnui` / `builtin.wnui` | frontend | `wn_document_load_blob(_memory)` |
 | App ↔ engine | `include/webnative.h` | engine | host (C/C++/Rust/C#/Python) |
-| Engine ↔ GPU | vtable `wn_renderer` | core | D3D11 o wgpu |
+| Engine ↔ GPU | vtable `wn_renderer` | core | D3D11 |
 | Engine ↔ OS | vtable `wn_host` | core | Win32 host |
 | Debug del blob | texto / JSON de `wnui-dump` | `wnui-dump` | operadores; **no es contrato** |
 
@@ -107,9 +107,9 @@ hasta la última referencia. `wn_app_load_document` lo carga en una app viva,
 conserva el renderer y devuelve `WN_ERR_IO` con blob inválido. La página
 canónica pesa 8.264 bytes como blob.
 
-`renderer` es la vtable `wn_renderer`. En Windows el backend por defecto es
-**D3D11 hardware** (`renderer/d3d11/`) con fallback a **wgpu-native**; en otras
-plataformas solo wgpu. `WN_RENDERER=d3d11|wgpu` fuerza uno para A/B.
+`renderer` es la vtable `wn_renderer`. El único backend compilado es
+**D3D11 hardware** (`renderer/d3d11/`), hardware primero. `WN_RENDERER=d3d11`
+lo fija para una prueba; cualquier otro valor se ignora con un aviso.
 
 ### R1 estático (archivado)
 
@@ -135,14 +135,13 @@ archive/frontends-legacy/  frontends C++/C#/Python congelados (test-only)
 archive/ps1-legacy/    orquestadores PowerShell archivados
 archive/r1-static/     R1 horneado (archivado)
 docs/                 arquitectura, blob, ABI, métricas, subset, roadmap
-third_party/wgpu-native/
 ```
 
 ## Reglas de diseño
 
 1. El **core no conoce** el modo (standalone/embedded) ni el backend GPU.
 2. El **árbol de estilos no contiene** conceptos de GPU.
-3. La **ABI no expone** wgpu ni Win32 (solo un handle opaco).
+3. La **ABI no expone** D3D11 ni Win32 (solo un handle opaco).
 4. Los **emitters son backends**: C hoy; binario/Rust después.
 5. Los **frontends alternativos no son producción**: viven en benchmarks.
 6. **Una instancia por hilo de UI**; sin locks internos.

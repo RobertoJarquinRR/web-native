@@ -18,7 +18,7 @@ runtime:
     in both tree orders.
 
 Colors are analytic and probes are axis-aligned interior pixels, so the same
-script runs against D3D11 and wgpu.
+script runs against D3D11.
 
 Usage:
   python verify_z.py --png out/render_z_d3d11.png \
@@ -266,7 +266,7 @@ def main() -> int:
     parser.add_argument("--report", required=True)
     parser.add_argument("--blob", required=True)
     parser.add_argument("--dump", required=True)
-    parser.add_argument("--backend", choices=("wgpu", "d3d11"), default="d3d11")
+    parser.add_argument("--backend", choices=("d3d11",), default="d3d11")
     args = parser.parse_args()
 
     ok = dump_checks(Path(args.dump), Path(args.blob))

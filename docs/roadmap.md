@@ -26,7 +26,7 @@ Un stream no toca los archivos de otro; se integra por contrato.
 | ID | Workstream | Alcance | Depende de | Estado |
 |---|---|---|---|---|---|
 | **E1** | Fidelidad visual/layout | `font-weight`, `line-height`, `text-align`, `margin: auto`, scrollbar y focus ring redondeado **(hecho)**; `opacity` compuesta con capas offscreen **(hecho, blob v3)**; `position: relative/absolute/fixed/sticky` + insets **(hecho, blob v4, mismo enum)**; `z-index` y stacking contexts, también en ítems flex/grid static **(hecho, blob v5)**; per-side/per-corner pendiente | E6 (schema) | **Hecho (primer corte)** |
-| **E2** | Renderer D3D11 | backend nativo hardware-first, WARP fallback, paridad con wgpu, objetivo ≤ 5 MB | E6 (vtable) | **Hecho** (falta retirar el enlace wgpu para el objetivo de tamaño) |
+| **E2** | Renderer D3D11 | backend nativo hardware-first, WARP fallback, un solo backend, objetivo ≤ 5 MB | E6 (vtable) | **Hecho** (wgpu retirado; techo de tamaño cumplido) |
 | **E3** | Plataforma y accesibilidad | foco/tab order, DPI per-monitor, IME, clipboard/DnD, UIA, high contrast, reduced motion | E1, E6 | Pendiente (P1 `platform-v1.md`) |
 | **E4** | Texto e i18n | shaping runtime **(hecho)**, wrapping/line breaking **(hecho)**, bloque de línea único **(hecho)**; faltan bidi, CJK/emoji y re-raster de atlas | E1, E3 | **En curso**: falta bidi/CJK |
 | **E5** | Rendimiento y escala | dirty rects, culling/virtualización, 100/1k/10k nodos, presupuestos en CI | E1, E2 | Pendiente |
@@ -62,21 +62,21 @@ Un stream no toca los archivos de otro; se integra por contrato.
   scroll/clip y hit-test; fixed con containing block viewport que ignora
   scroll/clip de los ancestros; sticky en flujo anclado al scroll container más
   cercano (`top`/`bottom` con clamp al containing block). Fixtures de píxeles en
-  D3D11 + wgpu para relative/absolute, fixed y sticky.
+  D3D11 para relative/absolute, fixed y sticky.
 - ✅ **Z-index / stacking contexts** (blob v5): orden CSS 2.1 simplificado
   (contextos negativos, contenido en flujo, grupos de opacidad y posicionados
   0/auto en el paso 8, y positivos), anidados que no escapan del padre,
   auto/0/negativos, opacidad+z, hit-test por orden de pintado, y contextos de
   **ítems flex/grid `static`** con `z-index` explícito. Las capas z-only
   solo ordenan (sin textura); fixtures de píxeles 400x690 (`z`) y 400x300
-  (`zitem`) en D3D11 + wgpu.
+  (`zitem`) en D3D11.
 - ✅ **Estados CSS** (blob v6, ABI v7): `:hover`, `:active` (press incluye
   hover), `:focus` y `:disabled` se compilan a cuatro estilos efectivos de
   `background`/`color`/borde; prioridad runtime
   `disabled > press > hover > focus > base`, con `selected` como base y los
   `data-*` como fallback. Bits `WN_STATE_FOCUSED`/`WN_STATE_DISABLED`; los nodos
-  deshabilitados son inertes al puntero. Fixture de píxeles 400x450 en D3D11 +
-  wgpu y páginas canónica/dynamic/pilot migradas a reglas CSS.
+  deshabilitados son inertes al puntero. Fixture de píxeles 400x450 en D3D11 y
+  páginas canónica/dynamic/pilot migradas a reglas CSS.
 - ✅ **SDK genérica**: `webnative.dll` + `app.wnui`; el host consume solo
   `sdk/` y su documento.
 - ✅ ABI v4: dinámica, input de una línea, stats públicas; v5: identidad de
@@ -89,8 +89,8 @@ Un stream no toca los archivos de otro; se integra por contrato.
   benchmark archivado (`archive/benchmarks-r1/`). `.wnui` es la única salida:
   HTML/CSS → blob, incluidos todos los fixtures de test. El emisor Python y su
   árbol JSON intermedio ya no existen.
-- ✅ **E6**: CI de dos jobs — D3D11 offline y wgpu con artefacto fijado por
-  SHA-256. La paridad visual sigue sin runner.
+- ✅ **E6**: CI por carriles (msvc y clang) sobre D3D11 offline y job de calidad.
+  La paridad visual sigue sin runner.
 - ⏭ Siguiente: input v2 (IME, multilínea, undo), imágenes (async, formatos) y
   escala (culling/DPI).
 
@@ -105,7 +105,7 @@ subset diagnostics.
 
 | Workstream | Alcance | Archivos | Entrega |
 |---|---|---|---|
-| **W1 runtime-platform** | ABI v0, renderer vtable, host Win32, `wn_view_*`, `wn_app_*`, demos C | `src/runtime/**`, `include/**` (worktree) | 69/69 R2 intacto; demos standalone y embedded; ABI sin wgpu |
+| **W1 runtime-platform** | ABI v0, renderer vtable, host Win32, `wn_view_*`, `wn_app_*`, demos C | `src/runtime/**`, `include/**` (worktree) | 69/69 R2 intacto; demos standalone y embedded; ABI sin GPU |
 | **W2 metrics** | harness de tamaño/startup/RSS/frame/layout; baseline | `benchmarks/engine-metrics/**` | `BASELINE.md` + JSON reproducible |
 | **W3 subset diagnostics** | validación de tags/propiedades v1; `--strict-subset` | `src/frontend/**`, fixtures subset | warnings/errores con línea; tests |
 | **W4 docs** | spec/ABI/arquitectura/métricas/subset/roadmap | `docs/**` | este conjunto |
@@ -147,7 +147,7 @@ subset rechaza features fuera de v1; R2 sin regresión.
 
 ## Fase 5 — Cross-platform y backends
 
-- macOS/Linux: winit/SDL + wgpu Metal/Vulkan.
+- macOS/Linux: winit/SDL + backend Metal/Vulkan propio detrás de la vtable.
 - Backend D2D/D3D11 para Windows footprint mínimo. (E2, en curso)
 - Packaging: instalador, DLL/estático, assets, versionado. (E7)
 

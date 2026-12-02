@@ -58,7 +58,6 @@ src/
   runtime/            motor C: layout en runtime, eventos, resize, renderers
 tools/
   cli.py + wn_cli/    wn-cli: build/run/test/bench/setup
-third_party/wgpu-native/
 benchmarks/frontend-parity/
 benchmarks/visual-parity/     (sin runner tras archivar su .ps1)
 archive/frontends-legacy/     C++/C#/Python congelados (referencias de paridad)

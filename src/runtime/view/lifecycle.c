@@ -2,7 +2,7 @@
  * lifecycle.c - embedded view creation, teardown and document attachment.
  *
  * One surface decides window vs offscreen; the backend is chosen from
- * WN_RENDERER (d3d11|wgpu|auto) and the core is owned or borrowed. Replacing
+ * WN_RENDERER (d3d11|auto) and the core is owned or borrowed. Replacing
  * the document builds a fresh core while the view keeps its IME, media
  * providers, sink and clock, and teardown is deferred while a dispatch is on
  * the stack.
@@ -52,52 +52,43 @@ void view_free(wn_view *view)
 /* -------------------------------------------------- renderer selection */
 /*
  * Default on Windows: D3D11 hardware (the Intel/AMD/NVIDIA D3D11 driver is
- * present even when the machine's D3D12 support is missing), falling back to
- * wgpu if init fails. WN_RENDERER=d3d11|wgpu|auto overrides the choice for
- * A/B testing; an explicit value is strict so a test can prove one backend.
+ * present even when the machine's D3D12 support is missing). WN_RENDERER=d3d11
+ * or auto picks it; an explicit value is strict so a test cannot silently fall
+ * through to another backend.
  */
 static int view_candidates(const wn_renderer_ops **out, int capacity, int *strict)
 {
     const char *choice = getenv("WN_RENDERER");
-    int count = 0;
 
     *strict = 0;
-    if (choice != NULL && choice[0] != '\0' && strcmp(choice, "auto") != 0) {
-        if (strcmp(choice, "d3d11") == 0) {
 #if defined(_WIN32)
-            if (count < capacity) out[count++] = wn_renderer_d3d11();
-            *strict = 1;
-            return count;
-#else
-            fprintf(stderr, "wn_view: WN_RENDERER=d3d11 is only available on Windows\n");
-            return 0;
-#endif
-        }
-        if (strcmp(choice, "wgpu") == 0) {
-            if (count < capacity) out[count++] = wn_renderer_wgpu();
-            *strict = 1;
-            return count;
-        }
-        fprintf(stderr, "wn_view: unknown WN_RENDERER='%s' (expected d3d11|wgpu|auto); "
+    if (choice != NULL && choice[0] != '\0' && strcmp(choice, "auto") != 0 &&
+        strcmp(choice, "d3d11") != 0) {
+        fprintf(stderr, "wn_view: unknown WN_RENDERER='%s' (expected d3d11|auto); "
                         "using auto\n", choice);
     }
-
-#if defined(_WIN32)
-    if (count < capacity) out[count++] = wn_renderer_d3d11();
+    if (capacity > 0) out[0] = wn_renderer_d3d11();
+    if (choice != NULL && strcmp(choice, "d3d11") == 0) {
+        *strict = 1;
+    }
+    return 1;
+#else
+    (void)out;
+    (void)capacity;
+    fprintf(stderr, "wn_view: no renderer backend is built for this platform\n");
+    return 0;
 #endif
-    if (count < capacity) out[count++] = wn_renderer_wgpu();
-    return count;
 }
 
 static int view_init_renderer(wn_view *view, const wn_surface_desc *surface,
                               int width, int height, char *errors, size_t errors_cap)
 {
-    const wn_renderer_ops *candidates[3];
+    const wn_renderer_ops *candidates[1];
     int strict = 0;
     int count;
     int i;
 
-    count = view_candidates(candidates, 3, &strict);
+    count = view_candidates(candidates, 1, &strict);
     errors[0] = '\0';
     for (i = 0; i < count; ++i) {
         const wn_renderer_ops *ops = candidates[i];

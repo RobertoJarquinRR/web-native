@@ -20,43 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if WN_WGPU
-#include <wgpu.h>
-#endif
-
-#if WN_WGPU
-static void fprint_view(FILE *stream, WGPUStringView view)
-{
-    if (view.data == NULL || view.length == 0) {
-        fputs("(none)", stream);
-    } else if (view.length == WGPU_STRLEN) {
-        fputs(view.data, stream);
-    } else {
-        int n = view.length > 4096 ? 4096 : (int)view.length;
-        fprintf(stream, "%.*s", n, view.data);
-    }
-}
-
-static void print_view(const char *label, WGPUStringView view)
-{
-    fputs(label, stdout);
-    fprint_view(stdout, view);
-}
-
-/* --------------------------------------------------------------- callbacks */
-
-static void on_log(WGPULogLevel level, WGPUStringView message, void *userdata)
-{
-    (void)userdata;
-    if (level <= WGPULogLevel_Warn) {
-        fprintf(stderr, "[wgpu %d] ", (int)level);
-        fprint_view(stderr, message);
-        fputc('\n', stderr);
-        fflush(stderr);
-    }
-}
-#endif /* WN_WGPU */
-
 static int parse_size_list(const char *text, int *widths, int *heights, int max_count)
 {
     int count = 0;
@@ -104,10 +67,6 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     SetProcessDPIAware();
-#if WN_WGPU
-    wgpuSetLogLevel(WGPULogLevel_Warn);
-    wgpuSetLogCallback(on_log, NULL);
-#endif
 
     for (int i = 1; i + 1 < argc; ++i) {
         if (strcmp(argv[i], "--document") == 0) {

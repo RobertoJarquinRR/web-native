@@ -14,9 +14,10 @@
 > ejercer el worker desde `media_thread_test`. La API y las reglas de propiedad
 > de §3.6 son las mismas en ambos modos.
 >
-> **Backend (decisión 2026-11-27):** Windows + D3D11 únicamente. Media
-> Foundation es el primer decodificador real; wgpu queda aparcado y FFmpeg es un
-> proveedor opcional futuro (E6), nunca una dependencia del core.
+> **Backend (decisión 2026-11-27, revisada 2026-12-02):** Windows + D3D11
+> únicamente. Media Foundation es el primer decodificador real; el backend wgpu se
+> retiró y FFmpeg es un proveedor opcional futuro (E6), nunca una dependencia del
+> core.
 >
 > **Controles nativos (E8):** un `<video controls>` ya no depende de un overlay
 > del host. `src/runtime/media/controls/` dibuja y enruta la barra
@@ -45,10 +46,10 @@
 | Versión del blob | **un** bump a `WN_BLOB_VERSION 7` | lector dual v6/v7, shims de compatibilidad |
 | Decodificación | proveedores enchufables (`wn_media_provider_ops`) | FFmpeg dentro del core |
 | Proveedor obligatorio | `media_null` (siempre presente, nunca acierta) | cadena opcional que puede quedar vacía |
-| Superficie de pintado | `wn_video_sink_ops` (interno, renderer) | exponer D3D11/wgpu en la ABI pública |
+| Superficie de pintado | `wn_video_sink_ops` (interno, renderer) | exponer D3D11 en la ABI pública |
 | Reloj maestro | sink de audio; reloj de pared si no hay audio | reloj de vídeo mandando sobre el audio |
 | Subtítulos | cues en el runtime; libass/PGS como módulos opcionales | subtítulos dentro del decodificador |
-| Prioridad de fases | software primero; D3D11VA después; wgpu diferido | zero-copy desde el día uno |
+| Prioridad de fases | software primero; D3D11VA después | zero-copy desde el día uno |
 
 El ABI público sube a `WN_ABI_VERSION 8` (aditivo: funciones nuevas, familia de
 eventos nueva, ningún struct existente cambia) y estrena cabecera propia
@@ -1264,10 +1265,9 @@ sink import_native -- VideoProcessorBlt --> BGRA ring texture
   subida software de NV12/P010 (§4.3), nunca un frame vacío.
 - Si el device no soporta vídeo, el sink declara `native_kind = 0`, MF abre en
   software y entrega NV12 de sistema. No hay ruta hardware fingida.
-- **wgpu queda diferido a la fase D**: importar una textura D3D11 en wgpu exige
-  `wgpu_texture_from_d3d11` (o memoria externa Vulkan) y una sincronización
-  adicional. Si el renderer activo es wgpu, el sink declara `native_kind = 0`
-  y se usa software; no se finge zero-copy.
+- **No hay segundo backend**: importar una textura D3D11 en otra API exige
+  memoria externa y sincronización adicional. Si algún día se añade uno, su sink
+  declarará `native_kind = 0` y usará software; no se finge zero-copy.
 
 ### 4.5 YUV, HDR/10-bit y rotación
 
@@ -1852,7 +1852,7 @@ Entregables:
 7. `preload` = `none`/`metadata` (+ `auto` aceptado como `metadata`).
 
 Gate A: el documento canónico no cambia salvo la versión; un `<video>` con
-póster se pinta idéntico en D3D11 y wgpu; `open` sin proveedor real produce
+póster se pinta idéntico al golden de D3D11; `open` sin proveedor real produce
 `WN_MEDIA_EVENT_ERROR` sin crash; todos los blobs re-pinneados; dump golden
 actualizado.
 
@@ -1871,7 +1871,7 @@ actualizado.
 5. Controles nativos en el core (E8, §4.7): la barra la pinta y enruta el
    motor; el host ya no necesita un overlay propio.
 
-Gate B: los tests de §8.1 en verde en D3D11 (el sink wgpu es E4b); `ctest`
+Gate B: los tests de §8.1 en verde en D3D11; `ctest`
 pasa sin proveedor real; el frame sintético se ve en un PNG offscreen y no hay
 fuga de `wn_frame_lease`. La deriva A/V de 60 s se mide en E5b (§5.6).
 
@@ -1883,17 +1883,15 @@ fuga de `wn_frame_lease`. La deriva A/V de 60 s se mide en E5b (§5.6).
 4. `media_mf` opcional (misma ruta de import).
 
 Gate C: 4K H.264 reproduce con < 5 % de CPU de decode en copia cero; import
-fallido cae a software en un frame; wgpu sigue en software sin fingir HW.
+fallido cae a software en un frame.
 
-### Fase D — subtítulos, HDR y wgpu
+### Fase D — subtítulos y HDR
 
 1. `media/subtitles/` (SRT/VTT), `media_subass.c` (libass), overlay PGS.
 2. HDR: swapchain 10-bit, tonemap, `WN_MEDIA_CAP_HDR`.
-3. Import nativo en wgpu (D3D12/Vulkan external memory) o decisión explícita
-   de no hacerlo.
 
 Gate D: subtítulos sincronizados tras seek (error < 1 frame); HDR contra
-referencia; paridad D3D11/wgpu en el fixture de color.
+referencia; el fixture de color se compara con su golden de D3D11.
 
 ### 9.5 Layout de archivos
 
@@ -2026,8 +2024,8 @@ resuelve regenerando, nunca a mano.
 - **Sink RGBA D3D11** (E4): `wn_video_sink_ops` en `wn_renderer.h`,
   implementación en `renderer/d3d11/video.c`, id opaco por frame,
   `release_texture`, `wn_video_batch` en la display list y dibujo del cuadro
-  con `object-fit` `fill/cover/contain`. wgpu devuelve `video_sink = NULL`:
-  el nodo sigue pintando póster/placeholder (declarado E4b, sin fingir).
+  con `object-fit` `fill/cover/contain`. Un backend sin sink devuelve
+  `video_sink = NULL` y el nodo sigue pintando póster/placeholder.
 - **Nodo sin fuente**: `src = 0` aceptado en el blob v7, con el registro
   `media` obligatorio; `open` devuelve `WN_ERR_STATE` y emite ERROR tipado;
   `set_source` recupera y habilita `open`.
@@ -2041,7 +2039,6 @@ resuelve regenerando, nunca a mano.
 - Sink de audio (WASAPI), resampler, reloj maestro de audio, underrun y
   deriva A/V.
 - Subtítulos (SRT/VTT, libass, PGS) y UI de reproducción del host.
-- wgpu: upload RGBA (E4b) o import nativo (fase D).
 - Hilo de media por sesión (`WN_MEDIA_THREADS`), ring SPSC real y
   `thread_stress`.
 
@@ -2088,7 +2085,7 @@ resuelve regenerando, nunca a mano.
   el estado real está en §4.3, §5 y §6.
 - E7b (pistas del host y overlay de texto) está **implementado**.
 - Fuera del motor: fullscreen, PiP, velocidad, menús de pista, audio-only,
-  HDR/tonemap, ASS/PGS y el sink de vídeo de wgpu. La lista cerrada está en
+  HDR/tonemap y ASS/PGS. La lista cerrada está en
   [`limitations.md`](limitations.md).
 
 ## 10. Preguntas abiertas (decisión del owner)

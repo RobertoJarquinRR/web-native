@@ -38,25 +38,22 @@ Sin navegador, sin WebView, sin motor JS en el core.
 
 ## Plataformas
 
-- **Windows 10/11 x64** primero (Win32 + D3D11 hardware, con wgpu-native como
-  fallback y alternativa).
-- macOS/Linux después (winit/SDL + wgpu Metal/Vulkan).
-- wgpu sigue enlazado para A/B y fallback; retirarlo es un paso aparte
-  (implica dejar de enlazar `renderer_wgpu.c` y `wgpu_native.dll`).
+- **Windows 10/11 x64** primero (Win32 + D3D11 hardware).
+- macOS/Linux después, con su propio backend detrás de la misma vtable.
+- Un solo backend compilado: no hay DLL de GPU que redistribuir.
 
 ## Presupuesto (fase 1)
 
 | Métrica | Objetivo |
 |---|---:|
-| Instalación total (engine + wgpu DLL + assets) | ≤ 15 MB |
+| Instalación total (engine + assets) | ≤ 5 MB |
 | RAM (RSS) | ≤ 30 MB en hardware (WARP informativo) |
 | Arranque a primer frame | ≤ 150 ms |
 | CPU por frame (sin vsync) | ≤ 2 ms |
 | Layout, 100 nodos | ≤ 0.5 ms |
-| Binario del engine (sin wgpu DLL) | ≤ 1 MB |
+| Binario del engine | ≤ 1 MB |
 
-Windows-only sin `wgpu_native.dll` (solo D3D11): ≤ 5 MB total, pendiente de
-retirar el backend wgpu del enlace.
+Windows-only con un solo backend: el paquete es el `.exe` más el atlas.
 
 ## Criterios de éxito (fase 1)
 
@@ -66,7 +63,7 @@ retirar el backend wgpu del enlace.
 4. Demos C de ambos modos (sin WPF/WinForms todavía).
 5. Harness de métricas con baseline y presupuesto.
 6. Subset v1 documentado + diagnósticos estrictos.
-7. Renderer detrás de vtable; la ABI no expone wgpu.
+7. Renderer detrás de vtable; la ABI no expone D3D11.
 
 ## No-goals (permanentes)
 

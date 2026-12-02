@@ -2,7 +2,7 @@
 
 WebNative engine repository: a C runtime (C17 on MSVC, C23 on clang-cl) plus
 the Rust frontend that compiles
-HTML/CSS into the `.wnui` blob (v10) and renders it through the D3D11/wgpu
+HTML/CSS into the `.wnui` blob (v10) and renders it through the D3D11
 vtable. Hosts consume `include/webnative.h`; this repository does not build,
 link or name a host application.
 
@@ -11,7 +11,7 @@ link or name a host application.
 - `src/runtime/` - engine: `core/` (`model`, `layout`, `paint`,
   `hit`, `input`), `document/`, `media/` (`session`, `mf`, `controls`,
   `audio`, `subtitles`), `view/`, `text/`, `renderer/d3d11/`,
-  `renderer_wgpu.c`, `wn_app.c`, `host_win32.c`. The file-by-file map is
+  `wn_app.c`, `host_win32.c`. The file-by-file map is
   `docs/modules.md`.
 - `src/runtime/tools/runtime/` - internal reference driver modules;
   `src/runtime/runtime_r2.c` is only the CLI and mode dispatch.
@@ -24,15 +24,14 @@ link or name a host application.
 ## Build and test
 
 ```powershell
-python tools/cli.py build --emit --no-wgpu
-python tools/cli.py test all --no-wgpu        # correctness gate (deterministic)
-python tools/cli.py test perf --no-wgpu       # wall-clock budgets (may fail on a loaded host)
-python tools/cli.py test suite media --no-wgpu
-python tools/cli.py test suite dynamic --no-wgpu
-python tools/cli.py test suite input --no-wgpu
+python tools/cli.py build --emit
+python tools/cli.py test all              # correctness gate (deterministic)
+python tools/cli.py test perf             # wall-clock budgets (may fail on a loaded host)
+python tools/cli.py test suite media
+python tools/cli.py test suite dynamic
+python tools/cli.py test suite input
 ```
 
-wgpu: `python tools/cli.py setup wgpu` then `python tools/cli.py test all`.
 Quality gates (run before every commit):
 
 ```powershell

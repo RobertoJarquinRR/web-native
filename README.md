@@ -6,8 +6,8 @@ WebView, sin Skia y sin Electron.
 El contrato central es el **documento `.wnui`** (blob v10): el frontend Rust lo
 produce en build time desde HTML/CSS, y el motor calcula layout, estado y
 pintado en runtime sobre una vtable de backend. El backend de producto es
-**D3D11** en Windows; **wgpu-native** (D3D12 / Vulkan / Metal) sigue en el
-árbol como alternativa, pero está parkeado. La página builtin va embebida como
+**D3D11** en Windows, con la GPU por hardware delante. La página builtin va
+embebida como
 blob en la DLL y la carga el mismo loader que un consumidor.
 
 > **Estado (2026-11-30, base `558024f`):** blob **v10**, ABI **C 8**
@@ -63,7 +63,7 @@ eventos.
 | Documento `.wnui` (blob v10) | ✅ registro de nodo de **404 B**; `CLASSES`, `RULES`, `TOKENS`, `STOPS`; `min/max`, `aspect-ratio` y `calc()` |
 | Runtime C | ✅ layout block/flex/grid, scroll, imágenes, texto, estados, clases, tokens, gradientes |
 | ABI C **8** | ✅ standalone (`wn_app_*`) y embedded (`wn_view_*`); media en `WN_MEDIA_ABI_VERSION 1` |
-| Renderer | ✅ D3D11 (producto, Windows); wgpu-native compila y sirve de fallback, parkeado |
+| Renderer | ✅ D3D11 (producto, Windows); hardware primero, WARP como fallback explícito |
 | Media | ✅ Media Foundation (H.264/HEVC), WASAPI, subtítulos SRT/WebVTT y barra nativa; ver límites |
 | Herramienta | ✅ `runtime_r2`, `wnui-dump`, `wn-cli` (build/run/test/bench/setup) |
 | AOT HTML → `.exe` | 🗄️ archivado en `archive/r1-static` (histórico) |
@@ -78,7 +78,7 @@ Los límites concretos —CSS, media y plataforma— están cerrados y fechados 
 |---|---:|---|
 | Conformidad de layout (corpus Taffy) | **196/201** (1081 skipped, 5 failed) | assert del gate + corrida del 2026-11-30 (43,5 s) |
 | Suites del gate | 12 | `tools/wn_cli/commands/test.py` |
-| Gate completo `test all --no-wgpu` | ~7 min (395 s hasta la suite media) | medición local del 2026-11-30, no un umbral de CI |
+| Gate completo `test all` | ~7 min (395 s hasta la suite media) | medición local del 2026-11-30, no un umbral de CI |
 | Blob | v10, nodo 404 B | `WN_BLOB_VERSION`, [`blob-v10.md`](docs/blob-v10.md) |
 | ABI | C 8; media 1 | `include/webnative.h`, `include/webnative_media.h` |
 | Excepciones de tamaño | 10 (1 por encima del cap duro) | `tools/quality/file-size-exceptions.txt` |
@@ -105,19 +105,16 @@ clang-cl, cómo elegirlo y el estado de la migración están en
 `docs/toolchain.md`.
 
 ```powershell
-# 1. Dependencia nativa opcional de wgpu (solo si se compila con wgpu)
-python tools\cli.py setup wgpu
+# 1. Frontend Rust + blob builtin + runtime + DLL (D3D11)
+python tools\cli.py build --emit
 
-# 2. Frontend Rust + blob builtin + runtime + DLL (D3D11, sin wgpu)
-python tools\cli.py build --emit --no-wgpu
-
-# 3. Gate completo (12 suites: Rust, ABI, css, fidelity, dynamic, input,
+# 2. Gate completo (12 suites: Rust, ABI, css, fidelity, dynamic, input,
 #    offscreen, text, blob, media, dump, layout conformance)
-python tools\cli.py test all --no-wgpu
+python tools\cli.py test all
 
 # Suites sueltas
-python tools\cli.py test suite media --no-wgpu
-python tools\cli.py test suite layout_conformance --no-wgpu
+python tools\cli.py test suite media
+python tools\cli.py test suite layout_conformance
 
 # Calidad del árbol (rápidos, sin red)
 python tools\quality\check_sizes.py
@@ -128,8 +125,7 @@ python tools\quality\check_hygiene.py --range main..HEAD
 
 `test all` necesita los binarios: si falta
 `src/runtime/build/release/runtime_r2.exe`, el gate falla con un mensaje
-explícito en vez de compilar por su cuenta. wgpu se activa con
-`python tools\cli.py setup wgpu` y `test all` sin `--no-wgpu`. Los rótulos de
+explícito en vez de compilar por su cuenta. Los rótulos de
 las suites 9 y 10 (`blob v8`, `media v1 phase A`) son históricos: cubren el
 loader v10 y la fase completa de media.
 
@@ -155,7 +151,6 @@ benchmarks/           paridad de frontends, paridad visual y métricas
 spec/                 fixtures originales del contrato
 docs/                 arquitectura, blob, ABI, módulos, límites y convenciones
 archive/              historia congelada (R1, frontends legacy, experimentos)
-third_party/          wgpu-native v29.0.1.1 (headers; DLL vía setup)
 ```
 
 `src/runtime` se organiza en `core/` (modelo, layout, paint, hit, input),
@@ -194,4 +189,4 @@ subtítulos), `view/` (API embedded), `wn_app*` (standalone), `text/` y
 ## Licencia
 
 MIT. Ver `LICENSE` y `THIRD_PARTY_NOTICES.md` para las dependencias
-(wgpu-native y Gumbo).
+(Gumbo).

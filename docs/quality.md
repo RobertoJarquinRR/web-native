@@ -4,9 +4,9 @@ Este documento describe los gates baratos que protegen el refactor modular.
 Los cuatro scripts viven en `tools/quality/`, solo usan la biblioteca estándar de
 Python y no hacen red, ni escriben código, ni modifican sus propios baselines.
 
-Estado a 2026-11-30: **10** excepciones de tamaño (una por encima del cap
-duro, `renderer_wgpu.c`), **12** aristas de frontera conocidas y **115**
-archivos en **14** grupos y **6** sets. El mapa del código está en
+Estado a 2026-12-02: **7** excepciones de tamaño (ninguna por encima del cap
+duro), **12** aristas de frontera conocidas y **115** archivos en **12**
+grupos y **6** sets. El mapa del código está en
 [`modules.md`](modules.md).
 
 Se ejecutan antes de cada commit y en el job `quality` de
@@ -28,10 +28,9 @@ herramientas.
 
 - `groups`: nombre estable -> lista ordenada de rutas relativas al repo.
 - `sets`: nombre estable -> grupos en orden; el consumidor elige el set y,
-  cuando corresponde, añade el grupo de la variante (`renderer_wgpu`,
-  `renderer_wgpu_stub`, `media_mf`).
+  cuando corresponde, añade el grupo de la variante (`media_mf`).
 - `standalone_groups`: grupos que solo compone un consumidor concreto
-  (variantes de backend y el proveedor de test); así un nombre mal escrito no
+  (el proveedor de test); así un nombre mal escrito no
   queda huérfano en silencio.
 - No hay globs: un archivo nuevo se declara en su grupo. Los grupos están
   ordenados y sin duplicados para que el manifiesto sea determinista.
@@ -130,8 +129,8 @@ test se parte en dos carriles con contratos distintos:
 
 | Carril | Comando | Qué exige | Determinista |
 |---|---|---|---|
-| Corrección | `python tools/cli.py test all --no-wgpu` | sesión, semántica de hilos, píxeles de controles/color/frames, snapshots, subtítulos, estructura del bench, hashes de blob y conteos de checks | sí: verde con la máquina cargada |
-| Rendimiento | `python tools/cli.py test perf --no-wgpu` | fps sostenido, frames descartados, presupuestos de upload/seek/close y de frame de UI | no: mide la máquina y puede fallar bajo carga |
+| Corrección | `python tools/cli.py test all` | sesión, semántica de hilos, píxeles de controles/color/frames, snapshots, subtítulos, estructura del bench, hashes de blob y conteos de checks | sí: verde con la máquina cargada |
+| Rendimiento | `python tools/cli.py test perf` | fps sostenido, frames descartados, presupuestos de upload/seek/close y de frame de UI | no: mide la máquina y puede fallar bajo carga |
 
 `test all` corre cada sonda exactamente una vez y no reintenta nada. Las
 verificaciones de reloj de pared que las sondas imprimen se siguen ejecutando
