@@ -78,7 +78,7 @@ Los límites concretos —CSS, media y plataforma— están cerrados y fechados 
 |---|---:|---|
 | Conformidad de layout (corpus Taffy) | **196/201** (1081 skipped, 5 failed) | assert del gate + corrida del 2026-11-30 (43,5 s) |
 | Suites del gate | 12 | `tools/wn_cli/commands/test.py` |
-| Gate completo `test all` | ~7 min (395 s hasta la suite media) | medición local del 2026-11-30, no un umbral de CI |
+| Gate completo `test all` | ~7 min (424 s, caché de objetos fría) | medición local del 2026-12-02 sobre `55a0d57`, no un umbral de CI |
 | Blob | v10, nodo 404 B | `WN_BLOB_VERSION`, [`blob-v10.md`](docs/blob-v10.md) |
 | ABI | C 8; media 1 | `include/webnative.h`, `include/webnative_media.h` |
 | Excepciones de tamaño | 10 (1 por encima del cap duro) | `tools/quality/file-size-exceptions.txt` |
