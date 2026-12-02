@@ -27,18 +27,14 @@
 static int checks = 0;
 static int failures = 0;
 static int64_t g_now_us = 0;
-static int g_events = 0;
 static int g_last_type = -1;
-static int g_last_state = -1;
 static int g_last_error = 0;
 static int g_first_frame_events = 0;
 static int g_ended_events = 0;
 static int g_opened_events = 0;
 static int g_progress_events = 0;
-static int64_t g_last_event_pts = -1;
 
 static int g_uploads = 0;
-static int g_release_textures = 0;
 static int64_t g_last_pts = -1;
 static int g_last_w = 0;
 static int g_last_h = 0;
@@ -107,7 +103,6 @@ static void sink_release(void *context, uint64_t texture)
 {
     (void)context;
     (void)texture;
-    g_release_textures += 1;
 }
 
 static void sink_stats(void *context, wn_media_upload_stats *out)
@@ -134,11 +129,8 @@ static const wn_video_sink_ops g_sink = {
 
 static void on_event(const wn_media_event *event)
 {
-    g_events += 1;
     g_last_type = (int)event->type;
-    g_last_state = event->state;
     g_last_error = event->error;
-    g_last_event_pts = event->position_us;
     switch (event->type) {
     case WN_MEDIA_EVENT_OPENED:
         g_opened_events += 1;
@@ -186,15 +178,12 @@ static void drain_events(wn_core *core)
 
 static void reset_events(void)
 {
-    g_events = 0;
     g_last_type = -1;
-    g_last_state = -1;
     g_last_error = 0;
     g_first_frame_events = 0;
     g_ended_events = 0;
     g_opened_events = 0;
     g_progress_events = 0;
-    g_last_event_pts = -1;
 }
 
 static void pump(wn_core *core)

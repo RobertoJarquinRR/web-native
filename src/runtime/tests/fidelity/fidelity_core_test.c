@@ -52,12 +52,6 @@ static int find(const char *name)
     return node;
 }
 
-/* Display-list vertices live in clip space; convert to view pixels. */
-static float px_x(const wn_vertex *v)
-{
-    return (v->x + 1.0f) * 0.5f * (float)g_document->viewport_width;
-}
-
 static float px_y(const wn_vertex *v)
 {
     return (1.0f - v->y) * 0.5f * (float)g_document->viewport_height;

@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static double demo_now_ms(void)
+static inline double demo_now_ms(void)
 {
     LARGE_INTEGER freq;
     LARGE_INTEGER tick;
@@ -21,7 +21,7 @@ static double demo_now_ms(void)
     return (double)tick.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
 
-static char *demo_read_file(const char *path, long *out_length)
+static inline char *demo_read_file(const char *path, long *out_length)
 {
     FILE *file;
     long length;
@@ -74,7 +74,7 @@ static int demo_file_exists(const char *path)
 
 /* Locate page/index.html next to the executable or in the usual build-dir
  * relative locations. Returns 1 on success. */
-static int demo_resolve_page(char *html_path, size_t html_cap,
+static inline int demo_resolve_page(char *html_path, size_t html_cap,
                              char *css_path, size_t css_cap)
 {
     char exe[MAX_PATH];
@@ -122,7 +122,7 @@ static int demo_resolve_page(char *html_path, size_t html_cap,
     return 0;
 }
 
-static void demo_base_dir(const char *path, char *out, size_t cap)
+static inline void demo_base_dir(const char *path, char *out, size_t cap)
 {
     const char *slash;
     size_t length;

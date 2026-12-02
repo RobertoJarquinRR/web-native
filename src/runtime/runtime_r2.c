@@ -1,7 +1,7 @@
 /*
  * runtime_r2.c - reference driver for the R2 core: CLI parsing, document/core
  * lifetime and the run-mode dispatch. The report shapes and demos live in
- * tools/runtime/*.c; this file is the small entry point.
+ * the tools/runtime sources; this file is the small entry point.
  *
  * Usage:
  *   runtime_r2.exe --render 960 640 out.png

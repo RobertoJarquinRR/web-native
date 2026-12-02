@@ -65,7 +65,7 @@ void wn_core_set_media_sink(wn_core *core, const wn_video_sink_ops *ops,
 
 /* -------------------------------------------------------- core accessors */
 
-/* The session engine (media/session/*.c) never includes the core internals:
+/* The session engine (media/session) never includes the core internals:
  * these accessors are its only door to struct wn_core, and this translation
  * unit is the one media file that keeps the known core_internal edge listed in
  * tools/quality/boundary-exceptions.txt. */
