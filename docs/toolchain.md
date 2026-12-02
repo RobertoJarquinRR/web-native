@@ -44,6 +44,28 @@ the fallback lane.
 CMake expresses C23 for clang-cl as `-clang:-std=c23`; `clang-cl` accepts
 it, and `__STDC_VERSION__` is `202311L`.
 
+## Version floor
+
+The compiler is coupled to the MSVC STL installed beside it. MSVC 14.52 (VS
+18) refuses every clang older than 22 in `yvals_core.h`:
+
+```
+error: static assertion failed: error STL1000: Unexpected compiler version,
+expected Clang 22 or newer.
+```
+
+So the floor is whatever the installed STL demands, not a free choice: clang 20
+next to that STL cannot compile a single C++ translation unit, and the failure
+lands in `text_directwrite.cpp`, not in the toolchain.
+
+CI pins the compiler instead of following the image. The runner already ships
+LLVM 20 at `C:\Program Files\LLVM`, where a plain `choco install llvm` is a
+no-op for an installed package, so the clang lane runs
+`choco upgrade llvm --version=23.1.3` and then checks the resolved
+`clang-cl` against a floor of 22, printing the clang and MSVC toolset versions
+before the build starts. Bump the pin here, in the workflow and in
+`docs/release-checklist.md` when the image moves to a newer STL.
+
 ## Evidence
 
 Measured with clang-cl 23.1.6 against MSVC 14.51 on the same host and commit:
@@ -54,12 +76,19 @@ Measured with clang-cl 23.1.6 against MSVC 14.51 on the same host and commit:
 - Perf: 12/12 wall-clock budgets, no measurable regression (fps, dropped
   frames, seek, UI frame).
 - The 17 clang-only warnings the first `/W4 /WX` pass reported are fixed.
+- Instrumented run (`-fsanitize=address,undefined -fno-sanitize-recover=all`)
+  over the `blob` and `media` suites: 0 findings. That covers the two places
+  where a memory error would be a security bug (the blob parser reads bytes it
+  does not own) or invisible (frame lifetime across the media worker). One-off
+  verification, not a CI lane: the gate does not run sanitizers.
 
 ## Open work to drop cl.exe
 
 - [x] CI: `offline-d3d11` runs both lanes as a matrix (`msvc`, `clang`). The
       `vswhere` step stays in both because it provisions the SDK and the CRT,
       which `clang-cl` also uses; it no longer claims to verify the compiler.
+      The clang lane pins LLVM itself (see **Version floor**) and refuses to
+      build below 22 instead of inheriting the image's LLVM 20.
       The `wgpu` job still runs msvc only.
 - [x] Docs: `README.md` requirements, `AGENTS.md`, `docs/release-checklist.md`
       toolchain table and `docs/conventions.md`. The `/W4 /WX` mentions in
