@@ -510,7 +510,8 @@ void wn_class_fill_layout_key(const wn_core *c, int node, WnClassLayoutKey *key)
     key->z_index = n->z_index;
     key->grid_mode = n->grid_mode;
     key->inset_mask = n->inset_mask;
-    key->margin_auto = n->margin_auto;
+    /* Blob v10 stores this field as int32_t; the value is a 4-bit mask. */
+    key->margin_auto = (unsigned)n->margin_auto;
     key->width = n->width;
     key->height = n->height;
     key->width_pct = n->width_pct;

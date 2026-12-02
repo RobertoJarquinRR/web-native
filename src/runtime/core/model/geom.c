@@ -58,13 +58,13 @@ int wn_core_set_size(wn_core *core, int node, float width, float height)
     base = &core->base[node];
     state = &core->class_state[node];
     if (width < 0.0f) {
-        state->geom &= ~WN_CLASS_GEOM_WIDTH;
+        state->geom &= ~(uint32_t)WN_CLASS_GEOM_WIDTH;
     } else {
         state->geom |= WN_CLASS_GEOM_WIDTH;
         state->width = width;
     }
     if (height < 0.0f) {
-        state->geom &= ~WN_CLASS_GEOM_HEIGHT;
+        state->geom &= ~(uint32_t)WN_CLASS_GEOM_HEIGHT;
     } else {
         state->geom |= WN_CLASS_GEOM_HEIGHT;
         state->height = height;
@@ -124,7 +124,7 @@ int wn_core_set_position(wn_core *core, int node, float x, float y)
     state = &core->class_state[node];
     overlay = wn_core_class_overlay_active(core, node);
     if (x == WN_AUTO) {
-        state->geom &= ~WN_CLASS_GEOM_INSET_X;
+        state->geom &= ~(uint32_t)WN_CLASS_GEOM_INSET_X;
     } else {
         state->geom |= WN_CLASS_GEOM_INSET_X;
         state->inset[3] = x;
@@ -133,7 +133,7 @@ int wn_core_set_position(wn_core *core, int node, float x, float y)
                             (1u << 3);
     }
     if (y == WN_AUTO) {
-        state->geom &= ~WN_CLASS_GEOM_INSET_Y;
+        state->geom &= ~(uint32_t)WN_CLASS_GEOM_INSET_Y;
     } else {
         state->geom |= WN_CLASS_GEOM_INSET_Y;
         state->inset[0] = y;

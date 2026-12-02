@@ -293,13 +293,14 @@ static int mf_convert_yuv(MfSession *state, IMFMediaBuffer *buffer,
         return 0;
     }
     for (y = 0; y < state->height; ++y) {
-        memcpy(dst + (size_t)y * (size_t)y_row, data + (size_t)y * stride,
+        memcpy(dst + (size_t)y * (size_t)y_row, data + (size_t)y * (size_t)stride,
                (size_t)y_row);
     }
     for (y = 0; y < uv_h; ++y) {
         memcpy(dst + (size_t)y_row * (size_t)state->height +
                    (size_t)y * (size_t)uv_row,
-               data + uv_offset + (size_t)y * uv_stride, (size_t)uv_row);
+               data + (size_t)uv_offset + (size_t)y * (size_t)uv_stride,
+               (size_t)uv_row);
     }
     buffer->lpVtbl->Unlock(buffer);
     state->decoded_width = state->width;

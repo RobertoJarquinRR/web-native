@@ -140,6 +140,19 @@ def _language_flags(source: Path, compiler: str) -> list[str]:
     return ["/std:c17", "/TC"]
 
 
+def _warning_flags(compiler: str) -> list[str]:
+    """Warnings the gate takes beyond /W4.
+
+    -Wconversion is clang-only: MSVC has no equivalent level, so the msvc lane
+    keeps /W4. It reports every implicit conversion that can change a value --
+    the sign changes and narrowings that /W4 alone does not name. The tree is
+    clean, so it stays as a regression guard instead of a cleanup task.
+    """
+    if "clang" in Path(compiler).name.lower():
+        return ["-Wconversion"]
+    return []
+
+
 def _suite_dir(name: str) -> Path:
     """Read-only fixture directory shipped with the repository."""
     return get_paths().runtime / "tests" / name
@@ -190,7 +203,7 @@ def _compile(
     exe.parent.mkdir(parents=True, exist_ok=True)
     cl = _compiler_path()
 
-    cflags = list(CFLAGS)
+    cflags = [*CFLAGS, *_warning_flags(cl)]
     cflags.extend(f"/D{define}" for define in defines)
     # Objects are shared by every suite: a content-addressed cache (objcache.py)
     # compiles each TU once per effective input set instead of once per suite.
