@@ -9,6 +9,7 @@
 
 #include <string.h>
 
+#include "core/wn_core_internal.h"
 #include "view_internal.h"
 
 
@@ -167,6 +168,14 @@ wn_status wn_view_render(wn_view *view)
         wn_core_build_display_list(view->core);
         view->geometry_dirty = 0;
         view->upload_dirty = 1;
+    } else if (wn_core_media_dirty(view->core)) {
+        /* A playing video asked for its current frame. The quad already in the
+         * list is the same, so retarget the batch by texture id; the builder
+         * and the upload only run when something else changed. */
+        if (!wn_core_media_retarget(view->core)) {
+            wn_core_build_display_list(view->core);
+            view->upload_dirty = 1;
+        }
     }
     list = wn_core_display_list(view->core);
     t_upload = wn_now_ms();
@@ -236,7 +245,8 @@ int wn_view_needs_render(const wn_view *view)
     if (!view->have_frame || view->geometry_dirty || view->upload_dirty) {
         return 1;
     }
-    if (wn_core_needs_layout(view->core) || wn_core_dirty(view->core)) {
+    if (wn_core_needs_layout(view->core) || wn_core_dirty(view->core) ||
+        wn_core_media_dirty(view->core)) {
         return 1;
     }
     if (wn_core_media_active(view->core)) {

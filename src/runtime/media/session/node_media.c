@@ -611,7 +611,7 @@ int wn_core_media_present(wn_core *core)
                    s->hardware_decode);
             fflush(stdout);
         }
-        wn_media_core_dirty(core);
+        wn_media_core_want_frame(core);
     }
     return uploaded;
 }

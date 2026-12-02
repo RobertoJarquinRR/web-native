@@ -425,6 +425,24 @@ int main(int argc, char **argv)
           near(main_layout.seek_fill.w / main_layout.seek.w, 0.5f, 0.02f));
     capture(view, argv[2], "controls_paused.png");
 
+    /* A video frame only swaps the batch texture id; the clock-driven bar is
+     * repainted on its own cadence. Thirty playing frames must not rebuild the
+     * whole list once per frame. */
+    {
+        int builds;
+        int i;
+        int played = wn_core_media_play(core, main_node) == 0;
+        builds = wn_core_display_builds(core);
+        for (i = 0; i < 30; ++i) {
+            g_now_us += 16667;
+            render(view);
+        }
+        check("playing frames retarget instead of rebuilding the list",
+              played && wn_core_display_builds(core) - builds >= 1 &&
+                  wn_core_display_builds(core) - builds <= 7 &&
+                  wn_core_media_pause(core, main_node) == 0);
+    }
+
     /* Seeking through the bar: click at 25%, drag to 75%, clamp at both ends. */
     px = main_layout.seek.x + main_layout.seek.w * 0.25f;
     py = main_layout.seek.y;

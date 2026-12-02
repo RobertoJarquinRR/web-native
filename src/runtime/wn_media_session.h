@@ -231,6 +231,10 @@ typedef struct {
      * clears them with the rest of the record. */
     unsigned char control_focus;
     unsigned char control_drag;   /* wn_media_control_part */
+    /* Position the native <video controls> bar was last painted at. The bar is
+     * clock-driven (time text and progress fill), so the view repaints it on a
+     * coarse cadence while the frame texture is retargeted in place. */
+    int64_t controls_paint_us;
 
     /* E7b subtitle overlay snapshot. The host-owned track set (parsed sidecars,
      * selection and delay) lives in the view; the UI thread resolves the active

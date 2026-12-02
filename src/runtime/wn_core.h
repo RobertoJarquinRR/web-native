@@ -614,6 +614,9 @@ void wn_core_clear_dirty(wn_core *core);
 /* Layout passes run by the display-list builder and the hit-test ensure path
  * since core creation. A paint-only class toggle leaves this unchanged. */
 int wn_core_layout_passes(const wn_core *core);
+/* Display-list builds since core creation. A video frame that only swaps its
+ * texture id retargets the batch in place and leaves this unchanged. */
+int wn_core_display_builds(const wn_core *core);
 
 /* Virtual key codes used by the text-input editor (Win32 VK values; the ABI
  * documents `wn_event.key` as a virtual key). */

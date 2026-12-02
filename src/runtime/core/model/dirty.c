@@ -28,6 +28,11 @@ int wn_core_layout_passes(const wn_core *core)
     return core != NULL ? core->layout_passes : 0;
 }
 
+int wn_core_display_builds(const wn_core *core)
+{
+    return core != NULL ? core->display_builds : 0;
+}
+
 int wn_core_needs_layout(const wn_core *core)
 {
     return core != NULL ? core->needs_layout : 0;
@@ -38,6 +43,11 @@ void wn_core_clear_dirty(wn_core *core)
     if (core != NULL) {
         core->dirty = 0;
     }
+}
+
+int wn_core_media_dirty(const wn_core *core)
+{
+    return core != NULL ? core->media_dirty : 0;
 }
 
 void wn_core_mark_dirty(wn_core *core)

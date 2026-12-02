@@ -15,6 +15,12 @@
 #include "media/media_controls.h"
 #include "paint/paint_internal.h"
 
+/* The native <video controls> bar reads the clock every paint, so a retarget
+ * still repaints it on this cadence. 100 ms of media time keeps the bar within
+ * a tenth of a second of the clock (sub-pixel for feature-length content) and
+ * drops the per-frame rebuild. */
+#define WN_CONTROLS_REPAINT_US 100000
+
 static void paint_range_set(wn_paint_range *range, int first, int end,
                             wn_rect clip);
 
@@ -43,6 +49,7 @@ void wn_core_build_display_list(wn_core *core)
     if (core == NULL) {
         return;
     }
+    core->display_builds += 1;
     if (core->needs_layout) {
         core->layout_passes += 1;
         layout_page(core, (float)core->width, (float)core->height);
@@ -230,6 +237,9 @@ void wn_core_build_display_list(wn_core *core)
         }
         set_overlay_clip(core, &item->clip);
         wn_media_controls_paint(core, node, &item->clip);
+        /* The bar is now consistent with this clock value; the next retarget
+         * repaints it only after WN_CONTROLS_REPAINT_US of playback. */
+        core->media[node].controls_paint_us = core->media[node].position_us;
         if (draw != NULL) {
             draw->control.first = control_first;
             draw->control.count = core->vertex_count - control_first;
@@ -314,4 +324,61 @@ void wn_core_build_display_list(wn_core *core)
     core->list.width = core->width;
     core->list.height = core->height;
     core->dirty = 0;
+    core->media_dirty = 0;
+}
+
+/* A new decoded frame changes the batch texture id, not the quad: position and
+ * UVs come from the node rect and object-fit. Rewriting the id in place reuses
+ * the image vertices the renderer already holds, so the view skips both the
+ * build and the upload. Returns 1 when the list is current and 0 when the
+ * change needs the full builder (poster/placeholder transition, a batch merged
+ * with its neighbour, or a controls bar due for its clock-driven repaint). */
+int wn_core_media_retarget(wn_core *core)
+{
+    int i;
+    int batch = 0;
+    int textured = 0;
+    if (core == NULL || core->paint_items == NULL || core->media == NULL) {
+        return 0;
+    }
+    /* Each <video> with a frame owns exactly one batch, in paint-item order. */
+    for (i = 0; i < core->paint_item_count; ++i) {
+        int node = core->paint_items[i].node;
+        if (core->nodes[node].kind == R2_NODE_VIDEO &&
+            core->media[node].frame_texture != 0) {
+            textured += 1;
+        }
+    }
+    if (textured == 0 || textured != core->video_batch_count) {
+        return 0;
+    }
+    for (i = 0; i < core->paint_item_count; ++i) {
+        const WnPaintItem *item = &core->paint_items[i];
+        WnMediaNode *m;
+        wn_video_batch *out;
+        wn_paint_draw *draw;
+        if (core->nodes[item->node].kind != R2_NODE_VIDEO) {
+            continue;
+        }
+        m = &core->media[item->node];
+        if (m->frame_texture == 0) {
+            continue;
+        }
+        if (wn_media_controls_available(core, item->node) &&
+            (m->position_us - m->controls_paint_us > WN_CONTROLS_REPAINT_US ||
+             m->controls_paint_us - m->position_us > WN_CONTROLS_REPAINT_US)) {
+            return 0;
+        }
+        out = &core->video_batches[batch++];
+        out->texture = m->frame_texture;
+        out->format = m->frame_format;
+        out->color = m->frame_color;
+        out->rotation_deg = m->frame_rotation;
+        draw = wn_core_draw_for_item(core, i);
+        if (draw != NULL) {
+            draw->video_texture = m->frame_texture;
+        }
+    }
+    core->media_dirty = 0;
+    return 1;
 }
